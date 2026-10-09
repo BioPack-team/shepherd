@@ -16,6 +16,8 @@
 #     and master (52476539a) do (DEC-25): xcrg.Config / xcrg.run_query / an xcrg.Reporter adapter. xCRG is given the
 #     message's query graph and the query's parameters (xcrg_query), not the whole message: the port's
 #     message may hold the empty auxiliary_graphs 2.0 forbids, which the package rejects
+#   - pathfinder's and xcrg's sqlite reads go through util.use_read_only_sqlite, so the databases open on a
+#     read-only volume shared between pods
 #   - TRAPI 2.0: convert_to_trapi builds one NodeBinding per qnode and one PathBinding per path (ids) in a plain
 #     Analysis (no PathfinderAnalysis), and AuxiliaryGraph(edges) without attributes; an aux graph without edges is
 #     left out, with its path-binding ids and any analysis/result left empty. The cached-result path no longer
@@ -47,6 +49,9 @@ import xcrg
 from shepherd_utils.config import settings
 from shepherd_utils.arax.RTXConfiguration import RTXConfiguration
 from pathfinder.Pathfinder import Pathfinder
+from shepherd_utils.arax.util import PATHFINDER_SQLITE_READERS, XCRG_SQLITE_READERS, use_read_only_sqlite
+
+use_read_only_sqlite(*PATHFINDER_SQLITE_READERS, *XCRG_SQLITE_READERS)
 
 
 def eprint(*args, **kwargs): print(*args, file=sys.stderr, **kwargs)

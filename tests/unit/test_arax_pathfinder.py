@@ -1,55 +1,14 @@
-"""Tests for the arax_pathfinder process-pool entrypoint.
-
-The worker imports ``pathfinder.Pathfinder`` and ``biolink_helper_pkg``, which
-are installed only inside its container (see
-``workers/arax_pathfinder/requirements.txt``) and are not in
-``test-requirements.txt``. We stub both into ``sys.modules`` before importing
-the worker, the same trick ``tests/conftest.py`` uses for ``shepherd_utils.otel``.
-"""
+"""Tests for the arax_pathfinder process-pool entrypoint."""
 
 import copy
 import logging
-import sys
-import types
 from unittest.mock import MagicMock
 
 import pytest
+from translator_tom import Message
 
-if "pathfinder" not in sys.modules:
-    _pathfinder_pkg = types.ModuleType("pathfinder")
-    _pathfinder_mod = types.ModuleType("pathfinder.Pathfinder")
-    _pathfinder_mod.Pathfinder = MagicMock(name="Pathfinder")
-    _pathfinder_pkg.Pathfinder = _pathfinder_mod
-    sys.modules["pathfinder"] = _pathfinder_pkg
-    sys.modules["pathfinder.Pathfinder"] = _pathfinder_mod
-
-if "pathfinder.telemetry" not in sys.modules:
-    # child_bootstrap()'s return value is unpacked as (tracer, ctx) and ctx is
-    # attached/detached via the real opentelemetry.context API, so it has to be
-    # a real Context -- an arbitrary Mock would raise inside otel_context.attach.
-    import opentelemetry.context as _otel_context
-
-    _pathfinder_telemetry_mod = types.ModuleType("pathfinder.telemetry")
-    _pathfinder_telemetry_mod.inject_context = MagicMock(
-        name="inject_context", return_value={}
-    )
-    _pathfinder_telemetry_mod.child_bootstrap = MagicMock(
-        name="child_bootstrap",
-        return_value=(MagicMock(name="child_tracer"), _otel_context.get_current()),
-    )
-    _pathfinder_telemetry_mod.flush_child = MagicMock(name="flush_child")
-    sys.modules["pathfinder"].telemetry = _pathfinder_telemetry_mod
-    sys.modules["pathfinder.telemetry"] = _pathfinder_telemetry_mod
-
-if "biolink_helper_pkg" not in sys.modules:
-    _biolink_mod = types.ModuleType("biolink_helper_pkg")
-    _biolink_mod.BiolinkHelper = MagicMock(name="BiolinkHelper")
-    sys.modules["biolink_helper_pkg"] = _biolink_mod
-
-from translator_tom import Message  # noqa: E402
-
-from tests.helpers.trapi import check_undelivered_response  # noqa: E402
-from workers.arax_pathfinder import worker as pf_worker  # noqa: E402
+from tests.helpers.trapi import check_undelivered_response
+from workers.arax_pathfinder import worker as pf_worker
 
 LOGGER = logging.getLogger(__name__)
 
