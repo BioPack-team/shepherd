@@ -382,7 +382,9 @@ Keep Shepherd's version (no action):
 - pydantic and FastAPI plumbing (private-attribute renames, `model_construct`,
   routers, `request_context`, fork/rlimit);
 - OTel spans (#2923);
-- the background tasker and database manager (#2908);
+- the background tasker and database manager (#2908), except its logging change
+  (45442b20e): a failed KP-cache or meta-KG refresh is logged at ERROR with a
+  traceback;
 - MySQL/S3 tracker changes and the async tracker status mapping (DEC-15);
 - KG2, Plover and neo4j removal, and `kg2_mode` in KPSelector;
 - deleted dead code: DTD_querier, predict_drug_treats_disease, GraphSage, old
