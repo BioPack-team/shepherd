@@ -11,6 +11,7 @@ import threading
 import time
 from typing import AsyncGenerator, Dict, List, Optional, Set, Tuple
 
+import orjson
 from opentelemetry import trace
 from opentelemetry.context.context import Context
 from opentelemetry.propagate import extract, inject
@@ -1292,29 +1293,35 @@ def validate_message(message, logger):
             json.dump(message, f, indent=2)
 
 
+_SIGNATURE_OPTIONS = orjson.OPT_SORT_KEYS | orjson.OPT_NON_STR_KEYS
+
+
+def _dict_signature(d) -> bytes:
+    """A stable signature for ``d``: its JSON with sorted keys.
+
+    orjson is several times faster than the stdlib's ``json.dumps``, which
+    was most of ``merge_kgraph``'s time on large merges. ``default=str``
+    keeps it forgiving of the rare non-JSON value (a set, a datetime); what
+    orjson still refuses (an integer over 64 bits) gets the stdlib's
+    signature instead.
+    """
+    try:
+        return orjson.dumps(d, default=str, option=_SIGNATURE_OPTIONS)
+    except TypeError:
+        return json.dumps(d, sort_keys=True, default=str).encode()
+
+
 def combine_unique_dicts(list1, list2, logger: logging.Logger):
     """Combine two lists of dicts, keeping only unique dictionaries.
 
-    Uses ``json.dumps(..., sort_keys=True)`` as a stable signature -- it's
-    implemented in C and faster than the recursive Python hashing the prior
-    implementation used. ``default=str`` keeps it forgiving for the rare
-    non-JSON-serializable value (datetime, Decimal, etc.) instead of dropping
-    the item silently.
+    Two dicts are the same when their sorted-keys JSON is (``_dict_signature``),
+    so key order doesn't matter.
     """
     seen = set()
     result = []
-    for d in list1:
+    for d in (*list1, *list2):
         try:
-            sig = json.dumps(d, sort_keys=True, default=str)
-        except (TypeError, ValueError):
-            logger.error(f"Failed to hash this: {d}")
-            continue
-        if sig not in seen:
-            seen.add(sig)
-            result.append(d)
-    for d in list2:
-        try:
-            sig = json.dumps(d, sort_keys=True, default=str)
+            sig = _dict_signature(d)
         except (TypeError, ValueError):
             logger.error(f"Failed to hash this: {d}")
             continue

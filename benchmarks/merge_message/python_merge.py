@@ -70,15 +70,14 @@ class Timer:
         return timed
 
 
-def _orjson_combine_unique_dicts(list1, list2, logger):
-    """combine_unique_dicts with orjson signatures instead of the stdlib's
-    json.dumps (same keys: sorted, so key order doesn't matter)."""
+def _stdlib_combine_unique_dicts(list1, list2, logger):
+    """combine_unique_dicts as it was before: stdlib json.dumps signatures."""
     seen = set()
     result = []
     for d in (*list1, *list2):
         try:
-            sig = orjson.dumps(d, option=orjson.OPT_SORT_KEYS)
-        except TypeError:
+            sig = json.dumps(d, sort_keys=True, default=str)
+        except (TypeError, ValueError):
             logger.error(f"Failed to hash this: {d}")
             continue
         if sig not in seen:
@@ -87,14 +86,17 @@ def _orjson_combine_unique_dicts(list1, list2, logger):
     return result
 
 
-def tune():
-    """The --tuned changes: Python-only fixes to compare a rewrite against."""
-    shared.combine_unique_dicts = _orjson_combine_unique_dicts
-    # A pool child holds millions of parsed objects and the merge makes no
-    # reference cycles worth collecting; generational GC passes over them are
-    # pure overhead. (In the worker: gc.disable() around the pass, or
-    # gc.freeze() after loading.)
-    gc.disable()
+# merge_messages_by_ids runs each pass with the cyclic GC off; --before
+# leaves it on, as the worker used to.
+GC_OFF_DURING_PASS = True
+
+
+def as_before():
+    """--before: the merge as it was before the two Python fixes (cyclic GC on
+    during the pass, stdlib json.dumps signatures), for comparison."""
+    global GC_OFF_DURING_PASS
+    GC_OFF_DURING_PASS = False
+    shared.combine_unique_dicts = _stdlib_combine_unique_dicts
 
 
 def rss_mb(field: str) -> float:
@@ -133,6 +135,8 @@ def run_schedule(blobs: dict, cb_names: list, schedule: list, timer: Timer, prof
     for size in schedule:
         batch, cb_names = cb_names[:size], cb_names[size:]
         before = dict(timer.t)
+        if GC_OFF_DURING_PASS:
+            gc.disable()
         t_pass = time.perf_counter()
         query = load(blobs["query"], timer)
         acc = load(accumulator_blob, timer)
@@ -169,6 +173,7 @@ def run_schedule(blobs: dict, cb_names: list, schedule: list, timer: Timer, prof
         timer.t["serialize"] += t3 - t2
         timer.t["compress"] += t4 - t3
         timer.t["total"] += t4 - t_pass
+        gc.enable()
         passes.append(
             {
                 "callbacks": size,
@@ -190,13 +195,13 @@ def main():
     ap.add_argument("--save-message", type=Path)
     ap.add_argument("--profile", action="store_true")
     ap.add_argument(
-        "--tuned",
+        "--before",
         action="store_true",
-        help="apply the Python-only fixes (GC off, orjson signatures)",
+        help="run the merge as it was before the GC and signature fixes",
     )
     args = ap.parse_args()
-    if args.tuned:
-        tune()
+    if args.before:
+        as_before()
 
     blobs = {
         "query": (args.workload / "query.json.zst").read_bytes(),
@@ -231,7 +236,7 @@ def main():
     phases = sorted({k for r in runs for k in r["phases"]})
     median = {k: statistics.median(r["phases"].get(k, 0.0) for r in runs) for k in phases}
     report = {
-        "impl": "python-tuned" if args.tuned else "python",
+        "impl": "python-before" if args.before else "python",
         "workload": str(args.workload),
         "schedule": schedule,
         "repeat": args.repeat,

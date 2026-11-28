@@ -12,6 +12,12 @@ that is available in Python from two small changes.** On top of tuned Python,
 a typed Rust port adds 1.3-1.5x. Peak memory comes out about the same. Details
 and the recommendation are at the end.
 
+**The two Python changes are now in the worker** (see "Recommendation"). In
+the tables below, written before that, `python` is the merge as it was then
+(now `python_merge.py --before`, variant `python-before`) and `python-tuned`
+is what the worker does now (now plain `python_merge.py`, variant
+`python`).
+
 ## What is measured
 
 The CPU-heavy part of merge_message is `merge_messages_by_ids`, which a pool
@@ -61,8 +67,9 @@ overlap between callbacks and the attribute sizes are guesses.
 
 ### The variants
 
-- **python**: the worker's code as it is.
-- **python-tuned**: two Python-only changes (`python_merge.py --tuned`):
+- **python** (now `python-before`): the worker's code as it was.
+- **python-tuned** (now `python`): two Python-only changes, now in the
+  worker:
   - the cyclic GC is off during the pass, as `aragorn_omnicorp` already does
     for its pool task;
   - `combine_unique_dicts` builds its signatures with orjson
@@ -191,12 +198,12 @@ memory it has freed. With the system allocator, rust-typed peaks at 295 MB
 
 ## Recommendation
 
-1. **Make the two Python changes now.** Turn the cyclic GC off around the
-   pool task in `merge_messages_by_ids`, the same way
-   `aragorn_omnicorp/worker.py` does. Build `combine_unique_dicts`' signatures
-   with orjson; it lives in `shepherd_utils/shared.py`, so every worker
-   using `merge_kgraph` gains. Together that is about 2x, and the output is
-   unchanged.
+1. **Make the two Python changes now. (Done.)** `merge_messages_by_ids` turns
+   the cyclic GC off for the pass, the same way `aragorn_omnicorp/worker.py`
+   does. `combine_unique_dicts` (`shepherd_utils/shared.py`) builds its
+   signatures with orjson, so every worker using `merge_kgraph` gains.
+   Measured with the worker's own code against `--before`: 2.19x (`all`),
+   1.99x (`1,2,4,4`) and 1.94x (`each`), with the same merged output.
 2. **Don't port the merge to Rust yet.**
    - On top of step 1 it would add 1.3-1.5x.
    - It costs a PyO3 module, a maturin build stage and a parity CI job, as
@@ -217,7 +224,7 @@ memory it has freed. With the system allocator, rust-typed peaks at 295 MB
 ```sh
 cd benchmarks/merge_message
 ./run.sh                                   # 11 callbacks, every variant, 3 schedules
-REPEAT=5 VARIANTS="python python-tuned rust-value rust-typed rust-typed-zstd4t" ./run.sh
+REPEAT=5 VARIANTS="python-before python rust-value rust-typed rust-typed-zstd4t" ./run.sh
 python gen_messages.py --out out/contra --rule-key contraindicated_for
 SCHEDULES="all 4,5,5,5,5,5,5" ./run.sh out/contra
 ```
@@ -228,7 +235,7 @@ worker) and a Rust toolchain. Outputs go to `<workload>/runs/`.
 Each runner also runs on its own:
 
 ```sh
-python python_merge.py out/default --schedule all --repeat 3 [--tuned] \
+python python_merge.py out/default --schedule all --repeat 3 [--before] \
     --out out/py.json --save-message out/py.final.json.zst
 python python_merge.py out/default --schedule all --profile    # cProfile of the merge
 R=rust/target/release/merge_message_rs

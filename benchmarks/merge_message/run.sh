@@ -14,9 +14,10 @@ cd "$(dirname "$0")"
 PY=${PYTHON:-python3}
 REPEAT=${REPEAT:-3}
 SCHEDULES=${SCHEDULES:-"all 1,2,4,4 each"}
-# python, python-tuned, rust-value, rust-typed, rust-typed-zstd4t; the first
-# is the baseline the others are compared with.
-VARIANTS=${VARIANTS:-"python python-tuned rust-value rust-typed"}
+# python-before (the merge before the GC and signature fixes), python (the
+# worker as it is), rust-value, rust-typed, rust-typed-zstd4t; the first is the
+# baseline the others are compared with.
+VARIANTS=${VARIANTS:-"python-before python rust-value rust-typed"}
 
 (cd rust && cargo build --release --quiet)
 R=rust/target/release/merge_message_rs
@@ -37,8 +38,8 @@ for s in $SCHEDULES; do
         out="$RUNS/$v-$s.json"
         msg="$RUNS/$v-$s.final.json.zst"
         case $v in
+            python-before) $PY python_merge.py "$WORKLOAD" --schedule "$s" --repeat "$REPEAT" --before --out "$out" --save-message "$msg" >/dev/null ;;
             python) $PY python_merge.py "$WORKLOAD" --schedule "$s" --repeat "$REPEAT" --out "$out" --save-message "$msg" >/dev/null ;;
-            python-tuned) $PY python_merge.py "$WORKLOAD" --schedule "$s" --repeat "$REPEAT" --tuned --out "$out" --save-message "$msg" >/dev/null ;;
             rust-value) $R "$WORKLOAD" --schedule "$s" --repeat "$REPEAT" --variant value --out "$out" --save-message "$msg" >/dev/null ;;
             rust-typed) $R "$WORKLOAD" --schedule "$s" --repeat "$REPEAT" --variant typed --out "$out" --save-message "$msg" >/dev/null ;;
             rust-typed-zstd4t) $R "$WORKLOAD" --schedule "$s" --repeat "$REPEAT" --variant typed --threads 4 --out "$out" --save-message "$msg" >/dev/null ;;
