@@ -11,6 +11,13 @@ cache. Here both lookups are served from local read-only LMDB environments:
 * shared counts LMDB: key = "<i1>_<i2>" with i1 < i2 (utf-8), value = the
                       count as ASCII decimal text (e.g. ``b"10584"``), carried
                       over verbatim from the upstream Redis string values.
+
+The shared counts are read from a flat CSR file instead when one is there
+(``shepherd_utils/omnicorp_csr.py``, converted from the LMDB by
+``scripts/convert_omnicorp_shared_counts.py``): the same pairs in a third of
+the space, with a query's lookups costing a read per distinct node rather
+than a page fault per pair. ``OMNICORP_SHARED_COUNTS_BACKEND`` picks between
+the two.
 """
 
 import asyncio
@@ -31,6 +38,7 @@ from shepherd_utils.config import settings
 from shepherd_utils.cpu import resolve_pool_workers
 from shepherd_utils.data_download import ensure_omnicorp_lmdb
 from shepherd_utils.db import get_message_sync, save_response_sync
+from shepherd_utils.omnicorp_csr import SharedCountsCSR
 from shepherd_utils.logger import (
     get_worker_logger,
     ingest_query_logs,
@@ -76,6 +84,7 @@ OVERLAY_STEP = "The literature co-occurrence overlay (omnicorp)"
 # read-only and skip the writer lock.
 _curies_env = None
 _shared_counts_env = None
+_shared_counts_csr = None
 
 
 def _get_curies_env():
@@ -111,6 +120,32 @@ def _get_shared_counts_env():
             readahead=False,
         )
     return _shared_counts_env
+
+
+def shared_counts_backend() -> str:
+    """Which shared-counts store this worker reads: ``"csr"`` or ``"lmdb"``.
+
+    ``settings.omnicorp_shared_counts_backend`` names one, or is ``"auto"``:
+    the CSR file when it exists, otherwise the LMDB.
+    """
+    backend = settings.omnicorp_shared_counts_backend.strip().lower()
+    if backend == "auto":
+        if os.path.isfile(settings.omnicorp_shared_counts_csr_path):
+            return "csr"
+        return "lmdb"
+    if backend not in ("csr", "lmdb"):
+        raise ValueError(
+            f"OMNICORP_SHARED_COUNTS_BACKEND is {backend!r}; expected "
+            "'auto', 'csr' or 'lmdb'"
+        )
+    return backend
+
+
+def _get_shared_counts_csr() -> SharedCountsCSR:
+    global _shared_counts_csr
+    if _shared_counts_csr is None:
+        _shared_counts_csr = SharedCountsCSR(settings.omnicorp_shared_counts_csr_path)
+    return _shared_counts_csr
 
 
 def batches(arr, n):
@@ -179,6 +214,31 @@ def shared_count_keys(index_a: np.ndarray, index_b: np.ndarray) -> List[bytes]:
     low = np.minimum(index_a, index_b).tolist()
     high = np.maximum(index_a, index_b).tolist()
     return [f"{i1}_{i2}".encode() for i1, i2 in zip(low, high)]
+
+
+def lookup_shared_counts(
+    index_a: np.ndarray, index_b: np.ndarray
+) -> Tuple[List[int], List[Optional[int]]]:
+    """Shared counts for each pair of omnicorp indices.
+
+    Returns ``(order, counts)``: ``order`` lists positions into the input
+    pairs, in the order their co-occurrence edges are to be created, and
+    ``counts[k]`` is the count of pair ``order[k]``. Pairs with no count may
+    be left out, or be present with a count of ``None`` or 0.
+
+    * CSR: only the pairs that share publications, in the order given.
+    * LMDB: every pair, in LMDB key order (see ``read_shared_counts``).
+
+    The two stores therefore create the same edges in a different order.
+    """
+    if shared_counts_backend() == "csr":
+        counts = _get_shared_counts_csr().lookup(index_a, index_b)
+        hits = np.flatnonzero(counts)
+        return hits.tolist(), counts[hits].tolist()
+
+    lmdb_keys = shared_count_keys(index_a, index_b)
+    order = sorted(range(len(lmdb_keys)), key=lmdb_keys.__getitem__)
+    return order, read_shared_counts([lmdb_keys[i] for i in order])
 
 
 def create_log_entry(msg: str, err_level, code=None) -> dict:
@@ -537,17 +597,14 @@ def omnicorp_overlay(in_message: dict, logger: logging.Logger) -> dict:
     t2 = datetime.now()
     logger.info(f"generate_curie_pairs time: {t2 - t1}. Number of pairs: {len(pairs)}")
 
-    lmdb_keys = shared_count_keys(
+    q_start = datetime.now()
+    # The co-occurrence edges are created in the order the store returns.
+    key_order, counts = lookup_shared_counts(
         omnicorp_index[pairs.first], omnicorp_index[pairs.second]
     )
-    # Look up in LMDB key order (see read_shared_counts); the co-occurrence
-    # edges are created in that order too, as they always have been.
-    key_order = sorted(range(len(lmdb_keys)), key=lmdb_keys.__getitem__)
-    q_start = datetime.now()
-    counts = read_shared_counts([lmdb_keys[i] for i in key_order])
-    del lmdb_keys
     logger.info(
-        f"shared count lookups ({len(counts)}) time: {datetime.now() - q_start}"
+        f"shared count lookups ({len(pairs)}, {shared_counts_backend()}) "
+        f"time: {datetime.now() - q_start}"
     )
 
     first = pairs.first.tolist()
@@ -660,6 +717,32 @@ async def process_task(
     await run_task_lifecycle(STREAM, GROUP, task, parent_ctx, logger, limiter, _run)
 
 
+def warm_shared_counts() -> None:
+    """Log which shared-counts store is in use and, for the CSR file, start
+    reading it into the page cache in the background.
+
+    The pool children map the same file, so what this reads is what their
+    lookups find cached; queries are served meanwhile, just colder.
+    """
+    backend = shared_counts_backend()
+    LOGGER.info(f"{STREAM}: shared counts are read from the {backend} store.")
+    if backend != "csr" or not settings.omnicorp_shared_counts_warm:
+        return
+    store = _get_shared_counts_csr()
+    started = datetime.now()
+
+    def _done(read: int, error: Optional[Exception]) -> None:
+        if error is not None:
+            LOGGER.warning(f"{STREAM}: warming the shared-counts file failed: {error}")
+        else:
+            LOGGER.info(
+                f"{STREAM}: shared-counts file warmed ({read / 2**30:.1f} GiB) "
+                f"in {datetime.now() - started}."
+            )
+
+    store.warm_in_background(_done)
+
+
 async def poll_for_tasks():
     """On initialization, poll indefinitely for available tasks."""
     # Ensure the curies / shared-counts LMDBs exist before any pool child tries
@@ -667,6 +750,7 @@ async def poll_for_tasks():
     # volume-mounted directory empty). No-op once present or when no download URL
     # is configured (e.g. production, where the data is mounted out of band).
     ensure_omnicorp_lmdb(LOGGER)
+    warm_shared_counts()
 
     loop = asyncio.get_running_loop()
     # The overlay is CPU-bound, so cap real parallelism at the number of cores.

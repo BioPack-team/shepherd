@@ -111,7 +111,7 @@ Credentials and admin access:
 A couple of workers read from large, read-only sqlite databases and LMDB datasets that are too big to
 commit to git (they're gitignored and volume-mounted from the host):
 
-- **`aragorn_omnicorp`** → `./omnicorp_lmdb/` (`curies.lmdb`, `shared_counts.lmdb`)
+- **`aragorn_omnicorp`** → `./omnicorp_lmdb/` (`curies.lmdb`, `shared_counts.lmdb`, and optionally `shared_counts.csr`, see below)
 - **`aragorn_graphenrich`** → `./graphenrich/` (`graphenrich.duckdb`)
 - **`score_paths`** → `./pathfinder_embeddings/` (a directory-style LMDB)
 - **`arax_pathfinder`** → `./arax_pathfinder_dbs/` (`curie_ngd_v1.0_<tier-version>.sqlite`, `tier0-info-for-overlay_v1.0_<tier-version>.sqlite`, `general_concepts.json`)
@@ -130,6 +130,29 @@ PATHFINDER_EMBEDDINGS_URL=https://example.org/path/pathfinder_embeddings.tar.gz
 
 The archive for each dataset should contain the expected files at its top level: `curies.lmdb` and
 `shared_counts.lmdb` for omnicorp, `data.mdb` (and `lock.mdb`) for the embeddings.
+
+**The omnicorp shared counts as a CSR file.** `aragorn_omnicorp` reads its shared counts from
+`shared_counts.csr` instead of `shared_counts.lmdb` when that file is there. It holds the same pairs in
+about a third of the space, and a query's lookups cost one read per distinct node rather than one page
+fault per pair of nodes. Build it once from the LMDB (the LMDB is only read, and every pair is checked
+against it at the end):
+
+```sh
+python scripts/convert_omnicorp_shared_counts.py omnicorp_lmdb/shared_counts.lmdb omnicorp_lmdb/shared_counts.csr
+```
+
+With the CSR file in place the worker no longer needs `shared_counts.lmdb` (it still needs
+`curies.lmdb`). Three settings control it:
+
+- `OMNICORP_SHARED_COUNTS_BACKEND`: `auto` (default: the CSR file if it exists, else the LMDB), `csr`
+  or `lmdb`. The startup log says which is in use.
+- `OMNICORP_SHARED_COUNTS_CSR_PATH`: default `/app/omnicorp_lmdb/shared_counts.csr`.
+- `OMNICORP_SHARED_COUNTS_WARM`: default `true`. The worker reads the file through once at startup, in
+  the background, so the first queries don't wait on a cold page cache. Set it to `false` if the file is
+  larger than the memory the pod can spare for page cache.
+
+Both stores give the same co-occurrence edges; only the order they are created in differs. To compare
+their speed, see `benchmarks/aragorn_omnicorp/`.
 
 **arax_pathfinder's sqlite databases** are served as plain files over HTTPS, no credentials needed. The
 filenames embed a Knowledge Graph version that changes periodically, so only one variable needs updating
