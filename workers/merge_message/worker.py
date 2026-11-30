@@ -1,6 +1,7 @@
 """Merge two TRAPI messages together."""
 
 import asyncio
+import gc
 import logging
 import os
 import time
@@ -842,6 +843,13 @@ def merge_messages_by_ids(
     worker_logger = get_worker_logger(f"merge_message.worker.{os.getpid()}")
     worker_logger.setLevel(log_level)
     worker_logger.addHandler(query_log_handler)
+    # The cyclic GC is off for the pass, as in aragorn.omnicorp: the loaded
+    # messages are millions of dicts and lists, and every collection rescans
+    # them all -- about 40% of a pass's time
+    # (benchmarks/merge_message/README.md). What the merge builds is
+    # acyclic, so reference counting frees it all without the GC.
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
     try:
         try:
             original_query = get_message_sync(query_id)
@@ -886,6 +894,8 @@ def merge_messages_by_ids(
         # before this merge, so they lead.
         return merged, callback_log_entries + query_log_handler.drain()
     finally:
+        if gc_was_enabled:
+            gc.enable()
         worker_logger.removeHandler(query_log_handler)
 
 

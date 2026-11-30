@@ -85,6 +85,63 @@ def test_merge_messages_by_ids_equivalent_to_sequential(mocker):
     )
 
 
+def test_merge_messages_by_ids_runs_without_cyclic_gc(mocker):
+    """The pass runs with the cyclic GC off (it rescans every parsed object on
+    each collection) and turns it back on afterwards, error or not."""
+    import gc
+
+    from workers.merge_message import worker
+
+    query_graph = response_1["message"]["query_graph"]
+    _patch_sync_store(mocker)
+    from shepherd_utils.db import save_message_sync
+
+    save_message_sync("qid", {"message": {"query_graph": copy.deepcopy(query_graph)}})
+    save_message_sync("rid", generate_response())
+    save_message_sync("c1", copy.deepcopy(response_2))
+
+    seen = []
+    real_merge_pass = worker.merge_pass
+
+    def spy(*args, **kwargs):
+        seen.append(gc.isenabled())
+        return real_merge_pass(*args, **kwargs)
+
+    mocker.patch.object(worker, "merge_pass", side_effect=spy)
+    assert gc.isenabled()
+    merge_messages_by_ids("test_ara", "qid", "rid", ["c1"])
+    assert seen == [False]
+    assert gc.isenabled()
+
+    mocker.patch.object(worker, "merge_pass", side_effect=ValueError("boom"))
+    save_message_sync("c2", copy.deepcopy(response_2))
+    with pytest.raises(ValueError):
+        merge_messages_by_ids("test_ara", "qid", "rid", ["c2"])
+    assert gc.isenabled()
+
+
+def test_merge_messages_by_ids_leaves_gc_off_if_it_was_off(mocker):
+    """A caller that already turned the cyclic GC off keeps it off: the pass
+    restores the state it found, not 'on'."""
+    import gc
+
+    query_graph = response_1["message"]["query_graph"]
+    _patch_sync_store(mocker)
+    from shepherd_utils.db import save_message_sync
+
+    save_message_sync("qid", {"message": {"query_graph": copy.deepcopy(query_graph)}})
+    save_message_sync("rid", generate_response())
+    save_message_sync("c1", copy.deepcopy(response_2))
+
+    gc.disable()
+    try:
+        merged, _ = merge_messages_by_ids("test_ara", "qid", "rid", ["c1"])
+        assert merged == ["c1"]
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+
+
 def test_merge_messages_by_ids_skips_missing_callback(mocker):
     """A callback whose payload has vanished is skipped, not fatal, and is not
     reported as merged."""

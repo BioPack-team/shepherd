@@ -1,0 +1,26 @@
+[package]
+name = "merge_message_rs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "merge_message_rs"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "raw_value"] }
+zstd = { version = "0.13", features = ["zstdmt"] }
+uuid = { version = "1", features = ["v4", "fast-rng"] }
+rustc-hash = "2"
+indexmap = "2"
+serde = { version = "1", features = ["derive"] }
+mimalloc = { version = "0.1", default-features = false, optional = true }
+
+[features]
+default = ["mimalloc"]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug = 1

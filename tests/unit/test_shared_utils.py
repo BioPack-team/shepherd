@@ -70,6 +70,21 @@ def test_combine_unique_dicts_handles_unhashable_values_via_default_str():
     assert len(out) == 1
 
 
+def test_combine_unique_dicts_keeps_distinct_values_apart():
+    """1, 1.0 and true are different values, as they were with json.dumps."""
+    out = combine_unique_dicts([{"v": 1}], [{"v": 1.0}, {"v": True}, {"v": 1}], logger)
+    assert out == [{"v": 1}, {"v": 1.0}, {"v": True}]
+
+
+def test_combine_unique_dicts_handles_what_orjson_refuses():
+    """Non-string keys and integers over 64 bits still get a signature."""
+    big = 2**70
+    a = [{1: "x"}, {"v": big}]
+    b = [{1: "x"}, {"v": big}, {"v": big + 1}]
+    out = combine_unique_dicts(a, b, logger)
+    assert out == [{1: "x"}, {"v": big}, {"v": big + 1}]
+
+
 def test_is_support_edge_true_for_support_graph_attribute():
     edge = {
         "attributes": [
