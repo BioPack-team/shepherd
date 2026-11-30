@@ -120,6 +120,28 @@ def test_merge_messages_by_ids_runs_without_cyclic_gc(mocker):
     assert gc.isenabled()
 
 
+def test_merge_messages_by_ids_leaves_gc_off_if_it_was_off(mocker):
+    """A caller that already turned the cyclic GC off keeps it off: the pass
+    restores the state it found, not 'on'."""
+    import gc
+
+    query_graph = response_1["message"]["query_graph"]
+    _patch_sync_store(mocker)
+    from shepherd_utils.db import save_message_sync
+
+    save_message_sync("qid", {"message": {"query_graph": copy.deepcopy(query_graph)}})
+    save_message_sync("rid", generate_response())
+    save_message_sync("c1", copy.deepcopy(response_2))
+
+    gc.disable()
+    try:
+        merged, _ = merge_messages_by_ids("test_ara", "qid", "rid", ["c1"])
+        assert merged == ["c1"]
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+
+
 def test_merge_messages_by_ids_skips_missing_callback(mocker):
     """A callback whose payload has vanished is skipped, not fatal, and is not
     reported as merged."""
