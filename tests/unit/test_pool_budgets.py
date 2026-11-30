@@ -45,7 +45,11 @@ class _Limiter:
         ),
         ("workers.arax_pathfinder.worker", "arax_pathfinder_task", None),
         ("workers.aragorn_omnicorp.worker", "aragorn_omnicorp", None),
-        ("workers.aragorn_graphenrich.worker", "aragorn_graphenrich", None),
+        (
+            "workers.aragorn_graphenrich.worker",
+            "aragorn_graphenrich",
+            "tests.unit.aragorn.test_aragorn_graphenrich",
+        ),
     ],
 )
 async def test_the_worker_runs_within_its_querys_budget(

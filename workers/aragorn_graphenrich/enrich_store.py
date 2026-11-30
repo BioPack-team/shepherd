@@ -122,7 +122,7 @@ def connection() -> duckdb.DuckDBPyConnection:
         raise FileNotFoundError(
             f"graphenrich DuckDB database not found at {path}. Mount it there "
             "or set GRAPHENRICH_DUCKDB_PATH (build one with "
-            "`python -m workers.aragorn_graphenrich.build_duckdb`)."
+            "workers/aragorn_graphenrich/build_duckdb.py)."
         )
     conn = duckdb.connect(path, read_only=True)
     try:

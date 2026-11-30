@@ -6,10 +6,10 @@ the one Shepherd change is that ``evidence`` also keeps each source edge's
 ``knowledge_level`` and ``agent_type`` (schema version 8), which TRAPI 2.0
 requires on every knowledge-graph edge.
 
-Run it from the repository root (or inside the worker's image, where /app is
-the root)::
+Run it as a script from the repository root (in the worker's image it is
+/app/build_duckdb.py)::
 
-    python -m workers.aragorn_graphenrich.build_duckdb \
+    python workers/aragorn_graphenrich/build_duckdb.py \
         --nodes nodes.jsonl --edges edges.jsonl \
         --output graphenrich/graphenrich.duckdb
 
