@@ -120,7 +120,9 @@ class World:
             base = {
                 "name": f"name of {nid}",
                 "categories": CATEGORY_SETS[self.node_category(nid)],
-                "same_as": [f"ALT{k}:{r.randint(1, 10**7)}" for k in range(r.randint(1, 8))],
+                "same_as": [
+                    f"ALT{k}:{r.randint(1, 10**7)}" for k in range(r.randint(1, 8))
+                ],
                 "synonyms": [f"synonym {k} of {nid}" for k in range(r.randint(0, 10))],
                 "info": r.choice(["infores:ubergraph", "infores:node-normalizer"]),
             }
@@ -141,7 +143,11 @@ class World:
                     "attribute_source": base["info"],
                 }
             )
-        return {"name": base["name"], "categories": list(base["categories"]), "attributes": attrs}
+        return {
+            "name": base["name"],
+            "categories": list(base["categories"]),
+            "attributes": attrs,
+        }
 
     def edge(self, s: str, predicate: str, o: str) -> tuple[str, dict]:
         key = (s, predicate, o)
@@ -153,7 +159,10 @@ class World:
             attrs = [
                 {
                     "attribute_type_id": "biolink:publications",
-                    "value": [f"PMID:{r.randint(1, 4 * 10**7)}" for _ in range(r.randint(0, 12))],
+                    "value": [
+                        f"PMID:{r.randint(1, 4 * 10**7)}"
+                        for _ in range(r.randint(0, 12))
+                    ],
                 }
             ]
             if r.random() < 0.3:
@@ -171,7 +180,10 @@ class World:
                 "knowledge_level": r.choice(["knowledge_assertion", "not_provided"]),
                 "agent_type": r.choice(["manual_agent", "text_mining_agent"]),
                 "sources": [
-                    {"resource_id": primary, "resource_role": "primary_knowledge_source"},
+                    {
+                        "resource_id": primary,
+                        "resource_role": "primary_knowledge_source",
+                    },
                     {
                         "resource_id": "infores:retriever",
                         "resource_role": "aggregator_knowledge_source",
@@ -251,7 +263,11 @@ def make_callback(world: World, qgraph: dict, n_results: int) -> dict:
         seen_answers.add(key)
         edge_bindings = {}
         for qeid, qedge in qgraph["edges"].items():
-            eid, body = world.edge(binding[qedge["subject"]], qedge["predicates"][0], binding[qedge["object"]])
+            eid, body = world.edge(
+                binding[qedge["subject"]],
+                qedge["predicates"][0],
+                binding[qedge["object"]],
+            )
             edges.setdefault(eid, body)
             edge_bindings[qeid] = {"ids": [eid]}
         for nid in binding.values():
@@ -284,7 +300,9 @@ def main():
     ap.add_argument("--out", type=Path, default=Path("out/default"))
     ap.add_argument("--rule-key", choices=sorted(RULE_KEYS), default="treats")
     ap.add_argument("--rules", type=int, default=100, help="at most this many rules")
-    ap.add_argument("--results", type=int, default=2000, help="results per rule callback")
+    ap.add_argument(
+        "--results", type=int, default=2000, help="results per rule callback"
+    )
     ap.add_argument("--lookup-results", type=int, default=300)
     ap.add_argument("--chems", type=int, default=6000)
     ap.add_argument("--genes", type=int, default=3000)
@@ -301,7 +319,10 @@ def main():
     write_blob(args.out / "query.json.zst", query)
     # The stored response starts as the query's message (prepare_stored_response
     # strips the envelope members).
-    write_blob(args.out / "response.json.zst", {"message": {"query_graph": query["message"]["query_graph"]}})
+    write_blob(
+        args.out / "response.json.zst",
+        {"message": {"query_graph": query["message"]["query_graph"]}},
+    )
 
     lookup_qg = orjson.loads(orjson.dumps(query["message"]["query_graph"]))
     del lookup_qg["edges"]["e0"]["knowledge_type"]
@@ -321,10 +342,15 @@ def main():
                 "edges": len(cb["message"]["knowledge_graph"]["edges"]),
             }
         )
-    manifest = {"args": {k: str(v) for k, v in vars(args).items()}, "callbacks": callbacks}
+    manifest = {
+        "args": {k: str(v) for k, v in vars(args).items()},
+        "callbacks": callbacks,
+    }
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=1))
     total = sum(c["bytes"] for c in callbacks)
-    print(f"{len(callbacks)} callbacks, {total / 1e6:.1f} MB uncompressed, in {args.out}")
+    print(
+        f"{len(callbacks)} callbacks, {total / 1e6:.1f} MB uncompressed, in {args.out}"
+    )
 
 
 if __name__ == "__main__":

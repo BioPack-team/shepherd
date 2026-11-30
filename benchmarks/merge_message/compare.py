@@ -76,7 +76,13 @@ def canonical(doc):
         support = support_of(edge)
         sup = sorted(aux_name.get(x, x) for x in (support or {}).get("value") or [])
         base = "inferred:" + h(
-            [edge.get("subject"), edge.get("predicate"), edge.get("object"), edge.get("qualifiers"), sup]
+            [
+                edge.get("subject"),
+                edge.get("predicate"),
+                edge.get("object"),
+                edge.get("qualifiers"),
+                sup,
+            ]
         )
         n = taken.get(base, 0)
         taken[base] = n + 1
@@ -89,7 +95,9 @@ def canonical(doc):
     for edge_id, edge in edges.items():
         support = support_of(edge)
         if support is not None:
-            support["value"] = sorted(aux_name.get(x, x) for x in support.get("value") or [])
+            support["value"] = sorted(
+                aux_name.get(x, x) for x in support.get("value") or []
+            )
         new_edges[ren_edge(edge_id)] = edge
     kg["edges"] = new_edges
     for node in (kg.get("nodes") or {}).values():
@@ -97,7 +105,10 @@ def canonical(doc):
             node["categories"] = sorted(node["categories"])
     if aux:
         msg["auxiliary_graphs"] = {
-            aux_name[a]: {**g, "edges": sorted(ren_edge(e) for e in g.get("edges") or [])}
+            aux_name[a]: {
+                **g,
+                "edges": sorted(ren_edge(e) for e in g.get("edges") or []),
+            }
             for a, g in aux.items()
         }
     for result in msg.get("results") or []:
@@ -105,7 +116,9 @@ def canonical(doc):
             for binding in (analysis.get("edge_bindings") or {}).values():
                 binding["ids"] = [ren_edge(e) for e in binding.get("ids") or []]
             if "support_graphs" in analysis:
-                analysis["support_graphs"] = [aux_name.get(a, a) for a in analysis["support_graphs"]]
+                analysis["support_graphs"] = [
+                    aux_name.get(a, a) for a in analysis["support_graphs"]
+                ]
     return doc
 
 
@@ -181,11 +194,29 @@ def cmd_times(paths):
         vals = [r["seconds"].get(k) for r in runs]
         if all(v is None for v in vals):
             continue
-        indent = "  " if k not in ("decompress", "parse", "merge", "prepare", "serialize", "compress", "total") else ""
-        cells = "".join(f"{'-' if v is None else f'{v * 1000:.1f}':>{width}}" for v in vals)
+        indent = (
+            "  "
+            if k
+            not in (
+                "decompress",
+                "parse",
+                "merge",
+                "prepare",
+                "serialize",
+                "compress",
+                "total",
+            )
+            else ""
+        )
+        cells = "".join(
+            f"{'-' if v is None else f'{v * 1000:.1f}':>{width}}" for v in vals
+        )
         print(f"{indent + k:<28}{cells}")
     t0 = runs[0]["seconds"]["total"]
-    print(f"{'speedup vs ' + names[0]:<28}" + "".join(f"{t0 / r['seconds']['total']:>{width - 1}.2f}x" for r in runs))
+    print(
+        f"{'speedup vs ' + names[0]:<28}"
+        + "".join(f"{t0 / r['seconds']['total']:>{width - 1}.2f}x" for r in runs)
+    )
     return 0
 
 
@@ -194,7 +225,9 @@ def main():
     ap.add_argument("what", choices=["times", "messages"])
     ap.add_argument("paths", nargs="+", type=Path)
     args = ap.parse_args()
-    sys.exit(cmd_times(args.paths) if args.what == "times" else cmd_messages(args.paths))
+    sys.exit(
+        cmd_times(args.paths) if args.what == "times" else cmd_messages(args.paths)
+    )
 
 
 if __name__ == "__main__":

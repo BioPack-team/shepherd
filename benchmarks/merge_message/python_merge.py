@@ -129,7 +129,9 @@ def parse_schedule(spec: str, n: int) -> list[int]:
     return sizes
 
 
-def run_schedule(blobs: dict, cb_names: list, schedule: list, timer: Timer, profile=None):
+def run_schedule(
+    blobs: dict, cb_names: list, schedule: list, timer: Timer, profile=None
+):
     accumulator_blob = blobs["response"]
     passes = []
     for size in schedule:
@@ -234,7 +236,9 @@ def main():
         runs.append({"phases": dict(timer.t), "passes": passes})
 
     phases = sorted({k for r in runs for k in r["phases"]})
-    median = {k: statistics.median(r["phases"].get(k, 0.0) for r in runs) for k in phases}
+    median = {
+        k: statistics.median(r["phases"].get(k, 0.0) for r in runs) for k in phases
+    }
     report = {
         "impl": "python-before" if args.before else "python",
         "workload": str(args.workload),
@@ -245,12 +249,23 @@ def main():
         "base_rss_mb": base_rss,
         "peak_rss_mb": rss_mb("VmHWM"),
     }
-    order = ["decompress", "parse", "merge", *SUB_PHASES, "prepare", "serialize", "compress", "total"]
+    order = [
+        "decompress",
+        "parse",
+        "merge",
+        *SUB_PHASES,
+        "prepare",
+        "serialize",
+        "compress",
+        "total",
+    ]
     for k in order:
         if k in median:
             indent = "    " if k in SUB_PHASES else ""
             print(f"{indent}{k:<28}{median[k] * 1000:9.1f} ms")
-    print(f"{'peak RSS':<28}{report['peak_rss_mb']:9.0f} MB (before merging: {base_rss:.0f} MB)")
+    print(
+        f"{'peak RSS':<28}{report['peak_rss_mb']:9.0f} MB (before merging: {base_rss:.0f} MB)"
+    )
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=1))
