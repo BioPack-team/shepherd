@@ -10,7 +10,7 @@ MANY``, one ``ids`` entry naming the set, and its ``member_ids``. Enrichment
 finds the nodes linked to more of the members than chance predicts, and each
 becomes one result with one analysis, for its best-scoring relation (every
 qualifying relation is a sub-predicate of the queried one; see
-``store.enrichment_candidates``):
+``enrich_store.enrichment_candidates``):
 
 * an inferred edge from the set to the enriched node, carrying its p-value and
   pointing (``biolink:support_graphs``) at one auxiliary graph per supporting
@@ -30,7 +30,7 @@ from shepherd_utils.query_errors import QueryError
 from shepherd_utils.shared import is_set_input_query
 from shepherd_utils.trapi import make_binding, qedge_qualifier_sets
 
-from . import store
+import enrich_store
 
 INFORES = "infores:shepherd-graphenrich"
 SUPPORT_GRAPHS = "biolink:support_graphs"
@@ -187,7 +187,9 @@ def _enrichment_parameters(parameters: dict) -> tuple[Optional[float], Optional[
     return pvalue_threshold, max_results
 
 
-def find_enrichments(mcq: MCQ, parameters: dict) -> list[store.EnrichmentCandidate]:
+def find_enrichments(
+    mcq: MCQ, parameters: dict
+) -> list[enrich_store.EnrichmentCandidate]:
     """The enriched features of the set, best p-value first."""
     pvalue_threshold, max_results = _enrichment_parameters(parameters)
     context_qualifiers = {
@@ -195,7 +197,7 @@ def find_enrichments(mcq: MCQ, parameters: dict) -> list[store.EnrichmentCandida
         for key, value in mcq.relation.items()
         if key.endswith("_context_qualifier")
     }
-    candidates, _ = store.enrichment_candidates(
+    candidates, _ = enrich_store.enrichment_candidates(
         mcq.member_ids,
         mcq.set_category,
         input_is_subject=mcq.set_is_subject,
@@ -208,7 +210,9 @@ def find_enrichments(mcq: MCQ, parameters: dict) -> list[store.EnrichmentCandida
     return candidates
 
 
-def _support_links(candidate: store.EnrichmentCandidate) -> list[tuple[str, str, str]]:
+def _support_links(
+    candidate: enrich_store.EnrichmentCandidate,
+) -> list[tuple[str, str, str]]:
     """The (subject, predicate_json, object) edges between the enriched node
     and the members that have the feature."""
     # For a symmetric relation either direction is stored; AnswerCoalesce
@@ -226,12 +230,12 @@ def _support_links(candidate: store.EnrichmentCandidate) -> list[tuple[str, str,
 
 
 def build_response(
-    query: dict, mcq: MCQ, candidates: list[store.EnrichmentCandidate]
+    query: dict, mcq: MCQ, candidates: list[enrich_store.EnrichmentCandidate]
 ) -> dict:
     """The TRAPI 2.0 response (message only) for ``candidates``."""
     links = [link for c in candidates for link in _support_links(c)]
-    provenance = store.get_edge_provenance(links)
-    names = store.get_node_names(
+    provenance = enrich_store.get_edge_provenance(links)
+    names = enrich_store.get_node_names(
         [c.neighbor_curie for c in candidates] + list(mcq.member_ids)
     )
 
@@ -259,8 +263,8 @@ def build_response(
             "predicate": "biolink:member_of",
             "object": mcq.set_id,
             # Membership is what the query asserted; nothing more is known.
-            "knowledge_level": store.NOT_PROVIDED,
-            "agent_type": store.NOT_PROVIDED,
+            "knowledge_level": enrich_store.NOT_PROVIDED,
+            "agent_type": enrich_store.NOT_PROVIDED,
             "sources": _local_sources(),
         }
         member_of[member] = edge_id
@@ -282,8 +286,8 @@ def build_response(
                 }
                 if record is None:
                     edge.update(
-                        knowledge_level=store.NOT_PROVIDED,
-                        agent_type=store.NOT_PROVIDED,
+                        knowledge_level=enrich_store.NOT_PROVIDED,
+                        agent_type=enrich_store.NOT_PROVIDED,
                         sources=_local_sources(),
                     )
                 else:

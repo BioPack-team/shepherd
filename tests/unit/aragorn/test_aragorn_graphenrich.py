@@ -9,6 +9,8 @@ tiny hand-written hierarchy.
 import copy
 import json
 import logging
+import os
+import sys
 
 import duckdb
 import pytest
@@ -17,8 +19,20 @@ from scipy.stats import poisson
 from shepherd_utils.config import settings
 from shepherd_utils.query_errors import QueryError
 from shepherd_utils.shared import is_set_input_query
-from workers.aragorn_graphenrich import build_duckdb, mcq, store
-from workers.aragorn_graphenrich import worker as coalesce_worker
+
+# The worker's image copies its directory flat into /app, so its modules import
+# each other as top-level modules (like arax_rank and score_paths).
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(__file__), "..", "..", "..", "workers", "aragorn_graphenrich"
+    ),
+)
+
+import build_duckdb  # noqa: E402
+import enrich_mcq as mcq  # noqa: E402
+import enrich_store as store  # noqa: E402
+from workers.aragorn_graphenrich import worker as graphenrich_worker  # noqa: E402
 
 SET_ID = "uuid:00000000-0000-0000-0000-000000000001"
 
@@ -752,12 +766,14 @@ def test_worker_entrypoint_reads_the_query_and_saves_the_response(direction_db, 
     query = mcq_query(
         ["DRUG:1", "DRUG:2"], "biolink:treats", parameters={"pvalue_threshold": 1e-30}
     )
-    get = mocker.patch.object(coalesce_worker, "get_message_sync", return_value=query)
-    save = mocker.patch.object(coalesce_worker, "save_response_sync")
+    get = mocker.patch.object(
+        graphenrich_worker, "get_message_sync", return_value=query
+    )
+    save = mocker.patch.object(graphenrich_worker, "save_response_sync")
 
     # the workflow operation's settings win over the query's parameters
     operation = {"id": "aragorn.graphenrich", "parameters": {"pvalue_threshold": 1.0}}
-    logs = coalesce_worker.aragorn_graphenrich("q1", "r1", operation, logging.INFO)
+    logs = graphenrich_worker.aragorn_graphenrich("q1", "r1", operation, logging.INFO)
 
     get.assert_called_once_with("q1")
     (response_id, response), _ = save.call_args

@@ -317,7 +317,7 @@ class Settings(BaseSettings):
 
     # aragorn.graphenrich (graph enrichment): the read-only DuckDB
     # graph, volume-mounted like the omnicorp LMDBs (build one with
-    # `python -m workers.aragorn_graphenrich.build_duckdb`). The limits apply per
+    # workers/aragorn_graphenrich/build_duckdb.py). The limits apply per
     # pool child, so the worker's memory is about pool size x memory_limit.
     graphenrich_duckdb_path: str = "/app/graphenrich/graphenrich.duckdb"
     graphenrich_duckdb_memory_limit: str = "1GB"

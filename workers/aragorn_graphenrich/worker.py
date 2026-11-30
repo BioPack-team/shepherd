@@ -4,8 +4,8 @@ A local port of AnswerCoalesce's multi-curie query (MCQ) mode
 (https://github.com/ranking-agent/AnswerCoalesce): given a set of input
 curies (a query node with ``set_interpretation: MANY`` and ``member_ids``), it
 finds the nodes linked to more of the set than chance predicts and returns
-each as a result. See ``mcq.py`` for the answer's shape and ``store.py`` for
-the statistics.
+each as a result. See ``enrich_mcq.py`` for the answer's shape and
+``enrich_store.py`` for the statistics.
 
 The graph is a read-only DuckDB database (``GRAPHENRICH_DUCKDB_PATH``),
 volume-mounted like the omnicorp LMDBs and downloaded on startup when missing
@@ -36,7 +36,7 @@ from shepherd_utils.process_pool import ProcessPoolManager
 from shepherd_utils.shared import run_poll_loop, run_task_lifecycle
 from shepherd_utils.trapi import operation_parameters, query_parameters
 
-from .mcq import answer_mcq
+from enrich_mcq import answer_mcq
 
 # Queue name
 STREAM = "aragorn.graphenrich"

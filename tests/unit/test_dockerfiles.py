@@ -151,3 +151,22 @@ def test_the_arax_worker_has_a_fixed_hash_seed():
     reproducible across processes and restarts."""
     instructions = _instructions(REPO / "workers" / "arax" / "Dockerfile")
     assert "ENV PYTHONHASHSEED=0" in instructions
+
+
+# The monitor is the one image started as a module (python -m workers.monitor.worker).
+WORKER_IMAGES = [p for p in IMAGES if p.parent.parent.name == "workers"]
+
+
+@pytest.mark.parametrize(
+    "dockerfile",
+    [p for p in WORKER_IMAGES if p.parent.name != "monitor"],
+    ids=lambda p: p.parent.name,
+)
+def test_worker_images_start_with_python_worker_py(dockerfile):
+    """Deployments run `python worker.py` from /app for every worker, so each
+    image copies its worker directory flat into /app and starts worker.py."""
+    steps = _instructions(dockerfile)
+    name = dockerfile.parent.name
+    assert steps[-1] == 'CMD ["python", "worker.py"]'
+    assert f"COPY ./workers/{name} ." in steps, f"{name}'s image has no /app/worker.py"
+    assert (dockerfile.parent / "worker.py").is_file()

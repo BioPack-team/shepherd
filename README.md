@@ -185,7 +185,7 @@ yourself. A database built by AnswerCoalesce (schema 7) works as is. To build on
 JSONL pair (needs network access for the Biolink model and the Translator blocklist):
 
 ```bash
-python -m workers.aragorn_graphenrich.build_duckdb \
+python workers/aragorn_graphenrich/build_duckdb.py \
   --nodes nodes.jsonl --edges edges.jsonl \
   --output graphenrich/graphenrich.duckdb
 ```
