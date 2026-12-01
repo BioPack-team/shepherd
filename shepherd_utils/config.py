@@ -314,6 +314,23 @@ class Settings(BaseSettings):
 
     omnicorp_curies_lmdb_path: str = "/app/omnicorp_lmdb/curies.lmdb"
     omnicorp_shared_counts_lmdb_path: str = "/app/omnicorp_lmdb/shared_counts.lmdb"
+    # The shared counts as a flat CSR file (shepherd_utils/omnicorp_csr.py;
+    # build it from the LMDB with scripts/convert_omnicorp_shared_counts.py).
+    # About a third of the LMDB's size and far fewer disk reads per query.
+    omnicorp_shared_counts_csr_path: str = "/app/omnicorp_lmdb/shared_counts.csr"
+    # Which shared-counts store aragorn.omnicorp reads: "csr", "lmdb", or
+    # "auto" -- the CSR file when it exists, otherwise the LMDB. "shadow"
+    # reads both for every query: the LMDB's counts are the ones used, and the
+    # CSR file's are compared with them and both lookups timed.
+    omnicorp_shared_counts_backend: str = "auto"
+    # Shadow mode appends one JSON line per query here (timings, and whether
+    # the two stores agreed); empty to only log. Summarise the file with
+    # scripts/omnicorp_shadow_report.py.
+    omnicorp_shadow_log_path: str = "/app/logs/omnicorp_shadow.jsonl"
+    # Read the CSR file through once at worker startup (in the background) so
+    # the first queries don't pay for a cold page cache. Turn off where the
+    # file is larger than the memory the pod can spare for page cache.
+    omnicorp_shared_counts_warm: bool = True
 
     # aragorn.graphenrich (graph enrichment): the read-only DuckDB
     # graph, volume-mounted like the omnicorp LMDBs (build one with

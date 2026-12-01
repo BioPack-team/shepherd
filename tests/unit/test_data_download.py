@@ -453,3 +453,40 @@ def test_a_failed_graphenrich_download_leaves_no_partial_file(tmp_path, mocker):
         data_download.ensure_graphenrich_duckdb(logger)
 
     assert os.listdir(target) == []
+
+
+def test_ensure_omnicorp_lmdb_accepts_csr_in_place_of_shared_counts_lmdb(
+    tmp_path, mocker
+):
+    """With the shared counts shipped as the CSR file, the shared-counts LMDB
+    isn't needed -- unless the worker is told to read the LMDB."""
+    target = tmp_path / "omnicorp_lmdb"
+    target.mkdir()
+    (target / "curies.lmdb").write_bytes(b"x")
+    (target / "shared_counts.csr").write_bytes(b"x")
+    settings = data_download.settings
+    mocker.patch.object(
+        settings, "omnicorp_curies_lmdb_path", str(target / "curies.lmdb")
+    )
+    mocker.patch.object(
+        settings, "omnicorp_shared_counts_lmdb_path", str(target / "shared_counts.lmdb")
+    )
+    mocker.patch.object(
+        settings, "omnicorp_shared_counts_csr_path", str(target / "shared_counts.csr")
+    )
+    mocker.patch.object(settings, "omnicorp_lmdb_url", "")
+    ensure = mocker.spy(data_download, "ensure_lmdb_dataset")
+
+    mocker.patch.object(settings, "omnicorp_shared_counts_backend", "auto")
+    ensure_omnicorp_lmdb(logger)
+    assert ensure.call_args.kwargs["required_files"] == [
+        "curies.lmdb",
+        "shared_counts.csr",
+    ]
+
+    mocker.patch.object(settings, "omnicorp_shared_counts_backend", "lmdb")
+    ensure_omnicorp_lmdb(logger)
+    assert ensure.call_args.kwargs["required_files"] == [
+        "curies.lmdb",
+        "shared_counts.lmdb",
+    ]
