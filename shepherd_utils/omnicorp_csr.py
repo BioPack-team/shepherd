@@ -124,7 +124,8 @@ def build_shared_counts_csr(
             records.flush()
             del records
 
-        with open(tmp_path, "rb") as f:
+        # Opened for writing: Windows refuses to fsync a read-only handle.
+        with open(tmp_path, "r+b") as f:
             os.fsync(f.fileno())
         os.replace(tmp_path, path)
     except BaseException:
@@ -322,17 +323,14 @@ class SharedCountsCSR:
         can use for page cache. Returns the bytes read.
         """
         total = 0
-        fd = os.open(self.path, os.O_RDONLY)
-        try:
+        with open(self.path, "rb", buffering=0) as f:
             if hasattr(os, "posix_fadvise"):
-                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_SEQUENTIAL)
+                os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
             while True:
-                data = os.pread(fd, chunk_bytes, total)
+                data = f.read(chunk_bytes)
                 if not data:
                     return total
                 total += len(data)
-        finally:
-            os.close(fd)
 
     def warm_in_background(self, on_done=None) -> threading.Thread:
         """``warm()`` on a daemon thread; ``on_done(bytes, error)`` when over."""

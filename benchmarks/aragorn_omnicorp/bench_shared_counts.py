@@ -29,6 +29,8 @@ from shepherd_utils.omnicorp_csr import SharedCountsCSR  # noqa: E402
 
 
 def evict(path):
+    if not hasattr(os, "posix_fadvise"):
+        sys.exit("--cold needs posix_fadvise (Linux); run it where the worker runs")
     fd = os.open(path, os.O_RDONLY)
     try:
         os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)

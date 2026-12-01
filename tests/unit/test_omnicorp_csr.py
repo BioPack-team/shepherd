@@ -309,3 +309,21 @@ def test_converter_verification_catches_a_wrong_file(tmp_path, monkeypatch):
     monkeypatch.setattr(converter, "SharedCountsCSR", _Wrong)
     with pytest.raises(SystemExit, match="FAILED: 1_2 is 3 in the LMDB but 4"):
         _convert(monkeypatch, str(tmp_path / "sc.lmdb"), str(out))
+
+
+def test_build_fsyncs_through_a_writable_handle(tmp_path, monkeypatch):
+    """Windows fails os.fsync on a read-only handle with EBADF, which lost a
+    finished conversion at its last step."""
+    import fcntl
+    import os
+
+    modes = []
+    real_fsync = os.fsync
+
+    def _fsync(fd):
+        modes.append(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE)
+        real_fsync(fd)
+
+    monkeypatch.setattr(omnicorp_csr.os, "fsync", _fsync)
+    _build(tmp_path / "sc.csr", {(1, 2): 3})
+    assert modes == [os.O_RDWR]
