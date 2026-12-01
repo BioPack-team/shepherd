@@ -17,7 +17,9 @@ The shared counts are read from a flat CSR file instead when one is there
 ``scripts/convert_omnicorp_shared_counts.py``): the same pairs in a third of
 the space, with a query's lookups costing a read per distinct node rather
 than a page fault per pair. ``OMNICORP_SHARED_COUNTS_BACKEND`` picks between
-the two.
+the two, or ``shadow``: serve from the LMDB while also reading the CSR file,
+recording how long each took and whether they agreed (see
+``shadow_shared_counts``).
 """
 
 import asyncio
@@ -25,6 +27,7 @@ import gc
 import json
 import logging
 import os
+import time
 import uuid
 from datetime import datetime, timezone
 from itertools import combinations
@@ -123,7 +126,8 @@ def _get_shared_counts_env():
 
 
 def shared_counts_backend() -> str:
-    """Which shared-counts store this worker reads: ``"csr"`` or ``"lmdb"``.
+    """Which shared-counts store this worker reads: ``"csr"``, ``"lmdb"``, or
+    ``"shadow"`` (both; see ``shadow_shared_counts``).
 
     ``settings.omnicorp_shared_counts_backend`` names one, or is ``"auto"``:
     the CSR file when it exists, otherwise the LMDB.
@@ -133,10 +137,10 @@ def shared_counts_backend() -> str:
         if os.path.isfile(settings.omnicorp_shared_counts_csr_path):
             return "csr"
         return "lmdb"
-    if backend not in ("csr", "lmdb"):
+    if backend not in ("csr", "lmdb", "shadow"):
         raise ValueError(
             f"OMNICORP_SHARED_COUNTS_BACKEND is {backend!r}; expected "
-            "'auto', 'csr' or 'lmdb'"
+            "'auto', 'csr', 'lmdb' or 'shadow'"
         )
     return backend
 
@@ -216,8 +220,19 @@ def shared_count_keys(index_a: np.ndarray, index_b: np.ndarray) -> List[bytes]:
     return [f"{i1}_{i2}".encode() for i1, i2 in zip(low, high)]
 
 
-def lookup_shared_counts(
+def _lookup_lmdb(
     index_a: np.ndarray, index_b: np.ndarray
+) -> Tuple[List[int], List[Optional[int]]]:
+    lmdb_keys = shared_count_keys(index_a, index_b)
+    order = sorted(range(len(lmdb_keys)), key=lmdb_keys.__getitem__)
+    return order, read_shared_counts([lmdb_keys[i] for i in order])
+
+
+def lookup_shared_counts(
+    index_a: np.ndarray,
+    index_b: np.ndarray,
+    logger: Optional[logging.Logger] = None,
+    response_id: Optional[str] = None,
 ) -> Tuple[List[int], List[Optional[int]]]:
     """Shared counts for each pair of omnicorp indices.
 
@@ -228,17 +243,116 @@ def lookup_shared_counts(
 
     * CSR: only the pairs that share publications, in the order given.
     * LMDB: every pair, in LMDB key order (see ``read_shared_counts``).
+    * shadow: the LMDB's answer (see ``shadow_shared_counts``).
 
     The two stores therefore create the same edges in a different order.
     """
-    if shared_counts_backend() == "csr":
+    backend = shared_counts_backend()
+    if backend == "csr":
         counts = _get_shared_counts_csr().lookup(index_a, index_b)
         hits = np.flatnonzero(counts)
         return hits.tolist(), counts[hits].tolist()
+    if backend == "shadow":
+        return shadow_shared_counts(index_a, index_b, logger or LOGGER, response_id)
+    return _lookup_lmdb(index_a, index_b)
 
-    lmdb_keys = shared_count_keys(index_a, index_b)
-    order = sorted(range(len(lmdb_keys)), key=lmdb_keys.__getitem__)
-    return order, read_shared_counts([lmdb_keys[i] for i in order])
+
+#: How many disagreeing pairs a shadow record spells out.
+SHADOW_MISMATCH_EXAMPLES = 20
+
+
+def shadow_shared_counts(
+    index_a: np.ndarray,
+    index_b: np.ndarray,
+    logger: logging.Logger,
+    response_id: Optional[str] = None,
+) -> Tuple[List[int], List[Optional[int]]]:
+    """Look the pairs up in both stores; return the LMDB's answer.
+
+    The query is served exactly as with the ``lmdb`` backend. The CSR file's
+    counts are only compared with the LMDB's (a pair the LMDB lacks, or holds
+    as 0, must be 0 in the CSR file) and both lookups timed. The comparison
+    is logged and appended to ``settings.omnicorp_shadow_log_path``; a
+    disagreement, or the CSR lookup failing outright, is logged at ERROR and
+    recorded, never raised: shadowing must not cost a query its answer.
+
+    The LMDB is read first. The two stores are separate files, so neither
+    lookup warms the page cache for the other.
+    """
+    # Opening a store (once per pool child) is not part of either timing.
+    _get_shared_counts_env()
+    started = time.perf_counter()
+    order, counts = _lookup_lmdb(index_a, index_b)
+    lmdb_seconds = time.perf_counter() - started
+
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "response_id": response_id,
+        "pairs": len(order),
+        "lmdb_ms": round(lmdb_seconds * 1000, 3),
+    }
+    try:
+        store = _get_shared_counts_csr()
+        started = time.perf_counter()
+        csr_counts = store.lookup(index_a, index_b)
+        csr_seconds = time.perf_counter() - started
+
+        lmdb_counts = np.zeros(len(order), dtype=np.int64)
+        lmdb_counts[order] = [count or 0 for count in counts]
+        differing = np.flatnonzero(lmdb_counts != csr_counts)
+        record.update(
+            csr_ms=round(csr_seconds * 1000, 3),
+            speedup=round(lmdb_seconds / csr_seconds, 2) if csr_seconds else None,
+            hits=int(np.count_nonzero(lmdb_counts)),
+            parity=not len(differing),
+            mismatches=len(differing),
+        )
+        if len(differing):
+            record["mismatch_examples"] = [
+                {
+                    "pair": f"{min(a, b)}_{max(a, b)}",
+                    "lmdb": int(lmdb_counts[i]),
+                    "csr": int(csr_counts[i]),
+                }
+                for i in differing[:SHADOW_MISMATCH_EXAMPLES].tolist()
+                for a, b in [(int(index_a[i]), int(index_b[i]))]
+            ]
+            logger.error(
+                f"omnicorp shadow: {len(differing)} of {len(order)} pairs differ "
+                f"between the LMDB and the CSR file, e.g. "
+                f"{record['mismatch_examples'][:3]}"
+            )
+        logger.info(
+            f"omnicorp shadow: {len(order)} pairs, lmdb {record['lmdb_ms']} ms, "
+            f"csr {record['csr_ms']} ms ({record['speedup']}x), "
+            f"parity {'ok' if record['parity'] else 'FAILED'}"
+        )
+    except Exception as error:  # the shadow read is never the query's problem
+        record.update(parity=None, error=f"{type(error).__name__}: {error}")
+        logger.error(f"omnicorp shadow: the CSR lookup failed: {error}")
+
+    _append_shadow_record(record, logger)
+    return order, counts
+
+
+def _append_shadow_record(record: dict, logger: logging.Logger) -> None:
+    """Append ``record`` as one JSON line to the shadow log, if one is set.
+
+    One ``O_APPEND`` write per record, so the pool's processes (and several
+    replicas sharing the directory) don't interleave their lines.
+    """
+    path = settings.omnicorp_shadow_log_path
+    if not path:
+        return
+    try:
+        line = (json.dumps(record) + "\n").encode("utf-8")
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+    except OSError as error:
+        logger.warning(f"omnicorp shadow: could not write {path}: {error}")
 
 
 def create_log_entry(msg: str, err_level, code=None) -> dict:
@@ -514,7 +628,9 @@ def _already_overlaid(kgraph: dict) -> bool:
     return False
 
 
-def omnicorp_overlay(in_message: dict, logger: logging.Logger) -> dict:
+def omnicorp_overlay(
+    in_message: dict, logger: logging.Logger, response_id: Optional[str] = None
+) -> dict:
     """Add literature co-occurrence support to a TRAPI message in-place.
 
     Mirrors aragorn-ranker's ``omnicorp_overlay.query`` but reads from local
@@ -600,7 +716,10 @@ def omnicorp_overlay(in_message: dict, logger: logging.Logger) -> dict:
     q_start = datetime.now()
     # The co-occurrence edges are created in the order the store returns.
     key_order, counts = lookup_shared_counts(
-        omnicorp_index[pairs.first], omnicorp_index[pairs.second]
+        omnicorp_index[pairs.first],
+        omnicorp_index[pairs.second],
+        logger,
+        response_id,
     )
     logger.info(
         f"shared count lookups ({len(pairs)}, {shared_counts_backend()}) "
@@ -671,7 +790,7 @@ def aragorn_omnicorp(response_id: str, log_level: int = logging.INFO) -> list[di
                 workflow = message["workflow"]
                 del message["workflow"]
 
-            response = omnicorp_overlay(message, logger)
+            response = omnicorp_overlay(message, logger, response_id)
 
             if workflow is not None:
                 response["workflow"] = workflow
@@ -726,7 +845,15 @@ def warm_shared_counts() -> None:
     """
     backend = shared_counts_backend()
     LOGGER.info(f"{STREAM}: shared counts are read from the {backend} store.")
-    if backend != "csr" or not settings.omnicorp_shared_counts_warm:
+    if backend == "shadow":
+        # Fail at startup, not on every query, if a store is missing.
+        _get_shared_counts_env()
+        LOGGER.info(
+            f"{STREAM}: shadow mode -- queries are answered from the LMDB; the "
+            f"CSR file is read alongside and compared "
+            f"(records: {settings.omnicorp_shadow_log_path or 'log only'})."
+        )
+    if backend == "lmdb" or not settings.omnicorp_shared_counts_warm:
         return
     store = _get_shared_counts_csr()
     started = datetime.now()

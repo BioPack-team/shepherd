@@ -27,10 +27,18 @@ stores, checking that the counts agree. Run the cold case on the storage the
 worker really uses: that is where the two differ most, and a laptop SSD will
 understate it.
 
-To compare whole queries rather than this step, replay a captured response
-with `scripts/seed_omnicorp.py` and set `OMNICORP_SHARED_COUNTS_BACKEND` to
-`lmdb` or `csr` on the worker; its log line
-`shared count lookups (<pairs>, <store>) time: ...` is this step.
+## On real queries: shadow mode
+
+Set `OMNICORP_SHARED_COUNTS_BACKEND=shadow` on the worker and send it queries
+(live, or captured responses replayed with `scripts/seed_omnicorp.py`). Each
+is answered from the LMDB while the CSR file is read alongside; timings and
+parity go to `logs/omnicorp_shadow.jsonl`:
+
+```sh
+python scripts/omnicorp_shadow_report.py logs/omnicorp_shadow.jsonl
+```
+
+See "Shadow mode" in the top-level README.
 
 ## Synthetic numbers
 

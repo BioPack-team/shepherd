@@ -1018,3 +1018,168 @@ def test_warm_shared_counts_reads_the_csr_file(csr_store, monkeypatch, caplog):
             assert "read from the lmdb store" in caplog.text
     finally:
         worker.LOGGER.removeHandler(caplog.handler)
+
+
+# --- shadow mode: answer from the LMDB, compare the CSR file alongside
+
+
+@pytest.fixture
+def shadow(csr_store, tmp_path, monkeypatch):
+    """Shadow mode over ``lmdb_envs``' counts; yields the record file."""
+    records = tmp_path / "shadow.jsonl"
+    monkeypatch.setattr(settings, "omnicorp_shared_counts_backend", "shadow")
+    monkeypatch.setattr(settings, "omnicorp_shadow_log_path", str(records))
+    return records
+
+
+def _shadow_records(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_shadow_returns_the_lmdb_answer_and_records_parity(shadow, caplog):
+    logger = logging.getLogger("test.shadow")
+    a, b = np.array([3, 1, 2, 9]), np.array([1, 2, 3, 99])
+    with caplog.at_level(logging.INFO, logger="test.shadow"):
+        result = worker.lookup_shared_counts(a, b, logger, "resp-1")
+
+    assert result == worker._lookup_lmdb(a, b)
+    (record,) = _shadow_records(shadow)
+    assert record["response_id"] == "resp-1"
+    assert (record["pairs"], record["hits"]) == (4, 2)
+    assert (record["parity"], record["mismatches"]) == (True, 0)
+    assert record["lmdb_ms"] >= 0 and record["csr_ms"] >= 0
+    assert "mismatch_examples" not in record
+    assert "parity ok" in caplog.text
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_shadow_treats_an_lmdb_zero_as_no_count(shadow, lmdb_envs, csr_store):
+    """The LMDB can hold an explicit 0; the CSR file answers 0 either way."""
+    _put_shared_counts(lmdb_envs["shared_counts_path"], {b"1_3": b"0"})
+    worker.lookup_shared_counts(np.array([1, 1]), np.array([3, 2]))
+    assert _shadow_records(shadow)[0]["parity"] is True
+
+
+def test_shadow_records_disagreements_without_failing_the_query(
+    shadow, csr_store, caplog, monkeypatch
+):
+    # The CSR file misses 2_3, has a different 1_2, and an extra 1_3.
+    csr_store({"1_2": 11, "1_3": 7})
+    monkeypatch.setattr(worker, "SHADOW_MISMATCH_EXAMPLES", 2)
+    logger = logging.getLogger("test.shadow")
+    a, b = np.array([1, 2, 3]), np.array([2, 3, 1])
+    with caplog.at_level(logging.INFO, logger="test.shadow"):
+        order, counts = worker.lookup_shared_counts(a, b, logger, "resp-2")
+
+    # Still the LMDB's answer.
+    assert dict(zip(order, counts)) == {0: 10, 1: 5, 2: None}
+    (record,) = _shadow_records(shadow)
+    assert (record["parity"], record["mismatches"]) == (False, 3)
+    assert record["mismatch_examples"] == [
+        {"pair": "1_2", "lmdb": 10, "csr": 11},
+        {"pair": "2_3", "lmdb": 5, "csr": 0},
+    ]
+    assert "3 of 3 pairs differ" in caplog.text
+    assert "parity FAILED" in caplog.text
+
+
+def test_shadow_survives_a_broken_csr_file(shadow, monkeypatch, caplog):
+    monkeypatch.setattr(
+        settings, "omnicorp_shared_counts_csr_path", str(shadow) + ".missing"
+    )
+    logger = logging.getLogger("test.shadow")
+    with caplog.at_level(logging.INFO, logger="test.shadow"):
+        order, counts = worker.lookup_shared_counts(
+            np.array([1]), np.array([2]), logger, "resp-3"
+        )
+
+    assert (order, counts) == ([0], [10])
+    (record,) = _shadow_records(shadow)
+    assert record["parity"] is None
+    assert record["error"].startswith("FileNotFoundError")
+    assert "csr_ms" not in record
+    assert "the CSR lookup failed" in caplog.text
+
+
+def test_shadow_still_fails_on_a_bad_lmdb_value(shadow, lmdb_envs):
+    """The served path is the LMDB's, with its own strictness."""
+    _put_shared_counts(lmdb_envs["shared_counts_path"], {b"1_2": b"\x00\x05"})
+    with pytest.raises(ValueError, match="not ASCII decimal"):
+        worker.lookup_shared_counts(np.array([1]), np.array([2]))
+    assert not shadow.exists()
+
+
+def test_shadow_record_file_is_optional_and_unwritable_is_not_fatal(
+    shadow, monkeypatch, caplog
+):
+    logger = logging.getLogger("test.shadow")
+    monkeypatch.setattr(settings, "omnicorp_shadow_log_path", "")
+    assert worker.lookup_shared_counts(np.array([1]), np.array([2]), logger)[1] == [10]
+    assert not shadow.exists()
+
+    monkeypatch.setattr(
+        settings, "omnicorp_shadow_log_path", str(shadow.parent / "no" / "dir.jsonl")
+    )
+    with caplog.at_level(logging.WARNING, logger="test.shadow"):
+        assert worker.lookup_shared_counts(np.array([1]), np.array([2]), logger)[1] == [
+            10
+        ]
+    assert "could not write" in caplog.text
+
+
+def test_omnicorp_overlay_in_shadow_mode_matches_lmdb_and_records(shadow, monkeypatch):
+    def message():
+        return {
+            "message": {
+                "query_graph": {"nodes": {"n0": {}, "n1": {}}, "edges": {}},
+                "knowledge_graph": {
+                    "nodes": {c: {} for c in ("MONDO:0001", "CHEBI:0001", "HP:0001")},
+                    "edges": {},
+                },
+                "results": [
+                    {
+                        "node_bindings": {
+                            "n0": {"ids": ["MONDO:0001"]},
+                            "n1": {"ids": ["CHEBI:0001", "HP:0001"]},
+                        },
+                        "analyses": [{"edge_bindings": {}}],
+                    }
+                ],
+            }
+        }
+
+    logger = logging.getLogger("test")
+    shadowed = worker.omnicorp_overlay(message(), logger, "resp-9")
+    monkeypatch.setattr(settings, "omnicorp_shared_counts_backend", "lmdb")
+    plain = worker.omnicorp_overlay(message(), logger)
+
+    assert _overlay_summary(shadowed) == _overlay_summary(plain)
+    assert len(_overlay_summary(shadowed)[1]) == 2
+    (record,) = _shadow_records(shadow)
+    assert (record["response_id"], record["pairs"], record["parity"]) == (
+        "resp-9",
+        3,
+        True,
+    )
+
+
+def test_warm_shared_counts_in_shadow_mode_opens_both_stores(
+    shadow, monkeypatch, caplog
+):
+    from shepherd_utils.omnicorp_csr import SharedCountsCSR
+
+    warmed = []
+    monkeypatch.setattr(
+        SharedCountsCSR,
+        "warm_in_background",
+        lambda self, on_done=None: warmed.append(self.path),
+    )
+    worker.LOGGER.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.INFO, logger=worker.LOGGER.name):
+            worker.warm_shared_counts()
+    finally:
+        worker.LOGGER.removeHandler(caplog.handler)
+    assert "shadow mode" in caplog.text
+    assert worker._shared_counts_env is not None
+    assert warmed == [settings.omnicorp_shared_counts_csr_path]

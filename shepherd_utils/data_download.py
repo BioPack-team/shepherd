@@ -293,7 +293,8 @@ def ensure_omnicorp_lmdb(logger: Optional[logging.Logger] = None) -> None:
     # A deployment that ships the shared counts as the CSR file (see
     # shepherd_utils/omnicorp_csr.py) doesn't need the shared-counts LMDB.
     csr = settings.omnicorp_shared_counts_csr_path
-    if settings.omnicorp_shared_counts_backend != "lmdb" and os.path.isfile(csr):
+    backend = settings.omnicorp_shared_counts_backend.strip().lower()
+    if backend in ("auto", "csr") and os.path.isfile(csr):
         shared_counts = csr
     target_dir = os.path.dirname(curies)
     ensure_lmdb_dataset(
