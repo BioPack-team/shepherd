@@ -234,20 +234,73 @@ What this says about parallelism:
   Python on shared objects, so threads would not help and processes would
   have to copy the KG.
 
+## Checked against real traces
+
+Three OTEL traces of real `knowledge_type: inferred` treats queries through the
+worker (small 1.4 s, medium 12.1 s, large 30.5 s) agree with the shape above
+and correct it in four places. Where each query's wall time went:
+
+| | small | medium | large |
+|---|---|---|---|
+| Retriever answer from Gandalf | 109 edges, 0.6 MB | 2,591 edges, 12 MB | 8,994 edges, 113 MB |
+| waiting on Retriever | 0.08 s (6%) | 1.9 s (16%) | 6.7 s (22%) |
+| waiting on the Node Normalizer | 0.57 s (41%) | 1.6 s (13%) | 4.0 s (13%) |
+| waiting on SmartAPI / GitHub (first query in the child) | | 1.4 s (12%) | |
+| reading and loading Retriever's answer | 0.02 s | 0.5 s (4%) | 7.2 s (24%) |
+| NGD overlay, own work | 0.35 s (25%) | 1.7 s (14%) | 5.5 s (18%) |
+| Resultify (all runs) + ranker | 0.2 s | 1.4 s (12%) | 3.6 s (12%) |
+| xDTD | 0.05 s | 2.4 s (20%) | 0.8 s |
+
+- **Retriever is not within 1 s on large answers.** Gandalf answered the large
+  query in 0.86 s; Retriever took 6.7 s around it, handling a 113 MB result.
+  That is outside this worker, but it is the largest single item.
+- **Real edges are far heavier than the synthetic ones** (about 12 KB each from
+  Gandalf, against under 1 KB here), so reading and loading the answer into
+  the model classes is 7.2 s of the large query, not the 1 s measured here:
+  1.9 s between the HTTP response and the end of `arax.kp.request` (reading
+  and parsing the body), then 5.3 s in `arax.expand.kp`. This is the largest
+  ARAX-side cost and moves to the top of the code list.
+- **NGD's own work is 5.5 s on the large query** after its Node Normalizer
+  calls return, against 0.3 s here for as many node pairs. The real
+  `curie_to_pmids` / `curie_ngd` files are what differ; it needs a profile
+  against them.
+- **The Node Normalizer wait is real**: 41% of the small query, 13% of the
+  others, in up to five sequential calls. NGD's lookups are most of it (3.5 s
+  on the large query, two 2,500-CURIE batches sent one after the other).
+- **The cold first query costs more than estimated**: the medium trace is a
+  child's first task, and spends 1.3 s fetching the KP list from
+  smart-api.info and about 1.6 s more in xDTD than the large query does.
+- The four prototyped fixes address Resultify and the ranker, about 12% of
+  these queries, so they matter less on single-hop inferred queries than on
+  the two-hop cases above.
+- NGD's Resultify run logs a warning for every edge with a support graph
+  (12,583 on the large query), because the sub-message it builds carries no
+  auxiliary graphs.
+
+Waiting is 35-47% of all three queries, which supports a pool larger than the
+CPU count. The traces cannot show garbage-collection time; a `gc.callbacks`
+timer reported as a span attribute on `arax.query` would.
+
 ## Suggested order
 
 1. `gc.disable()` around the query in `arax_query_task`, with a
-   `gc.collect()` after the response is saved. Largest gain, a few lines,
-   no change to answers.
+   `gc.collect()` after the response is saved, and GC time recorded on the
+   `arax.query` span so real traces confirm the gain. A few lines, no change
+   to answers.
 2. Raise the pool above the CPU count (`POOL_MAX_WORKERS`, e.g. 8 on 4 CPUs)
    once memory per child is confirmed on real traffic.
-3. The four prototyped fixes. They touch files kept diffable against upstream
+3. Node Normalizer: `ARAX_NODE_NORMALIZATION=query_nodes` if its parity run
+   (docs/ARAX_PARITY_RUN.md, section 4) allows, otherwise a per-query cache
+   and concurrent batches.
+4. Reading and loading Retriever's answer: a faster JSON parser for the body
+   and a faster `Message.from_dict`.
+5. Profile NGD against the real data files.
+6. Warm the KP list (smart-api.info), xDTD, `bmt` and BiolinkHelper in
+   `_warm_pool_child`.
+7. The four prototyped fixes. They touch files kept diffable against upstream
    ARAX (`shepherd_utils/arax/README.md`), so each needs a line in its file's
    header; answers were identical on all nine cases, and the parity tests
    should confirm it.
-4. Warm `bmt` and BiolinkHelper in `_warm_pool_child`.
-5. A per-query Node Normalizer cache, then a faster `Message.from_dict` for
-   KP answers.
 
 ## Limits of this benchmark
 
@@ -255,7 +308,8 @@ What this says about parallelism:
   edge and more support graphs, which makes deserialization and GC cost more,
   not less.
 - Retriever's and the Node Normalizer's real latencies are not measured;
-  Retriever is fixed at 1 s for the pool runs.
+  Retriever is fixed at 1 s for the pool runs. The real traces above show
+  both taking longer on large answers.
 - Connect / xCRG and pathfinder queries are not covered.
 - Throughput runs are a saturating burst of 40 queries, one run each;
   expect a few percent of noise.
