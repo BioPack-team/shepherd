@@ -56,6 +56,9 @@ import shepherd_utils.arax.Expand.kp_selector as ks  # noqa: E402
 from runner_common import run_all  # noqa: E402
 
 ks.get_smartapi_kp_names = lambda log: set(F.OTHER_KPS)
+# The goldens are upstream's: its query plan lists the KPs it doesn't query
+# (the smartapi_kp_list tuning switch, off by default in Shepherd; DEC-35)
+ks.settings.arax_smartapi_kp_list = True
 F.patch_synonymizer_classes()
 
 from cases import PORT_ONLY_CASES, TRAPI2_PORT_ONLY_CASES  # noqa: E402

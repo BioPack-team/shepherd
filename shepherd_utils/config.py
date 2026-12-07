@@ -249,6 +249,16 @@ class Settings(BaseSettings):
     # parameters.arax_node_normalization overrides it; see
     # shepherd_utils/arax_normalization.py.
     arax_node_normalization: str = "on"
+    # Tuning switches (shepherd_utils/arax_tuning.py, docs/ARAX_TUNING.md): each
+    # is something upstream ARAX does that the port can run without. True keeps
+    # it; a query's parameters.arax_tuning.<switch> overrides the setting, and
+    # every query's span records the switches and what each cost.
+    # smartapi_kp_list: Expand fetches SmartAPI's KP list (hourly, per pool
+    # child) to show the KPs it doesn't query as Skipped in the query plan
+    arax_smartapi_kp_list: bool = False
+    # gc_during_query: Python's cyclic garbage collector runs during a query
+    # (off: it is disabled in the pool child until the response is saved)
+    arax_gc_during_query: bool = False
     # Where the ARAX port's BiolinkHelper caches the Biolink model and its
     # lookup map (must be writable; upstream writes next to its own source
     # file). Empty means {arax_dbs_dir}/biolink, on the mounted data volume, so

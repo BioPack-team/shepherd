@@ -1,0 +1,96 @@
+# ARAX tuning switches
+
+Things upstream ARAX does on every query that Shepherd's in-process port can
+run without. Each is a switch: `true` keeps the upstream behaviour, `false`
+turns it off. The aim is a list to take to the ARAX team: what can be turned
+off with no regression, and what each one saves.
+
+- Code: `shepherd_utils/arax_tuning.py` (the switches), `workers/arax/worker.py`
+  (`arax_query_task` applies and records them).
+- Decision record: DEC-35 in `docs/ARAX_PORT_BASELINE.md`.
+- The Node Normalizer switch (DEC-34) predates this registry and has four
+  modes rather than two; it is listed here so the list is complete.
+
+## The switches
+
+| Switch | Setting (env) | Default | On = upstream behaviour | Off changes | Measured saving when off |
+|---|---|---|---|---|---|
+| `smartapi_kp_list` | `ARAX_SMARTAPI_KP_LIST` | `false` | Expand asks smart-api.info for the TRAPI 2.0 KPs at this maturity (cached an hour per pool child) and lists each one as "Skipped" in the query plan (DEC-12). | The query plan lists only `infores:retriever`. Nothing else: no KP but Retriever is ever queried either way (DEC-4), and results, scores and the knowledge graph don't depend on the list. `expand()`'s auto-documentation lists only Retriever as a KP. | 1.28 s on the first query of a pool child and once an hour after (real trace, medium query). One outbound dependency fewer: with the switch on, a slow smart-api.info delays the query. |
+| `gc_during_query` | `ARAX_GC_DURING_QUERY` | `false` | Python's cyclic garbage collector runs while the query does. | The collector is disabled in the pool child from the start of ARAX's work until the response is saved, then one collection runs and what survives is frozen (`gc.freeze`). Reference counting still frees everything that isn't a cycle. Answers are byte-identical. | 30-45% of a large query's time (benchmark, below). |
+| Node Normalizer (DEC-34) | `ARAX_NODE_NORMALIZATION` | `on` | The port asks the Node Normalizer for every CURIE. | `off` / `query_nodes` take CURIEs as already normalized. Can change answers; see `docs/ARAX_PARITY_RUN.md` section 4. | Not settled: 0.57 / 1.6 / 4.0 s of waiting on the small / medium / large real traces. |
+
+`gc_during_query` only goes off in a pool child, which runs one query at a
+time. A worker without a pool runs queries on threads of its own process and
+leaves the collector on; the span then shows the switch as on.
+
+## Setting a switch
+
+- For the worker: the env variable on the `arax` service (`compose.yml`).
+- For one query: `parameters.arax_tuning`, an object of switch name to
+  boolean. Anything that isn't a boolean is ignored.
+
+```json
+{"parameters": {"arax_internal": true, "arax_tuning": {"gc_during_query": true}}}
+```
+
+So the same query can be run both ways against one deployment, e.g. with
+`scripts/arax_compare.py --port-params '{"arax_tuning": {"smartapi_kp_list": true}}'`.
+
+## What is recorded
+
+On every in-process query's `arax.query` span:
+
+| Attribute | Meaning |
+|---|---|
+| `arax.tuning.<switch>` | Whether the switch was on for this query. |
+| `arax.tuning.<switch>.cost_ms` | Time the behaviour took in this query. 0 when off, and 0 when on but idle (a cached KP list). |
+| `arax.gc.collections`, `arax.gc.pause_ms` | Collector passes during the query and their total time (`pause_ms` is `gc_during_query`'s cost). |
+| `arax.gc.deferred_collect_ms` | With the collector off: the one collection after the response is saved. Inside the span, so it is part of the query's recorded time. |
+
+The saving of a switch is therefore the `cost_ms` of queries run with it on.
+To size one on real traffic, turn it on for a sample of queries (the
+parameter) and read the attribute; no before/after comparison is needed. A
+failed query records the same attributes.
+
+## Measurements
+
+Synthetic benchmark (`benchmarks/arax`, Python 3.12, 4 CPUs, both runs of each
+case, time from query start to a response ready to save):
+
+| Case | GC on | of which GC | GC off | Catch-up collection |
+|---|---|---|---|---|
+| one_hop_medium | 0.61 s | 0.17 s | 0.42 s | 10 ms |
+| one_hop_large | 3.07-3.22 s | 1.0-1.2 s | 2.13-2.28 s | 20 ms |
+| two_hop_small | 8.1-8.9 s | 3.3-3.9 s | 4.5 s | 20-26 ms |
+| two_hop_medium | 11.6-12.5 s | 5.0-5.3 s | 6.4-6.5 s | 29-33 ms |
+| inferred_treats_hub | 3.8-4.5 s | 1.3-1.5 s | 2.6-3.3 s | 15-19 ms |
+| one_hop_small, one_hop_all, two_hop_ends | 0.1-0.4 s | 6-170 ms | 0.1-0.3 s | 2-5 ms |
+
+- Answers: the message of all nine cases hashes the same with both switches on
+  and both off.
+- Memory: peak RSS is the same or slightly lower with the collector off
+  (510 MB against 520 MB after all cases). ARAX's garbage is almost all freed
+  by reference counting; the collector was walking live objects.
+- The first catch-up collection in a child takes about 0.1 s (it walks
+  everything imported); later ones only walk what the query left.
+- `smartapi_kp_list` costs nothing in the benchmark, which fakes the KP list.
+  Its number is from a real trace.
+
+Not yet confirmed on real traffic: the GC share. The three real traces taken
+before this change don't show the collector at all. The span attributes above
+are there to confirm it: run real queries with
+`{"arax_tuning": {"gc_during_query": true}}` and read
+`arax.tuning.gc_during_query.cost_ms`.
+
+## Adding a switch
+
+1. A `Switch` in `SWITCHES` (`shepherd_utils/arax_tuning.py`) and its boolean
+   in `shepherd_utils/config.py`, named `arax_<switch>`.
+2. At the behaviour: `if arax_tuning.enabled("<switch>")`, and
+   `with arax_tuning.timed("<switch>")` around the work it does when on, so its
+   cost is recorded.
+3. A line in the changed file's header if it is under `shepherd_utils/arax/`,
+   a row in the table above, and a DEC entry if the default departs from
+   upstream.
+4. The parity runners (`tests/unit/arax/*/run_port.py`) turn the switch on if
+   the goldens need the upstream behaviour.

@@ -20,6 +20,10 @@
 #   - from upstream trapi2.0 (0b02392a, 6b8c2ea1, #2904): SmartAPI KPs are filtered on
 #     RTX_CONFIG.trapi_major_version ("2.0"), as KPInfoCacher now does, instead of the
 #     forced '1.6.0' (FORCED_KP_VERSION is removed), so the UI's KP list shows 2.0 KPs
+#   - the SmartAPI KP list is only fetched when the smartapi_kp_list tuning switch is on
+#     (shepherd_utils/arax_tuning.py, DEC-35; off by default): with it off valid_kps is
+#     {infores:retriever} and the query plan has no Skipped entries. A fetch is timed as
+#     the switch's cost
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import threading
 import time
@@ -29,6 +33,7 @@ from shepherd_utils.arax.ARAX_response import ARAXResponse
 from shepherd_utils.arax.BiolinkHelper.biolink_helper import get_biolink_helper
 from shepherd_utils.arax.openapi_server.models.query_graph import QueryGraph
 from shepherd_utils.arax.RTXConfiguration import RTXConfiguration
+from shepherd_utils import arax_tuning
 from shepherd_utils.config import settings
 
 
@@ -64,8 +69,9 @@ def get_smartapi_kp_names(log: ARAXResponse) -> set[str]:
             return set(_smartapi_kps)
         try:
             from shepherd_utils.arax.Expand.smartapi import SmartAPI
-            registrations = SmartAPI().get_all_trapi_kp_registrations(
-                trapi_version=RTX_CONFIG.trapi_major_version, req_maturity=RTX_CONFIG.maturity)
+            with arax_tuning.timed("smartapi_kp_list"):
+                registrations = SmartAPI().get_all_trapi_kp_registrations(
+                    trapi_version=RTX_CONFIG.trapi_major_version, req_maturity=RTX_CONFIG.maturity)
             names = {registration["infores_name"] for registration in registrations
                      if registration.get("infores_name")}
             if names or _smartapi_kps is None:
@@ -88,7 +94,8 @@ class KPSelector:
         self.kp_urls = {RETRIEVER_INFORES: _retriever_endpoint()}
         self.kps_excluded_by_version: set[str] = set()
         self.kps_excluded_by_maturity: set[str] = set()
-        self.valid_kps = get_smartapi_kp_names(log) | {RETRIEVER_INFORES}
+        other_kps = get_smartapi_kp_names(log) if arax_tuning.enabled("smartapi_kp_list") else set()
+        self.valid_kps = other_kps | {RETRIEVER_INFORES}
         self.bh = get_biolink_helper()
 
     def get_kps_for_single_hop_qg(self, qg: QueryGraph) -> Optional[set[str]]:

@@ -43,7 +43,7 @@ import httpx
 from opentelemetry.propagate import extract, inject
 from opentelemetry.trace import Status, StatusCode, get_current_span
 
-from shepherd_utils import arax_normalization
+from shepherd_utils import arax_normalization, arax_tuning
 from shepherd_utils.arax_progress import finish_progress, push_progress
 from shepherd_utils.arax_tracing import instrument_arax
 from shepherd_utils.config import settings
@@ -581,25 +581,55 @@ def arax_query_task(
         with tracer.start_as_current_span("arax.load_query"):
             query = get_message_sync(query_id)
         _set_query_attributes(span, query)
-        with arax_normalization.query_mode(query) as normalization:
-            span.set_attribute("arax.node_normalization", normalization)
-            if not query.get("stream_progress"):
-                response, http_status = run_arax(query, response_id)
-            else:
-                try:
-                    response, http_status = run_arax_stream(query, response_id)
-                except BaseException:
-                    # So a streaming client stops waiting
-                    finish_progress(response_id)
-                    raise
-            add_normalization_report(span, response, arax_normalization.report())
-        try:
-            summary = _save_arax_response(query, response_id, response, http_status)
-        finally:
-            if query.get("stream_progress"):
-                finish_progress(response_id)
+        response = None
+        with arax_tuning.query_tuning(query) as switches:
+            gc_stats = {}
+            try:
+                with arax_tuning.query_gc(own_process=in_pool_child) as gc_stats:
+                    with arax_normalization.query_mode(query) as normalization:
+                        span.set_attribute("arax.node_normalization", normalization)
+                        if not query.get("stream_progress"):
+                            response, http_status = run_arax(query, response_id)
+                        else:
+                            try:
+                                response, http_status = run_arax_stream(
+                                    query, response_id
+                                )
+                            except BaseException:
+                                # So a streaming client stops waiting
+                                finish_progress(response_id)
+                                raise
+                        add_normalization_report(
+                            span, response, arax_normalization.report()
+                        )
+                    try:
+                        summary = _save_arax_response(
+                            query, response_id, response, http_status
+                        )
+                    finally:
+                        if query.get("stream_progress"):
+                            finish_progress(response_id)
+            finally:
+                # Also for a query that failed: what ran, and what it cost
+                del response
+                _record_tuning(span, switches, gc_stats)
         _set_summary_attributes(span, summary)
         return summary
+
+
+def _record_tuning(span, switches: dict, gc_stats: dict) -> None:
+    """Put the query's tuning switches and their costs on its span
+    (``shepherd_utils.arax_tuning``), and, when it ran with the garbage
+    collector off, free the cycles it left before the child takes its next
+    query (the response is saved by now)."""
+    gc_on = gc_stats.get("on", True)
+    arax_tuning.set_span_attributes(span, {**switches, "gc_during_query": gc_on})
+    span.set_attribute("arax.gc.collections", gc_stats.get("collections", 0))
+    span.set_attribute("arax.gc.pause_ms", gc_stats.get("pause_ms", 0.0))
+    if not gc_on:
+        span.set_attribute(
+            "arax.gc.deferred_collect_ms", arax_tuning.collect_deferred()
+        )
 
 
 def add_normalization_report(span, response: dict, report: dict | None) -> None:

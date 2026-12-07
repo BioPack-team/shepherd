@@ -788,3 +788,58 @@ def test_a_query_runs_in_its_node_normalization_mode(db, child_spans, mocker):
     assert entry["code"] == arax_normalization.LOG_CODE
     assert entry["level"] == "INFO"
     assert '"curies": 2' in entry["message"]
+
+
+def test_a_query_records_its_tuning_switches_and_their_cost(db, child_spans, mocker):
+    """parameters.arax_tuning sets the switches while ARAX runs; the span says
+    which were on and what each cost (shepherd_utils/arax_tuning.py)."""
+    import gc
+
+    from shepherd_utils import arax_tuning
+
+    seen = []
+
+    def run_arax(query, response_id):
+        seen.append((arax_tuning.enabled("smartapi_kp_list"), gc.isenabled()))
+        arax_tuning.add_cost("smartapi_kp_list", 0.25)
+        return {"status": "Success", "message": {}, "logs": []}, 200
+
+    mocker.patch("workers.arax.worker.run_arax", side_effect=run_arax)
+    db({**OPERATIONS_QUERY, "parameters": {"arax_tuning": {"smartapi_kp_list": True}}})
+    worker.arax_query_task("query_id", "r1")
+    db(
+        {
+            **OPERATIONS_QUERY,
+            "parameters": {"arax_tuning": {"gc_during_query": True}},
+        }
+    )
+    worker.arax_query_task("query_id", "r2")
+
+    assert seen == [(True, False), (False, True)]
+    assert gc.isenabled()
+    first, second = _query_spans(child_spans)["arax.query"]
+    assert first.attributes["arax.tuning.smartapi_kp_list"] is True
+    assert first.attributes["arax.tuning.smartapi_kp_list.cost_ms"] == 250
+    assert first.attributes["arax.tuning.gc_during_query"] is False
+    assert first.attributes["arax.tuning.gc_during_query.cost_ms"] == 0
+    assert first.attributes["arax.gc.collections"] == 0
+    assert first.attributes["arax.gc.deferred_collect_ms"] >= 0
+    assert second.attributes["arax.tuning.smartapi_kp_list"] is False
+    assert second.attributes["arax.tuning.gc_during_query"] is True
+    assert "arax.gc.deferred_collect_ms" not in second.attributes
+
+
+def test_a_failed_query_still_records_its_tuning_and_restores_gc(
+    db, child_spans, mocker
+):
+    import gc
+
+    mocker.patch("workers.arax.worker.run_arax", side_effect=RuntimeError("boom"))
+    db(OPERATIONS_QUERY)
+    with pytest.raises(RuntimeError):
+        worker.arax_query_task("query_id", "r1")
+
+    assert gc.isenabled()
+    (span,) = _query_spans(child_spans)["arax.query"]
+    assert span.attributes["arax.tuning.gc_during_query"] is False
+    assert "arax.gc.deferred_collect_ms" in span.attributes

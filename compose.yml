@@ -671,6 +671,9 @@ services:
       POOL_TASK_TIMEOUT_SEC: "900"
       # Node Normalizer calls: on / off / compare / query_nodes (DEC-34, docs/ARAX_PARITY_RUN.md)
       ARAX_NODE_NORMALIZATION: "on"
+      # Tuning switches (DEC-35, docs/ARAX_TUNING.md): true keeps the upstream behaviour
+      ARAX_SMARTAPI_KP_LIST: "false"
+      ARAX_GC_DURING_QUERY: "false"
     platform: linux/amd64
     build:
       context: .

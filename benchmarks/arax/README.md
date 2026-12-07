@@ -79,6 +79,7 @@ export PYTHONHASHSEED=0
 python run.py                                  # every case, per-action times
 python run.py two_hop_medium --profile profiles     # pyinstrument call tree (text + html)
 python run.py --gc off --digest gc.json        # a variant; compare its digest with the baseline's
+python run.py --tuning '{"gc_during_query": true}'  # run as the worker does, with its switches; prints each one's cost
 python run.py --fixes essence,copy,ranker,ngd --gc off
 python concurrency.py --k 8 --mix mixed --n 40 # pool of 8 query processes, Retriever at 1 s
 python node_normalizer_calls.py two_hop_medium # who asks the Node Normalizer what
@@ -283,10 +284,10 @@ timer reported as a span attribute on `arax.query` would.
 
 ## Suggested order
 
-1. `gc.disable()` around the query in `arax_query_task`, with a
-   `gc.collect()` after the response is saved, and GC time recorded on the
-   `arax.query` span so real traces confirm the gain. A few lines, no change
-   to answers.
+1. **Done** (DEC-35, `docs/ARAX_TUNING.md`): the collector is off during a
+   query in a pool child (`ARAX_GC_DURING_QUERY`), with a collection after the
+   response is saved, and GC time is on the `arax.query` span so real traces
+   can confirm the gain.
 2. Raise the pool above the CPU count (`POOL_MAX_WORKERS`, e.g. 8 on 4 CPUs)
    once memory per child is confirmed on real traffic.
 3. Node Normalizer: `ARAX_NODE_NORMALIZATION=query_nodes` if its parity run
@@ -295,8 +296,9 @@ timer reported as a span attribute on `arax.query` would.
 4. Reading and loading Retriever's answer: a faster JSON parser for the body
    and a faster `Message.from_dict`.
 5. Profile NGD against the real data files.
-6. Warm the KP list (smart-api.info), xDTD, `bmt` and BiolinkHelper in
-   `_warm_pool_child`.
+6. Warm xDTD, `bmt` and BiolinkHelper in `_warm_pool_child`. The KP list is
+   **done** differently: it is no longer fetched (`ARAX_SMARTAPI_KP_LIST`,
+   DEC-35).
 7. The four prototyped fixes. They touch files kept diffable against upstream
    ARAX (`shepherd_utils/arax/README.md`), so each needs a line in its file's
    header; answers were identical on all nine cases, and the parity tests

@@ -53,6 +53,9 @@ from query_runner import RESPONSE_ID, run_all  # noqa: E402
 from query_cases import CASES  # noqa: E402
 
 ks.get_smartapi_kp_names = lambda log: set(S.F.OTHER_KPS)
+# The goldens are upstream's: its query plan lists the KPs it doesn't query
+# (the smartapi_kp_list tuning switch, off by default in Shepherd; DEC-35)
+ks.settings.arax_smartapi_kp_list = True
 S.F.patch_synonymizer_classes()
 assert S.patch_cohd_api()
 import shepherd_utils.arax.reasoningtool.kg_construction.NormGoogleDistance  # noqa: E402,F401

@@ -23,6 +23,10 @@ ap.add_argument("--gc", default="default")
 ap.add_argument("--fixes", default="")
 ap.add_argument("--latency", type=float, default=0.0)
 ap.add_argument("--digest")
+# The worker's own switches (shepherd_utils/arax_tuning.py), as a query's
+# parameters.arax_tuning: the query then runs as the worker runs it, and each
+# switch's cost is printed, e.g. --tuning '{"gc_during_query": true}'
+ap.add_argument("--tuning", type=json.loads)
 a = ap.parse_args()
 S.write_data()
 proc = S.start_mock(latency=a.latency)
@@ -49,6 +53,7 @@ elif a.gc == "tuned":
     gc.set_threshold(200000, 20, 100)
 from cases import CASES
 from workers.arax import worker as W
+from shepherd_utils import arax_tuning as T
 
 
 def action_times(messages):
@@ -91,19 +96,42 @@ for name in a.cases or list(CASES):
         g0 = sum(s["collections"] for s in gc.get_stats()[1:])
         c0 = time.process_time()
         w0 = time.perf_counter()
-        araxq = ARAXQuery(response_id="R1")
-        env = araxq.query_return_message(q)
-        w1 = time.perf_counter()
-        d = env.to_dict()
-        d["http_status"] = getattr(env, "http_status", 200)
-        w2 = time.perf_counter()
-        # the worker's save path minus the DB write: stdlib dumps+loads, provenance, then orjson
-        ser = json.dumps(d, allow_nan=False)
-        d2 = json.loads(ser)
-        W.arax_log_entries(d2)
-        d2 = W.add_shepherd_arax_to_edge_sources(d2)
-        from shepherd_utils import db as DB
-
+        tuning = None
+        if a.tuning is None:
+            araxq = ARAXQuery(response_id="R1")
+            env = araxq.query_return_message(q)
+            w1 = time.perf_counter()
+            d = env.to_dict()
+            d["http_status"] = getattr(env, "http_status", 200)
+            w2 = time.perf_counter()
+            # the worker's save path minus the DB write: stdlib dumps+loads, provenance, then orjson
+            ser = json.dumps(d, allow_nan=False)
+            d2 = json.loads(ser)
+            W.arax_log_entries(d2)
+            d2 = W.add_shepherd_arax_to_edge_sources(d2)
+        else:
+            q.setdefault("parameters", {})["arax_tuning"] = a.tuning
+            with T.query_tuning(q) as switches:
+                with T.query_gc(own_process=True) as gc_stats:
+                    araxq = ARAXQuery(response_id="R1")
+                    env = araxq.query_return_message(q)
+                    w1 = time.perf_counter()
+                    d = env.to_dict()
+                    d["http_status"] = getattr(env, "http_status", 200)
+                    w2 = time.perf_counter()
+                    # the worker's save path minus the DB write: stdlib dumps+loads, provenance, then orjson
+                    ser = json.dumps(d, allow_nan=False)
+                    d2 = json.loads(ser)
+                    W.arax_log_entries(d2)
+                    d2 = W.add_shepherd_arax_to_edge_sources(d2)
+                tuning = {
+                    "switches": {**switches, "gc_during_query": gc_stats["on"]},
+                    "cost_ms": {k: round(v, 1) for k, v in T.costs_ms().items()},
+                    "gc_collections": gc_stats["collections"],
+                }
+                if not gc_stats["on"]:
+                    del env, d2
+                    tuning["deferred_collect_ms"] = round(T.collect_deferred(), 1)
         w3 = time.perf_counter()
         cpu = time.process_time() - c0
         if prof:
@@ -150,6 +178,7 @@ for name in a.cases or list(CASES):
             "n_logs": len(araxq.response.messages),
             "maxrss_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024,
             "actions": action_times(araxq.response.messages),
+            "tuning": tuning,
         }
         out[f"{name}#{rep}"] = rec
         print(
@@ -160,6 +189,8 @@ for name in a.cases or list(CASES):
             f"   results={rec['results']} kg={rec['kg_nodes']}n/{rec['kg_edges']}e aux={rec['aux']} bytes={rec['bytes']/1e6:.1f}MB "
             f"kp_reqs={rec['kp_requests']} kp_bytes={rec['kp_bytes']/1e6:.1f}MB nn={rec['nn']} logs={rec['n_logs']} rss={rec['maxrss_mb']}MB"
         )
+        if tuning:
+            print(f"   tuning: {json.dumps(tuning)}")
         for label, s in rec["actions"]:
             print(f"   {s:8.2f}s  {label}")
         if d.get("status") not in ("Success", "OK"):
