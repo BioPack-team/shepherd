@@ -89,7 +89,7 @@ from shepherd_utils.cpu import resolve_pool_workers
 from shepherd_utils.db import get_message_sync, save_logs, save_message_sync
 from shepherd_utils.logger import get_worker_logger, transient_logger
 from shepherd_utils.otel import setup_pool_child_tracer, setup_tracer
-from shepherd_utils.process_pool import ProcessPoolManager
+from shepherd_utils.process_pool import ProcessPoolManager, with_gc_paused
 from shepherd_utils.shared import record_task_duration, run_poll_loop
 from shepherd_utils.trapi import finalize_response, query_parameters
 
@@ -422,6 +422,7 @@ class _CaptureHandler(logging.Handler):
         self.lines.append((record.levelno, message))
 
 
+@with_gc_paused
 def merge_and_postprocess_in_child(
     current_pk,
     child_pk,

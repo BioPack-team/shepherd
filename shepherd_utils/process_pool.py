@@ -45,6 +45,8 @@ minutes after the task had been failed, with no task left to show for it.
 
 import asyncio
 import contextlib
+import functools
+import gc
 import logging
 import multiprocessing
 import os
@@ -57,6 +59,39 @@ from typing import AsyncIterator, Callable, Optional
 from .otel import POOL_CHILD_ENV
 from .query_errors import QueryTimedOut
 from .task_deadline import get_deadline
+
+
+@contextlib.contextmanager
+def gc_paused():
+    """Keep the cyclic garbage collector off for the body, then restore it.
+
+    For pool-child work over large TRAPI messages: a decoded message is
+    millions of dicts and lists, and every collection rescans them. The work
+    is (almost) acyclic, so reference counting frees it without the
+    collector; turning it back on afterwards, rather than leaving it off
+    for the child's life, still collects any cycle the work did make, from
+    a heap the message has already left. Measured for the ARS pool children
+    in benchmarks/ars_gc/README.md.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
+def with_gc_paused(func):
+    """Decorator form of ``gc_paused`` for a pool-child entry point."""
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with gc_paused():
+            return func(*args, **kwargs)
+
+    return wrapper
+
 
 # Grace between SIGABRT (which makes the child's faulthandler dump its stack)
 # and the SIGKILL fallback, so the traceback has time to reach stderr.

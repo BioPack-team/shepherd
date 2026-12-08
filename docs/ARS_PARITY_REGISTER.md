@@ -101,11 +101,16 @@ port's `merge_ab` / `merge_ba` / `merge_pipeline_ab` goldens unchanged.
 - **Relay PR #923 (catch-timeout-bugs)**: the watchdog reads each
   message's agent name in its query and tolerates null `params`. The port
   already did both (deviation 3).
-- Not ported: PR #909 (`ARS_GC_THRESHOLD`, garbage-collector thresholds for
-  Relay's gunicorn and Celery processes, default `100000,50,100`) --
-  process tuning, not behavior, and unmeasured on Shepherd's workers (two
-  of which already run with the collector off around their hot loops); a
-  candidate for a separate, benchmarked change. Nothing to port: PR #915
+- **Relay PR #909 (gc-tuning)**, ported differently: upstream raises the
+  cyclic collector's thresholds to `100000,50,100` (`ARS_GC_THRESHOLD`).
+  Benchmarked on the port's own pool-child work
+  (`benchmarks/ars_gc/README.md`), that recovers only about half of the
+  collector's ~20% share of each query, so the ARS pool children instead
+  turn the collector off for each call and back on after
+  (`process_pool.with_gc_paused` on `intake_in_child` and
+  `merge_and_postprocess_in_child`), as `merge_message` and
+  `aragorn.omnicorp` already do: about 15-20% faster per query, with no
+  growth in memory. No `ARS_GC_THRESHOLD` variable. Nothing to port: PR #915
   (the callback view answers `{"pk"}` instead of the full message; the
   port serves no callback, deviation 16), PRs #907 / #916 (an OTel span,
   then reverted), PRs #905 / #906 / #908 (dependency and test clean-up),

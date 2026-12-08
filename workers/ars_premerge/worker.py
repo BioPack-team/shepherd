@@ -117,7 +117,7 @@ from shepherd_utils.logger import (
     transient_logger,
 )
 from shepherd_utils.otel import setup_pool_child_tracer, setup_tracer
-from shepherd_utils.process_pool import ProcessPoolManager
+from shepherd_utils.process_pool import ProcessPoolManager, with_gc_paused
 from shepherd_utils.shared import record_task_duration, run_poll_loop
 
 STREAM = "ars.premerge"
@@ -551,6 +551,7 @@ async def _intake_plan(mesg, parent) -> str:
     return "store"
 
 
+@with_gc_paused
 def intake_in_child(
     response_id,
     child_pk,

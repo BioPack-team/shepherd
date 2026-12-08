@@ -545,3 +545,42 @@ def test_annotator_loop_is_per_thread():
     thread.start()
     thread.join()
     assert there and there[0] is not here
+
+
+# ---------------------------------------------------------------------------
+# Relay PR #909, ported as a per-call pause (benchmarks/ars_gc/README.md)
+# ---------------------------------------------------------------------------
+
+
+def test_ars_pool_entry_points_pause_the_collector_per_call():
+    """The collector is off while an ARS pool call runs and back on after
+    it, even when the call raises; the entry points still pickle by name,
+    as the process pool needs."""
+    import gc
+    import pickle
+
+    from shepherd_utils.process_pool import with_gc_paused
+    from workers.ars_merge import worker as merge_worker
+    from workers.ars_premerge import worker as premerge_worker
+
+    seen = []
+
+    @with_gc_paused
+    def work(fail):
+        seen.append(gc.isenabled())
+        if fail:
+            raise RuntimeError("boom")
+
+    assert gc.isenabled()
+    work(False)
+    with pytest.raises(RuntimeError):
+        work(True)
+    assert seen == [False, False]
+    assert gc.isenabled()
+
+    for entry in (
+        premerge_worker.intake_in_child,
+        merge_worker.merge_and_postprocess_in_child,
+    ):
+        assert hasattr(entry, "__wrapped__")
+        assert pickle.loads(pickle.dumps(entry)) is entry
