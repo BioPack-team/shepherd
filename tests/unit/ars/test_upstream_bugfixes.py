@@ -499,3 +499,49 @@ def test_unknown_status_never_reaches_the_column():
     assert statuses.coerce_status("Stopped", "D") == "S"
     with pytest.raises(statuses.InvalidStatus):
         statuses.validate_letter("X")
+
+
+# ---------------------------------------------------------------------------
+# Relay PR #924: the annotator runs on one long-lived event loop
+# ---------------------------------------------------------------------------
+
+
+def test_annotator_calls_share_one_event_loop():
+    """The annotator caches HTTP clients between calls (the Elasticsearch
+    backend's httpx.AsyncClient is not keyed by loop), and their pooled
+    connections belong to the loop that opened them. A fresh loop per call
+    (asyncio.run) stranded them on a closed loop from the second call on, so
+    every call in a process runs on the same loop, as upstream since PR
+    #924."""
+    import asyncio
+
+    from shepherd_utils.ars.annotate import run_on_annotator_loop
+
+    async def current_loop():
+        return asyncio.get_running_loop()
+
+    first = run_on_annotator_loop(current_loop())
+    second = run_on_annotator_loop(current_loop())
+    assert first is second
+    assert not first.is_closed()
+
+
+def test_annotator_loop_is_per_thread():
+    """Tests run pool work on worker threads: each thread gets its own loop
+    rather than two threads driving one."""
+    import asyncio
+    import threading
+
+    from shepherd_utils.ars.annotate import run_on_annotator_loop
+
+    async def current_loop():
+        return asyncio.get_running_loop()
+
+    here = run_on_annotator_loop(current_loop())
+    there = []
+    thread = threading.Thread(
+        target=lambda: there.append(run_on_annotator_loop(current_loop()))
+    )
+    thread.start()
+    thread.join()
+    assert there and there[0] is not here

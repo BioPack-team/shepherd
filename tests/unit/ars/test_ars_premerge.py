@@ -453,9 +453,17 @@ async def test_intake_happy_path_premerges_and_merges(env, intake, redis_mock):
         if "result_count" in c.kwargs
     )
     assert counts["result_count"] == 2
-    # the stats are over ordering_components.confidence (Relay PR #891),
-    # which an ARA's answer doesn't carry: there are none
-    assert counts["result_stat"] == {}
+    # an ARA's answer carries no ordering components: its child's stats are
+    # over each result's mean analysis score (Relay PR #922)
+    assert counts["result_stat"] == pytest.approx(
+        {
+            "median": 0.62,
+            "mean": 0.62,
+            "stdev": 0.29698484809834996,
+            "minimum": 0.41,
+            "maximum": 0.83,
+        }
+    )
 
     # D/200, merge
     final = _final_status_update(env)

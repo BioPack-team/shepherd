@@ -62,7 +62,7 @@ from opentelemetry.propagate import extract, inject
 import shepherd_utils.ars.db as ars_db
 import shepherd_utils.ars.lifecycle as lifecycle
 from shepherd_utils.ars import aras, ranker_fusion
-from shepherd_utils.ars.annotate import annotate_nodes
+from shepherd_utils.ars.annotate import annotate_nodes, run_on_annotator_loop
 from shepherd_utils.ars.blocklist import load_blocklist, remove_blocked
 from shepherd_utils.ars.merge import (
     TranslatorMessage,
@@ -479,11 +479,13 @@ def merge_and_postprocess_in_child(
         ) as span:
             span.set_attribute("agent", agent_name)
             span.set_attribute("merged.pk", str(new_pk))
-            # A fresh loop: this runs in a spawned pool child (or, in tests,
-            # a worker thread), where no loop is running -- the equivalent
-            # of upstream's run_until_complete around the annotator call.
+            # This runs in a spawned pool child (or, in tests, a worker
+            # thread), where no loop is running: the post-process runs on
+            # the process's long-lived annotator loop, as upstream's
+            # annotator call does since Relay PR #924 (a fresh loop per call
+            # strands the annotator's cached HTTP clients on a closed one).
             # The loop's tasks inherit this span as their current context.
-            outcome = asyncio.run(
+            outcome = run_on_annotator_loop(
                 postprocess_message(
                     merged_dict,
                     merged_row,

@@ -9,21 +9,26 @@ Usage:
     PYTHONHASHSEED=0 .venv-relay/bin/python scripts/ars_parity/generate_goldens.py \
         [--relay /path/to/relay/checkout]
 
-It reads the TRAPI 1.5 corpus (tests/fixtures/ars_corpus/trapi15/, the only
-TRAPI version Relay runs on) and writes the TRAPI 1.5 record
-tests/fixtures/ars_goldens/goldens_trapi15.json. Shepherd's ARS speaks TRAPI
-2.0, so that record is not what the parity tests compare against: run
+Relay speaks TRAPI 2.0 since PR #922 (the 2026-12-08 re-pin), so it runs on
+the same TRAPI 2.0 corpus the port's tests use (tests/fixtures/ars_corpus/)
+and writes tests/fixtures/ars_goldens/goldens.json directly. The
+ranker-fusion cases also run in their TRAPI 1.5 form
+(tests/fixtures/ars_corpus/trapi15/), which upstream still reads, into
+``ranker_fusion_trapi15``.
 
-    python scripts/ars_parity/upconvert_goldens.py      # Shepherd venv
-
-afterwards to translate it into tests/fixtures/ars_goldens/goldens.json (the
-2.0 goldens; see upconvert_goldens.py and trapi2.py). The whole procedure is
-in docs/ARS_PARITY_REGISTER.md, "Golden fixtures and TRAPI 2.0".
+Two sections are carried forward from the existing goldens.json rather than
+re-recorded: ``validate`` and ``_trapi2_verdicts``. Relay's ``validate`` is
+still reasoner-pydantic's TRAPI 1.5 model, and since PR #922 Relay no longer
+calls it at all ("until a TRAPI 2.0 validator is available"); the port keeps
+validating with TOM's 2.0 models, pinned against the verdicts of the last
+TRAPI 1.5 record (goldens_trapi15.json, frozen at Relay 84a66c1). See the
+register, "Golden fixtures".
 
 NOTE: a few golden entries deliberately record what the PORT does, not what
-upstream does -- the places where the port fixes an upstream bug. They are
-listed in the file's ``_divergences`` block; this script carries that block
-forward and prints a warning naming each entry it has just overwritten.
+upstream does -- the places where the port fixes an upstream bug or keeps a
+TRAPI 2.0 document valid. They are listed in the file's ``_divergences``
+block; this script carries that block forward and prints a warning naming
+each entry it has just overwritten with upstream's output.
 
 PYTHONHASHSEED=0 keeps the handful of set-order-dependent upstream code paths
 (list(set(...)) unions) deterministic; the comparison harness additionally
@@ -40,12 +45,15 @@ import sys
 import types
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-# Relay runs on TRAPI 1.5 only: the 1.5 corpus, and the 1.5 record
-CORPUS = REPO / "tests/fixtures/ars_corpus/trapi15"
+# Relay speaks TRAPI 2.0 since PR #922: the 2.0 corpus, and the 2.0 record
+CORPUS = REPO / "tests/fixtures/ars_corpus"
+CORPUS_TRAPI15 = CORPUS / "trapi15"
 GOLDENS = REPO / "tests/fixtures/ars_goldens"
-GOLDENS_FILE = "goldens_trapi15.json"
+GOLDENS_FILE = "goldens.json"
 DEFAULT_RELAY = pathlib.Path("/home/user/ncatstranslator/relay")
-RELAY_COMMIT = "84a66c183a8ac97556b7d9030d610b4d107269ac"
+RELAY_COMMIT = "4d38cd2e9b3e1903b2e651aba0ed611cb8371016"
+# carried forward from the existing goldens.json, not re-recorded
+CARRIED_SECTIONS = ("validate", "_trapi2_verdicts", "_trapi_version")
 
 
 def bootstrap_django(relay: pathlib.Path):
@@ -100,8 +108,8 @@ def jsonable(obj):
     return json.loads(json.dumps(obj, default=coerce))
 
 
-def load(name):
-    return json.loads((CORPUS / name).read_text())
+def load(name, corpus=CORPUS):
+    return json.loads((corpus / name).read_text())
 
 
 class MesgStub:
@@ -145,16 +153,18 @@ def main():
     aragorn = load("response_aragorn.json")
     arax = load("response_arax.json")
 
+    # Since PR #922 mergeMessages takes the bare message dicts and merges
+    # into the last one in place
     def tmsg(resp):
-        return utils.TranslatorMessage(copy.deepcopy(resp["message"]))
+        return copy.deepcopy(resp["message"])
 
     merged_ab = utils.mergeMessages([tmsg(aragorn), tmsg(arax)], "pk-ab")
-    out["merge_ab"] = jsonable(merged_ab.to_dict())
+    out["merge_ab"] = jsonable({"message": merged_ab})
     merged_ba = utils.mergeMessages([tmsg(arax), tmsg(aragorn)], "pk-ba")
-    out["merge_ba"] = jsonable(merged_ba.to_dict())
+    out["merge_ba"] = jsonable({"message": merged_ba})
 
-    # pipeline-realistic: decorate + normalize_scores first (what
-    # pre_merge_process does to each callback), then merge.
+    # decorate + normalize_scores first (what pre_merge_process did to each
+    # callback until PR #898; upstream no longer calls it), then merge.
     pipe_a = copy.deepcopy(aragorn)
     pipe_b = copy.deepcopy(arax)
     for resp, infores in ((pipe_a, "infores:aragorn"), (pipe_b, "infores:arax")):
@@ -162,17 +172,17 @@ def main():
         utils.normalize_scores(resp, "k", "agent")
     merged_pipe = utils.mergeMessages(
         [
-            utils.TranslatorMessage(copy.deepcopy(pipe_a["message"])),
-            utils.TranslatorMessage(copy.deepcopy(pipe_b["message"])),
+            copy.deepcopy(pipe_a["message"]),
+            copy.deepcopy(pipe_b["message"]),
         ],
         "pk-pipe",
     )
-    out["merge_pipeline_ab"] = jsonable(merged_pipe.to_dict())
+    out["merge_pipeline_ab"] = jsonable({"message": merged_pipe})
     out["premerged_inputs"] = {
         "aragorn": jsonable(pipe_a),
         "arax": jsonable(pipe_b),
     }
-    out["get_msg_stats"] = jsonable(utils.get_msg_stats(merged_ab.to_dict()))
+    out["get_msg_stats"] = jsonable(utils.get_msg_stats(merged_ab))
 
     # ---------------- decorate_edges_with_infores ----------------
     dec_cases = []
@@ -202,6 +212,15 @@ def main():
             )
         except Exception as e:
             entry["stat_raises"] = type(e).__name__
+        # an ARA child's stats, over its analyses' scores (PR #922)
+        try:
+            entry["stat_child"] = jsonable(
+                utils.ScoreStatCalc(
+                    copy.deepcopy(case["results"]), use_analysis_scores=True
+                )
+            )
+        except Exception as e:
+            entry["stat_child_raises"] = type(e).__name__
         ns_cases.append(entry)
     out["scores"] = ns_cases
 
@@ -233,18 +252,27 @@ def main():
         os.environ.pop(var, None)
     config = ranker_fusion.get_config()
     out["ranker_fusion_default_config"] = jsonable(config)
-    rrf_cases = []
-    for case in load("ranker_fusion_cases.json"):
-        weights = case["weights"] or config["weights"]
-        c_value = case["c"] if case["c"] is not None else config["c_value"]
-        data = {"message": {"results": copy.deepcopy(case["results"])}}
-        summary = ranker_fusion.apply_weighted_rrf(
-            data, copy.deepcopy(case["rankers"]), weights, c_value
-        )
-        rrf_cases.append(
-            {"name": case["name"], "summary": jsonable(summary), "output": jsonable(data)}
-        )
-    out["ranker_fusion"] = rrf_cases
+    def rrf(corpus):
+        rrf_cases = []
+        for case in load("ranker_fusion_cases.json", corpus):
+            weights = case["weights"] or config["weights"]
+            c_value = case["c"] if case["c"] is not None else config["c_value"]
+            data = {"message": {"results": copy.deepcopy(case["results"])}}
+            summary = ranker_fusion.apply_weighted_rrf(
+                data, copy.deepcopy(case["rankers"]), weights, c_value
+            )
+            rrf_cases.append(
+                {
+                    "name": case["name"],
+                    "summary": jsonable(summary),
+                    "output": jsonable(data),
+                }
+            )
+        return rrf_cases
+
+    out["ranker_fusion"] = rrf(CORPUS)
+    # upstream's bindings.binding_ids still reads 1.5 binding lists
+    out["ranker_fusion_trapi15"] = rrf(CORPUS_TRAPI15)
 
     # ---------------- scoring ----------------
     oc_cases = []
@@ -308,65 +336,13 @@ def main():
     utils.remove_phantom_support_graphs(intact)
     out["remove_phantom_intact"] = jsonable(intact)
 
-    # ---------------- validate (verdict parity) ----------------
-    verdicts = {}
-    verdicts["aragorn"] = utils.validate(copy.deepcopy(aragorn))
-    verdicts["arax"] = utils.validate(copy.deepcopy(arax))
-    verdicts["empty"] = utils.validate(load("response_empty.json"))
-    verdicts["blocklist"] = utils.validate(copy.deepcopy(blocked))
-
-    broken_no_message = {"foo": "bar"}
-    verdicts["no_message"] = utils.validate(broken_no_message)
-
-    broken_edge = copy.deepcopy(aragorn)
-    del broken_edge["message"]["knowledge_graph"]["edges"]["e1"]["predicate"]
-    verdicts["edge_missing_predicate"] = utils.validate(broken_edge)
-
-    broken_result = copy.deepcopy(aragorn)
-    del broken_result["message"]["results"][0]["node_bindings"]
-    verdicts["result_missing_node_bindings"] = utils.validate(broken_result)
-
-    broken_qg = copy.deepcopy(aragorn)
-    broken_qg["message"]["query_graph"]["nodes"]["sn"]["categories"] = "notalist"
-    verdicts["qg_categories_not_list"] = utils.validate(broken_qg)
-
-    broken_binding = copy.deepcopy(aragorn)
-    del broken_binding["message"]["results"][0]["node_bindings"]["sn"][0]["id"]
-    verdicts["binding_missing_id"] = utils.validate(broken_binding)
-
-    broken_kg = copy.deepcopy(aragorn)
-    broken_kg["message"]["knowledge_graph"] = {"nodes": {}}
-    verdicts["kg_missing_edges"] = utils.validate(broken_kg)
-
-    results_not_list = copy.deepcopy(aragorn)
-    results_not_list["message"]["results"] = {"a": 1}
-    verdicts["results_not_list"] = utils.validate(results_not_list)
-
-    # pathfinder: reasoner-pydantic's Message.query_graph is a union of
-    # QueryGraph and PathfinderQueryGraph (nodes + paths, no edges)
-    pathfinder = load("response_pathfinder.json")
-    verdicts["pathfinder"] = utils.validate(copy.deepcopy(pathfinder))
-
-    pf_edges = copy.deepcopy(pathfinder)
-    pf_edges["message"]["query_graph"]["edges"] = {}
-    verdicts["pathfinder_qg_with_edges"] = utils.validate(pf_edges)
-
-    pf_broken_path = copy.deepcopy(pathfinder)
-    del pf_broken_path["message"]["query_graph"]["paths"]["p0"]["object"]
-    verdicts["pathfinder_path_missing_object"] = utils.validate(pf_broken_path)
-
-    pf_broken_analysis = copy.deepcopy(pathfinder)
-    del pf_broken_analysis["message"]["results"][0]["analyses"][0]["path_bindings"]
-    verdicts["pathfinder_analysis_missing_path_bindings"] = utils.validate(
-        pf_broken_analysis
-    )
-
-    out["validate"] = verdicts
-
     path = GOLDENS / GOLDENS_FILE
     previous = {}
     if path.exists():
         previous = json.loads(path.read_text())
+    for section in CARRIED_SECTIONS:
+        if section in previous:
+            out[section] = previous[section]
     divergences = previous.get("_divergences")
     if divergences:
         # Carry the block forward so the declaration survives, but do NOT
@@ -389,10 +365,6 @@ def main():
 
     path.write_text(json.dumps(out, indent=2, sort_keys=True) + "\n")
     print(f"wrote {path} ({path.stat().st_size} bytes)")
-    print(
-        "Now translate it to the TRAPI 2.0 goldens the tests use (Shepherd "
-        "venv):\n    python scripts/ars_parity/upconvert_goldens.py"
-    )
 
 
 if __name__ == "__main__":
