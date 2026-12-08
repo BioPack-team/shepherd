@@ -3,18 +3,18 @@
 Deterministically writes the TRAPI-shaped inputs the upstream ARS functions
 and the Shepherd ports are run against, in two versions:
 
-  - tests/fixtures/ars_corpus/trapi15/ -- TRAPI 1.5, as authored below. This
-    is what upstream Relay (reasoner-pydantic, TRAPI 1.5) consumes when
-    generate_goldens.py runs it in the pinned Relay checkout's venv.
+  - tests/fixtures/ars_corpus/trapi15/ -- TRAPI 1.5, as authored below.
+    Relay ran on this until it moved to TRAPI 2.0 (PR #922); the frozen
+    goldens_trapi15.json is its record, and the ranker-fusion cases are
+    still run in this form (``ranker_fusion_trapi15``).
   - tests/fixtures/ars_corpus/ -- the TRAPI 2.0 translation of the same
-    files (scripts/ars_parity/trapi2.py: TOM's 1.6 -> 2.0 transforms), which
-    is what Shepherd's 2.0 ports are run on by
-    tests/unit/ars/test_golden_parity.py.
+    files (scripts/ars_parity/trapi2.py: TOM's 1.6 -> 2.0 transforms plus a
+    few hand rules). Both Relay (generate_goldens.py) and the Shepherd ports
+    (tests/unit/ars/test_golden_parity.py) run on these.
 
-The corpus stays authored in 1.5 because upstream only runs on 1.5; the 2.0
-files are always derived, never edited by hand. Edit here, re-run (in the
-Shepherd venv -- the translation needs translator_tom), then regenerate the
-goldens (generate_goldens.py, then upconvert_goldens.py).
+The 2.0 files are always derived, never edited by hand. Edit here, re-run
+(in the Shepherd venv -- the translation needs translator_tom), then
+regenerate the goldens (generate_goldens.py, in the Relay venv).
 
 Usage: python scripts/ars_parity/build_corpus.py
 """

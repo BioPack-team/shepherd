@@ -554,3 +554,24 @@ def test_merge_without_copying_inputs_matches_the_goldens(first, second, golden)
     b = load(f"response_{second}.json")
     merged = ars_merge.mergeMessages([_tmsg(a), _tmsg(b)], "pk", copy_inputs=False)
     assert_parity(jsonable(merged.to_dict()), GOLDENS[golden])
+
+
+def test_build_corpus_reproduces_the_committed_corpus(tmp_path, monkeypatch, capsys):
+    """The corpus is generated, never hand-edited: build_corpus.py (with
+    its TRAPI 2.0 translation, trapi2.py) must write exactly the committed
+    1.5 and 2.0 files."""
+    import importlib
+    import sys
+
+    scripts = pathlib.Path(__file__).resolve().parents[3] / "scripts/ars_parity"
+    monkeypatch.syspath_prepend(str(scripts))
+    for name in ("build_corpus", "trapi2"):
+        sys.modules.pop(name, None)
+    build_corpus = importlib.import_module("build_corpus")
+    monkeypatch.setattr(build_corpus, "OUT", tmp_path)
+    monkeypatch.setattr(build_corpus, "OUT_TRAPI15", tmp_path / "trapi15")
+    build_corpus.main()
+    written = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*.json"))
+    assert written
+    for rel in written:
+        assert (tmp_path / rel).read_text() == (CORPUS / rel).read_text(), rel

@@ -239,13 +239,24 @@ review the golden diff, and consciously accept each behavioral change.
 | `tests/fixtures/ars_corpus/trapi15/*.json` | the corpus in its TRAPI 1.5 form. Relay ran on it until PR #922; only its ranker-fusion cases are still run (`ranker_fusion_trapi15`: upstream still reads 1.5 binding lists, and so does the port) |
 | `tests/fixtures/ars_goldens/goldens_trapi15.json` | frozen: the last TRAPI 1.5 record, Relay @ `84a66c1` over the 1.5 corpus |
 
-From 2026-09-23 until the 2026-12-08 re-pin, `goldens.json` was the TRAPI 2.0
-translation of the 1.5 record (TOM's `dict_up_version` plus a few hand rules,
-in a `trapi2.py` / `upconvert_goldens.py` pair that never reached the
-repository). Running Relay's own 2.0 code on the 2.0 corpus reproduced that
-translation everywhere except the behavior changes accepted above and four
-entries that stopped being divergences, which is the check that the
-translation had been faithful.
+The 2.0 corpus is derived from the 1.5 one: `build_corpus.py` authors the
+cases in 1.5 and writes both forms, translating with
+`scripts/ars_parity/trapi2.py` (TOM's `dict_up_version` plus a few hand
+rules: `results: []`, an empty `knowledge_graph.edges` and a node's / edge's
+`attributes: []` are kept; an empty `query_graph` / `auxiliary_graphs` is
+dropped; mergeDicts cases convert only their `node_bindings`; the score and
+ordering cases are left as they are). `build_corpus.py` must reproduce the
+committed corpus exactly.
+
+From 2026-09-23 until the 2026-12-08 re-pin, `goldens.json` was itself a
+translation of Relay's 1.5 output. Running Relay's own 2.0 code on the 2.0
+corpus reproduced that translation everywhere except the behavior changes
+accepted above and four entries that stopped being divergences, which is
+the check that the translation had been faithful. (`trapi2.py` and the
+golden translator that used it were git-ignored with the rest of
+`scripts/` and never committed; `trapi2.py` was rebuilt on 2026-12-08 and
+verified against the committed corpus, and the golden translator is no
+longer needed.)
 
 **Validation verdicts** are the one section not re-recorded. Relay's
 `validate` is still reasoner-pydantic's 1.5 model and since PR #922 nothing
