@@ -22,9 +22,11 @@ are replaced; the answer is the same:
 - ``trapi.get_edge_bindings``: the package deep-copies each edge binding it
   returns; they are only read.
 - ``ngd.get_ngd_score``: the package parses a CURIE's whole adjacency list
-  into a dict of floats to look one neighbor up. Here the score is read from
-  the row's text; a row that isn't laid out as expected goes to the package's
-  own parse.
+  into a dict of floats to look one neighbor up, for each answer's row (its
+  cache keeps the pinned node's). Here a row asked for once is read as text,
+  in either direction; a row asked for again (the pinned node's) is parsed by
+  the package once and kept in its cache; a row that isn't laid out as
+  expected goes to the package's own parse.
 
 The replacements wrap the package's own functions where they can (running
 them with ``copy.copy`` in place of ``deepcopy``), so the package's logic
@@ -65,6 +67,8 @@ _depth = 0
 # what the NGD reader met: for the query's span (``stats``)
 _stats: dict[str, list] = {}
 _ngd: dict[str, float] = {}
+# How often this query has asked for each CURIE's NGD row
+_seen: dict[str, int] = {}
 
 _NUMBER = r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
 
@@ -125,16 +129,19 @@ def reset() -> None:
     """Start a query's counts from zero."""
     _stats.clear()
     _ngd.clear()
+    _seen.clear()
 
 
 def stats() -> dict[str, float]:
     """Where the time in the replaced functions went in this query, as span
     attributes: per function ``arax.xcrg.<function>.calls`` / ``.ms`` (in
     either mode), and with the replacements running, ``arax.xcrg.ngd.*``:
-    rows read and their size, how each lookup was answered (``from_text``,
-    ``not_named``, ``no_row``, ``from_cache``, ``package_parse``,
-    ``reverse``) and the time in SQLite (``sql_ms``) and in the package's own
-    parse (``package_parse_ms``, ``reverse_ms``)."""
+    rows read as text and their size (``rows``, ``row_chars``), how each row
+    lookup was answered (``from_text``, ``not_named``, ``no_row``,
+    ``from_cache``, ``parsed_once`` for a row asked for a second time,
+    ``package_parse`` for one not laid out as expected) and the time in
+    SQLite for the text reads (``sql_ms``) and in the package's own parse
+    (``parsed_once_ms``, ``package_parse_ms``)."""
     out: dict[str, float] = {}
     for label, (calls, seconds) in _stats.items():
         out[f"arax.xcrg.{label}.calls"] = calls
@@ -213,11 +220,26 @@ def _merge_by_reference(runner):
 
 def _ngd_score_from_text(ngd, original):
     def score_in_row(ctx, curie: str, other: str):
-        """``curie``'s NGD to ``other``, read from its row's text: (True,
-        score or None), or (False, None) when the package has to parse it."""
+        """``curie``'s NGD to ``other``: (True, score or None), or (False,
+        None) when the package has to work it out.
+
+        A row asked for once is read as text. A row asked for again is the
+        query's pinned node's (every answer is scored against it): the
+        package parses it, once, and keeps it in its cache.
+        """
         if curie in ngd._NGD_NEIGHBOR_CACHE:
             _count("from_cache")
+            ngd._NGD_NEIGHBOR_CACHE.move_to_end(curie)
             return True, ngd._NGD_NEIGHBOR_CACHE[curie].get(other)
+        _seen[curie] = _seen.get(curie, 0) + 1
+        if _seen[curie] > 1:
+            _count("parsed_once")
+            started = time.perf_counter()
+            try:
+                neighbors = ngd.get_ngd_neighbors(ctx.ngd_db_file, ctx.reporter, curie)
+            finally:
+                _count("parsed_once_ms", time.perf_counter() - started)
+            return True, (neighbors or {}).get(other)
         if not other.isascii() or '"' in other or "\\" in other:
             return False, None
         connection = ngd.get_ngd_connection(ctx.ngd_db_file, ctx.reporter)
@@ -258,29 +280,26 @@ def _ngd_score_from_text(ngd, original):
         _count("from_text")
         return True, found
 
-    def get_ngd_score(ctx, curie_a, curie_b):
-        if not curie_a or not curie_b or curie_a == curie_b:
-            return None
-        known, score = score_in_row(ctx, curie_a, curie_b)
-        if not known:
-            _count("package_parse")
-            started = time.perf_counter()
-            try:
-                return original(ctx, curie_a, curie_b)
-            finally:
-                _count("package_parse_ms", time.perf_counter() - started)
-        if score is not None:
-            return score
-        # The other way round. For the query's pinned node this is one row for
-        # every answer: the package parses it once and keeps it in its cache
-        _count("reverse")
+    def package_parse(ctx, curie: str, other: str):
+        _count("package_parse")
         started = time.perf_counter()
         try:
-            reverse = ngd.get_ngd_neighbors(ctx.ngd_db_file, ctx.reporter, curie_b)
+            neighbors = ngd.get_ngd_neighbors(ctx.ngd_db_file, ctx.reporter, curie)
         finally:
-            _count("reverse_ms", time.perf_counter() - started)
-        if reverse:
-            return reverse.get(curie_a)
+            _count("package_parse_ms", time.perf_counter() - started)
+        return (neighbors or {}).get(other)
+
+    def get_ngd_score(ctx, curie_a, curie_b):
+        # As the package: a's row, then b's (the database is meant to be
+        # symmetric, but either row may lack the other)
+        if not curie_a or not curie_b or curie_a == curie_b:
+            return None
+        for curie, other in ((curie_a, curie_b), (curie_b, curie_a)):
+            known, score = score_in_row(ctx, curie, other)
+            if not known:
+                score = package_parse(ctx, curie, other)
+            if score is not None:
+                return score
         return None
 
     return get_ngd_score

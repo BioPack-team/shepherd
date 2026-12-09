@@ -43,7 +43,12 @@ import httpx
 from opentelemetry.propagate import extract, inject
 from opentelemetry.trace import Status, StatusCode, get_current_span
 
-from shepherd_utils import arax_normalization, arax_tuning, arax_xcrg_patches
+from shepherd_utils import (
+    arax_normalization,
+    arax_tuning,
+    arax_xcrg_patches,
+    process_usage,
+)
 from shepherd_utils.arax_progress import finish_progress, push_progress
 from shepherd_utils.arax_tracing import instrument_arax
 from shepherd_utils.config import settings
@@ -585,6 +590,7 @@ def arax_query_task(
         with arax_tuning.query_tuning(query) as switches:
             gc_stats = {}
             arax_xcrg_patches.reset()
+            usage = process_usage.snapshot()
             try:
                 with arax_tuning.query_gc(own_process=in_pool_child) as gc_stats:
                     with arax_normalization.query_mode(query) as normalization:
@@ -614,6 +620,10 @@ def arax_query_task(
                 # Also for a query that failed: what ran, and what it cost
                 del response
                 _record_tuning(span, switches, gc_stats)
+                # Computing or waiting: this process's CPU time against the
+                # wall time, and what its container was kept waiting for
+                for key, value in process_usage.since(usage).items():
+                    span.set_attribute(f"arax.process.{key}", value)
         _set_summary_attributes(span, summary)
         return summary
 

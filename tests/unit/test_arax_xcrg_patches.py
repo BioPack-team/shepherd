@@ -282,11 +282,6 @@ def test_a_run_records_where_the_replaced_functions_time_went(mocker, databases)
         assert patched[f"arax.xcrg.{label}.ms"] >= 0
     # only the replacement looks inside the NGD lookups
     assert not any(key.startswith("arax.xcrg.ngd.") for key in unpatched)
-    answered = sum(
-        patched.get(f"arax.xcrg.ngd.{how}", 0)
-        for how in ("from_text", "not_named", "no_row", "from_cache", "package_parse")
-    )
-    assert answered == patched["arax.xcrg.ngd_score.calls"]
     assert patched["arax.xcrg.ngd.from_text"] > 0
     assert patched["arax.xcrg.ngd.sql_ms"] >= 0
 
@@ -333,6 +328,36 @@ def test_ngd_score_from_the_rows_text_is_the_packages(databases, curie):
                 ngd.get_ngd_score(ctx, curie, curie),
             )
     assert scores[True] == scores[False]
+
+
+@pytest.mark.parametrize("pinned_first", [True, False])
+def test_the_pinned_nodes_row_is_read_once(databases, pinned_first):
+    """Every answer is scored against the pinned node, whichever end of the
+    edge it is: its row is parsed once and then served from the package's
+    cache, not read again for each answer."""
+    from xcrg.context import Run_Context
+
+    ctx = Run_Context.new(
+        query_id="t",
+        query=xcrg.runner.Query.from_dict(_query()),
+        config=_config(databases),
+        reporter=xcrg.Stub_Reporter(),
+    )
+    answers = [f"CHEBI:{c}" for c in (0, 3, 6, 12, 15, 18, 30, 33)]
+    scores = {}
+    for mode in (ON, OFF):
+        ngd._NGD_NEIGHBOR_CACHE.clear()
+        arax_xcrg_patches.reset()
+        with arax_tuning.query_tuning(mode):
+            scores[mode is ON] = [
+                ngd.get_ngd_score(ctx, *((GENE, a) if pinned_first else (a, GENE)))
+                for a in answers
+            ]
+    assert scores[True] == scores[False]
+    counts = arax_xcrg_patches.stats()
+    assert counts["arax.xcrg.ngd.parsed_once"] == 1
+    # the pinned row as text once, and each answer's row at most once
+    assert counts["arax.xcrg.ngd.rows"] <= len(answers) + 1
 
 
 def test_another_release_of_the_package_is_left_alone(mocker):

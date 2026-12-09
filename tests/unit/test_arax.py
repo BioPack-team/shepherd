@@ -819,6 +819,9 @@ def test_a_query_records_its_tuning_switches_and_their_cost(db, child_spans, moc
     assert gc.isenabled()
     first, second = _query_spans(child_spans)["arax.query"]
     assert first.attributes["arax.tuning.smartapi_kp_list"] is True
+    assert first.attributes["arax.process.cpu_ms"] >= 0
+    assert first.attributes["arax.process.wall_ms"] > 0
+    assert "arax.process.involuntary_switches" in first.attributes
     assert first.attributes["arax.tuning.smartapi_kp_list.cost_ms"] == 250
     assert first.attributes["arax.tuning.gc_during_query"] is False
     assert first.attributes["arax.tuning.gc_during_query.cost_ms"] == 0

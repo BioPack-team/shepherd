@@ -52,9 +52,26 @@ On every in-process query's `arax.query` span:
 | `arax.tuning.<switch>.cost_ms` | Time the behaviour took in this query. 0 when off, and 0 when on but idle (a cached KP list). |
 | `arax.tuning.<switch>.remaining_ms` | With the switch off, time its replacement took: the catch-up collection for `gc_during_query`, the patched functions for `xcrg_unpatched`. 0 otherwise. |
 | `arax.xcrg.<function>.calls`, `.ms` | For an xCRG query, in either mode: calls of and time in each of the five functions (`filter`, `merge`, `copy_edge`, `edge_bindings`, `ngd_score`). They add up to the switch's `cost_ms` or `remaining_ms`. |
-| `arax.xcrg.ngd.*` | With `xcrg_unpatched` off: what the NGD lookups met. `rows` and `row_chars` read; how each lookup was answered (`from_text`, `not_named`, `no_row`, `from_cache`, `package_parse`), and `reverse` lookups of the pinned node's row; time in SQLite (`sql_ms`), in the package's parse of an unexpected row (`package_parse_ms`) and in reverse lookups (`reverse_ms`). |
+| `arax.xcrg.ngd.*` | With `xcrg_unpatched` off: what the NGD lookups met. Rows read as text and their size (`rows`, `row_chars`); how each row lookup was answered (`from_text`, `not_named`, `no_row`, `from_cache`, `parsed_once` for the pinned node's row, `package_parse` for an unexpected layout); time in SQLite for the text reads (`sql_ms`) and in the package's parse (`parsed_once_ms`, `package_parse_ms`). |
 | `arax.gc.collections`, `arax.gc.pause_ms` | Collector passes during the query and their total time (`pause_ms` is `gc_during_query`'s cost). |
 | `arax.gc.deferred_collect_ms` | With the collector off: the one collection after the response is saved. Inside the span, so it is part of the query's recorded time. |
+
+Every in-process query also records whether it was computing or waiting
+(`shepherd_utils/process_usage.py`), from the start of ARAX's work to the
+saved response:
+
+| Attribute | Meaning |
+|---|---|
+| `arax.process.cpu_ms`, `wall_ms`, `cpu_share` | CPU time the pool child used against the time that passed. A share near 1 is a query that was computing; well under 1, one that was waiting. |
+| `arax.process.involuntary_switches`, `voluntary_switches` | Times the kernel took the CPU away from the child, and times the child gave it up (blocking I/O). |
+| `arax.process.major_faults`, `block_reads` | Pages read back from disk, and disk blocks read. |
+| `arax.process.max_rss_mb` | The child's peak memory so far. |
+| `arax.process.cgroup.throttled_ms`, `throttled_periods` | Time the container was stopped for using up its CPU limit. |
+| `arax.process.cgroup.cpu_stalled_ms`, `io_stalled_ms`, `memory_stalled_ms` | Time some process in the container was stalled waiting for a core, for I/O, or for memory. |
+| `arax.process.cgroup.memory_mb`, `memory_limit_mb` | The container's memory at the end, and its limit if it has one. |
+
+The container's counters cover all of its processes, so concurrent queries
+share them.
 
 The saving of a switch is therefore the `cost_ms` of queries run with it on,
 less the `remaining_ms` of queries run with it off. For `xcrg_unpatched`,
