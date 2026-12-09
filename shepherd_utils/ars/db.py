@@ -889,6 +889,28 @@ async def persist_data_copy(
     )
 
 
+async def record_durable_copy(
+    message_id: Union[str, uuid.UUID], size: int, logger: logging.Logger
+) -> bool:
+    """Record a durable copy someone else already wrote to the cold store
+    (the merge's pool child, from the bytes it saved to Redis): the row
+    points at the store, as ``persist_data_copy`` leaves it, without the
+    blob being read back out of Redis to be copied. False when the row
+    could not be updated, for the caller to fall back on
+    ``persist_data_copy``."""
+    try:
+        async with shepherd_db.pool.connection(settings.postgres_pool_timeout) as conn:
+            await conn.execute(
+                "UPDATE ars_message SET data = NULL, data_size = %s WHERE id = %s",
+                (int(size), uuid.UUID(str(message_id))),
+            )
+            await conn.commit()
+        return True
+    except Exception as e:
+        logger.warning(f"Could not record the durable copy of {message_id}: {e}")
+        return False
+
+
 async def persist_child_copy(
     child: Dict[str, Any], logger: logging.Logger, have_response: bool = True
 ) -> None:
