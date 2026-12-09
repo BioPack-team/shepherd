@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 
+import numpy as np
 import pytest
 
 from shepherd_utils.shared import merge_kgraph, validate_message
@@ -218,6 +219,15 @@ def test_add_node_pmid_counts_uses_zero_for_missing_curies():
     assert missing_attr["value"] == 0
 
 
+def _one_pair(count):
+    """``add_shared_pmid_counts`` arguments for one pair, A-B, from analysis
+    (0, 0), with the given publication count."""
+    from workers.aragorn_omnicorp.worker import CuriePairs
+
+    pairs = CuriePairs(np.array([1]), np.array([0]), 2, [(0, 0)])
+    return ["A", "B"], pairs, [0], [count]
+
+
 def test_add_shared_pmid_counts_reuses_existing_omnicorp_support_graph():
     """If an analysis already has an OMNICORP support graph, new co-occurrence
     edges should be appended to that one rather than creating a second."""
@@ -239,7 +249,7 @@ def test_add_shared_pmid_counts_reuses_existing_omnicorp_support_graph():
             }
         ],
     }
-    add_shared_pmid_counts(message, [("A", "B", 7, [(0, 0)])])
+    add_shared_pmid_counts(message, *_one_pair(7))
     sgs = message["results"][0]["analyses"][0]["support_graphs"]
     # No new OMNICORP support graph created; the existing one was reused.
     assert "OMNICORP_support_graph_existing" in sgs
@@ -268,7 +278,7 @@ def test_add_shared_pmid_counts_skips_zero_publication_counts():
             }
         ],
     }
-    add_shared_pmid_counts(message, [("A", "B", 0, [(0, 0)])])
+    add_shared_pmid_counts(message, *_one_pair(0))
     assert message["knowledge_graph"]["edges"] == {}
 
 
