@@ -1,3 +1,4 @@
 data/
 profiles/
 *.json
+!savings/queries.example.json
