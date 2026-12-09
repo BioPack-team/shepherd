@@ -19,6 +19,7 @@ itself against fakeredis blobs with the annotator package mocked.
 """
 
 import asyncio
+import contextlib
 import copy
 import datetime
 import json
@@ -32,6 +33,7 @@ import pytest
 import shepherd_utils.ars.annotate as annotate_mod
 import shepherd_utils.ars.db as ars_db
 import shepherd_utils.broker as broker_mod
+from shepherd_utils.ars import ranker_fusion
 from workers.ars_merge import worker as merge_worker
 
 LOGGER = logging.getLogger(__name__)
@@ -912,8 +914,12 @@ def test_merge_and_postprocess_in_child(sync_blobs, bt_annotator):
     shepherd_db = sync_blobs
     child_pk = "11111111-1111-1111-1111-111111111111"
     new_pk = "33333333-3333-3333-3333-333333333333"
+    response = load_corpus("response_aragorn.json")
+    shepherd_db.save_message_sync(ars_db.premerged_key(child_pk), response)
+    # premerge saves the child's ranking beside its premerged copy
     shepherd_db.save_message_sync(
-        ars_db.premerged_key(child_pk), load_corpus("response_aragorn.json")
+        ars_db.ranking_key(child_pk),
+        ranker_fusion.ranking_snapshot(response["message"]["results"]),
     )
 
     outcome = merge_worker.merge_and_postprocess_in_child(
@@ -955,14 +961,13 @@ def test_merge_and_postprocess_in_child_final_save_failure_is_422(
     shepherd_db.save_message_sync(
         ars_db.premerged_key(child_pk), load_corpus("response_aragorn.json")
     )
-    real_save = merge_worker.save_message_sync
     calls = {"n": 0}
 
-    def _broken(pk, payload):
+    def _broken(pk, blob):
         calls["n"] += 1
         raise RuntimeError("redis full")
 
-    mocker.patch.object(merge_worker, "save_message_sync", side_effect=_broken)
+    mocker.patch.object(merge_worker, "save_blob_sync", side_effect=_broken)
     mocker.patch.object(merge_worker.time, "sleep")
     outcome = merge_worker.merge_and_postprocess_in_child(
         None, child_pk, str(uuid.uuid4()), "ara-shepherd-aragorn", None
@@ -982,16 +987,16 @@ def test_merge_and_postprocess_in_child_retries_a_transient_save_failure(
     shepherd_db.save_message_sync(
         ars_db.premerged_key(child_pk), load_corpus("response_aragorn.json")
     )
-    real_save = merge_worker.save_message_sync
+    real_save = merge_worker.save_blob_sync
     calls = {"n": 0}
 
-    def _flaky(pk, payload):
+    def _flaky(pk, blob):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("redis blip")
-        real_save(pk, payload)
+        real_save(pk, blob)
 
-    mocker.patch.object(merge_worker, "save_message_sync", side_effect=_flaky)
+    mocker.patch.object(merge_worker, "save_blob_sync", side_effect=_flaky)
     mocker.patch.object(merge_worker.time, "sleep")
     outcome = merge_worker.merge_and_postprocess_in_child(
         None, child_pk, new_pk, "ara-shepherd-aragorn", None
@@ -1001,24 +1006,47 @@ def test_merge_and_postprocess_in_child_retries_a_transient_save_failure(
     assert shepherd_db.get_message_sync(new_pk)["message"]["results"]
 
 
-def test_fold_hands_the_fusion_the_incoming_ranking_as_sent(sync_blobs):
+def test_fusion_reads_the_incoming_ranking_premerge_saved(sync_blobs, rrf_defaults):
     """The fold merges in place, which unions node bindings on the incoming
-    results; the ranking it hands the fusion is snapshotted first."""
+    results; the fusion ranks the incoming child by the ranking premerge
+    saved before any fold, read only when no finished child supplies it."""
     shepherd_db = sync_blobs
-    aragorn = load_corpus("response_aragorn.json")
     arax = load_corpus("response_arax.json")
     child_pk = "11111111-1111-1111-1111-111111111111"
-    current_pk = "22222222-2222-2222-2222-222222222222"
-    shepherd_db.save_message_sync(current_pk, aragorn)
-    shepherd_db.save_message_sync(ars_db.premerged_key(child_pk), arax)
-
-    _, _, ranking = merge_worker._fold(current_pk, child_pk)
-
-    assert ranking == {
+    ranking = {
         "results": [
             {"node_bindings": r["node_bindings"]} for r in arax["message"]["results"]
         ]
     }
+    shepherd_db.save_message_sync(ars_db.ranking_key(child_pk), ranking)
+    data = load_corpus("response_arax.json")
+
+    summary = merge_worker.apply_ranker_fusion(
+        data, "ara-shepherd-arax", LOGGER, None, [], child_pk
+    )
+
+    assert summary["applied"]
+    assert summary["ranker_sources"] == ["infores:shepherd-arax"]
+
+
+def test_fusion_does_not_reload_an_incoming_child_already_finished(
+    sync_blobs, rrf_defaults, mocker
+):
+    data = load_corpus("response_arax.json")
+    loader = mocker.patch.object(
+        merge_worker,
+        "_load_ranker_results",
+        return_value=data["message"]["results"],
+    )
+    merge_worker.apply_ranker_fusion(
+        data,
+        "ara-shepherd-arax",
+        LOGGER,
+        None,
+        [{"id": "c-arax", "agent": "ara-shepherd-arax", "inforesid": None}],
+        "c-arax",
+    )
+    loader.assert_called_once_with("c-arax")
 
 
 def test_ranker_results_come_from_the_ranking_when_there_is_one(sync_blobs):
@@ -1053,3 +1081,203 @@ async def test_ranker_fusion_skips_children_without_results(
         ],
     )
     loader.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# a drain's folds share one pool child, which keeps the version it saved
+# ---------------------------------------------------------------------------
+
+
+def _seed_child(shepherd_db, child_pk, name):
+    response = load_corpus(name)
+    shepherd_db.save_message_sync(ars_db.premerged_key(child_pk), response)
+    shepherd_db.save_message_sync(
+        ars_db.ranking_key(child_pk),
+        ranker_fusion.ranking_snapshot(response["message"]["results"]),
+    )
+
+
+def _without_log_stamps(payload):
+    for entry in payload.get("logs", []):
+        entry.pop("timestamp", None)
+    return payload
+
+
+def _two_folds(shepherd_db, hold, drop_first=False):
+    first_child, second_child = str(uuid.uuid4()), str(uuid.uuid4())
+    first_pk, second_pk = str(uuid.uuid4()), str(uuid.uuid4())
+    _seed_child(shepherd_db, first_child, "response_aragorn.json")
+    _seed_child(shepherd_db, second_child, "response_arax.json")
+    merge_worker.merge_and_postprocess_in_child(
+        None, first_child, first_pk, "ara-shepherd-aragorn", None, hold=hold
+    )
+    if drop_first:
+        # the next fold must not need to read it back
+        shepherd_db._sync_data_db_client.delete(first_pk)
+    outcome = merge_worker.merge_and_postprocess_in_child(
+        first_pk, second_child, second_pk, "ara-shepherd-arax", None, hold=hold
+    )
+    return outcome, shepherd_db.get_message_sync(second_pk)
+
+
+def test_a_held_version_is_folded_without_reading_it_back(sync_blobs, bt_annotator):
+    try:
+        held_outcome, held = _two_folds(sync_blobs, hold=True, drop_first=True)
+        assert held_outcome["status"] == "D"
+        # the second fold kept its own version for the drain's next one
+        assert merge_worker._held_version[0] is not None
+        merge_worker._release_held_version()
+        assert merge_worker._held_version is None
+
+        _, read_back = _two_folds(sync_blobs, hold=False)
+        assert merge_worker._held_version is None
+        assert _without_log_stamps(held) == _without_log_stamps(read_back)
+    finally:
+        merge_worker._release_held_version()
+
+
+def test_a_held_version_of_another_pk_is_not_used(sync_blobs, bt_annotator, mocker):
+    try:
+        merge_worker._held_version = ("some-other-version", {"message": {}})
+        child_pk, current_pk = str(uuid.uuid4()), str(uuid.uuid4())
+        _seed_child(sync_blobs, child_pk, "response_arax.json")
+        sync_blobs.save_message_sync(current_pk, load_corpus("response_aragorn.json"))
+        read = mocker.spy(merge_worker, "get_message_sync")
+
+        merge_worker.merge_and_postprocess_in_child(
+            current_pk, child_pk, str(uuid.uuid4()), "ara-shepherd-arax", None
+        )
+
+        assert current_pk in [c.args[0] for c in read.call_args_list]
+        # taken by the fold, and not replaced without ``hold``
+        assert merge_worker._held_version is None
+    finally:
+        merge_worker._release_held_version()
+
+
+def test_a_version_whose_save_failed_is_not_held(sync_blobs, bt_annotator, mocker):
+    try:
+        child_pk = str(uuid.uuid4())
+        _seed_child(sync_blobs, child_pk, "response_aragorn.json")
+        mocker.patch.object(
+            merge_worker, "save_blob_sync", side_effect=RuntimeError("full")
+        )
+        mocker.patch.object(merge_worker.time, "sleep")
+        outcome = merge_worker.merge_and_postprocess_in_child(
+            None, child_pk, str(uuid.uuid4()), "ara-shepherd-aragorn", None, hold=True
+        )
+        assert outcome["code"] == 422
+        assert merge_worker._held_version is None
+    finally:
+        merge_worker._release_held_version()
+
+
+def test_the_pool_child_writes_the_durable_copy(
+    sync_blobs, bt_annotator, tmp_path, monkeypatch
+):
+    from shepherd_utils.ars import payload_store
+
+    monkeypatch.setattr(merge_worker.settings, "ars_payload_dir", str(tmp_path))
+    monkeypatch.setattr(merge_worker.settings, "payload_s3_bucket", "")
+    child_pk, new_pk = str(uuid.uuid4()), str(uuid.uuid4())
+    _seed_child(sync_blobs, child_pk, "response_aragorn.json")
+
+    outcome = merge_worker.merge_and_postprocess_in_child(
+        None, child_pk, new_pk, "ara-shepherd-aragorn", None
+    )
+
+    stored = sync_blobs._sync_data_db_client.get(new_pk)
+    assert payload_store.read(new_pk) == stored
+    assert outcome["durable_size"] == len(stored)
+
+
+def test_without_a_cold_store_the_pool_child_writes_no_durable_copy(
+    sync_blobs, bt_annotator, monkeypatch
+):
+    monkeypatch.setattr(merge_worker.settings, "ars_payload_dir", "")
+    monkeypatch.setattr(merge_worker.settings, "payload_s3_bucket", "")
+    child_pk = str(uuid.uuid4())
+    _seed_child(sync_blobs, child_pk, "response_aragorn.json")
+    outcome = merge_worker.merge_and_postprocess_in_child(
+        None, child_pk, str(uuid.uuid4()), "ara-shepherd-aragorn", None
+    )
+    assert outcome["durable_size"] is None
+
+
+async def test_a_durable_copy_written_in_the_pool_is_only_recorded(
+    env, redis_mock, mocker
+):
+    env["run_merge"].return_value = {**_outcome(), "durable_size": 1234}
+    record = mocker.patch.object(
+        ars_db, "record_durable_copy", new_callable=AsyncMock, return_value=True
+    )
+    await _ready(env, env["child_pk"])
+    await merge_worker.ars_merge(_task(env), LOGGER)
+
+    (merge_pk,) = env["merge_pks"]
+    record.assert_awaited_once_with(merge_pk, 1234, LOGGER)
+    env["persist_data_copy"].assert_not_awaited()
+
+
+async def test_an_unrecorded_durable_copy_falls_back_to_the_copy(
+    env, redis_mock, mocker
+):
+    env["run_merge"].return_value = {**_outcome(), "durable_size": 1234}
+    mocker.patch.object(
+        ars_db, "record_durable_copy", new_callable=AsyncMock, return_value=False
+    )
+    await _ready(env, env["child_pk"])
+    await merge_worker.ars_merge(_task(env), LOGGER)
+    env["persist_data_copy"].assert_awaited_once()
+
+
+class _FakeSlot:
+    def __init__(self, calls):
+        self.calls = calls
+
+    async def run(self, loop, fn, *args, timeout=None):
+        self.calls.append((self, fn.__name__))
+        return fn(*args) if fn is merge_worker._release_held_version else None
+
+
+class _FakePool:
+    def __init__(self):
+        self.calls = []
+        self.claims = 0
+
+    @contextlib.asynccontextmanager
+    async def slot(self):
+        self.claims += 1
+        yield _FakeSlot(self.calls)
+
+
+async def test_a_drain_holds_one_slot_for_all_its_folds(env, redis_mock, monkeypatch):
+    pool = _FakePool()
+    monkeypatch.setattr(merge_worker, "_pool", pool)
+    monkeypatch.setattr(merge_worker, "_loop", asyncio.get_running_loop())
+    await _ready(env, env["child_pk"], env["child2_pk"])
+
+    await merge_worker.ars_merge(_task(env), LOGGER)
+
+    assert pool.claims == 1
+    slots = {c.args[-1] for c in env["run_merge"].await_args_list}
+    assert len(env["run_merge"].await_args_list) == 2
+    assert len(slots) == 1 and None not in slots
+    # the held version is let go once the drain is over
+    assert [name for _, name in pool.calls] == ["_release_held_version"]
+
+
+async def test_a_held_slot_runs_the_fold_with_hold(monkeypatch, mocker):
+    calls = []
+    slot = _FakeSlot(calls)
+
+    async def _run(loop, fn, *args, timeout=None):
+        calls.append(args)
+        return {}
+
+    slot.run = _run
+    monkeypatch.setattr(merge_worker, "_loop", asyncio.get_running_loop())
+    await merge_worker._run_merge_in_pool(
+        None, "c", "n", "ara-x", None, {}, LOGGER, slot=slot
+    )
+    assert calls[0][-1] is True  # hold

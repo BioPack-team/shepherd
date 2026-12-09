@@ -248,8 +248,8 @@ async def test_intake_does_not_decode_the_response_in_the_worker(
     stored = {}
     mocker.patch.object(
         pm,
-        "get_message_sync",
-        side_effect=lambda pk: {"message": {"results": []}},
+        "get_message_with_null_hint_sync",
+        side_effect=lambda pk: ({"message": {"results": []}}, False),
     )
     mocker.patch.object(
         pm, "save_message_sync", side_effect=lambda pk, data: stored.update({pk: data})

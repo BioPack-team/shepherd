@@ -90,10 +90,15 @@ port's `merge_ab` / `merge_ba` / `merge_pipeline_ab` goldens unchanged.
 - **Relay PRs #922 / #925, validation skipped upstream**: Relay no longer
   validates an ARA's answer, "until a TRAPI 2.0 validator is available",
   and has dropped `pre_merge_process` from its synchronous path too. The
-  port keeps validating with TOM's 2.0 models (deviation 1), which is the
-  validator upstream is waiting for: an invalid answer still ends its child
-  E/422 here, where upstream would merge it. The verdict goldens stay
-  pinned to the last TRAPI 1.5 record.
+  port follows by default: it validates (with TOM's 2.0 models, deviation 1,
+  the validator upstream is waiting for) only a query that asks, with the
+  submit body's top-level `"validate": true`, or every query that sends no
+  flag when `ARS_VALIDATE_RESPONSES` is set. A validated query's invalid
+  answer ends its child E/422; any other answer is merged as sent, as
+  upstream does. Since validation decides what is merged, the response
+  cache keys a validated query apart (`shepherd_utils.ars.validation`;
+  unvalidated keys are unchanged). The verdict goldens stay pinned to the
+  last TRAPI 1.5 record.
 - **Relay PR #927 (remove-merge-deepcopy)**: `mergeMessages` merges in
   place, snapshotting the incoming results for the ranker fusion first.
   The port already did both (deviation 23: `copy_inputs=False`, and the
@@ -603,8 +608,10 @@ Behavioral deviations:
       shape checks (missing query graph, malformed `workflow`) run first
       and keep their bodies. The fan-out's per-query log level is
       `parameters.log_level`.
-    - **ARA response validation** (premerge) is TOM's 2.0 `Response`
-      model plus the two schema `anyOf` rules (deviation 1). Strictness:
+    - **ARA response validation** (premerge; only when the query asks or
+      `ARS_VALIDATE_RESPONSES` is set, see "Relay PRs #922 / #925" above)
+      is TOM's 2.0 `Response` model plus the two schema `anyOf` rules
+      (deviation 1). Strictness:
       **explicit nulls are read as absent** -- `strip_nulls` removes every
       null member (not descending into free-form `value`s) before
       pre-merge processing, validated or not, so a null on an optional
@@ -818,6 +825,23 @@ Behavioral deviations:
       reads them, falling back to the response, and skips a finished child
       with no results without reading anything. The rankings are the same.
     - the query's `parameters` are read once per drain, not once per fold.
+    - premerge decodes the response once and skips the null-stripping walk
+      when the raw bytes contain no `null` token at all; the walk still runs
+      whenever they do.
+    - the blocklist removal cascade is skipped when no knowledge-graph node
+      is blocked and nothing is left dangling; logs and empty-aux-graph
+      handling run as before.
+    - a drain holds one pool child for all its folds, and the final version
+      is written durable from the blob just saved instead of read back.
+    - `mergeDicts` indexes a long merged `attributes` list by type id rather
+      than scanning it per incoming attribute, and serializes value keys
+      with orjson. One visible change: a list of hashables merged as
+      `mv + list(set(cv) - set(mv))`, so the appended values came out in
+      hash-seed order and could differ between runs of the same input. They
+      are now appended in the current list's order (deduped), so the merge
+      is deterministic. Membership is unchanged.
+    - `ars_notify` enqueues no event for a parent with no subscribers, and
+      reuses one HTTP client per worker.
 
 ## Deliberate divergences from upstream (upstream bugs NOT reproduced)
 

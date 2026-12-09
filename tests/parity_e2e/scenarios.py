@@ -133,7 +133,10 @@ SCENARIOS = {
         },
     },
     "validation_failure": {
-        "query": STANDARD_QUERY,
+        # validation is opt-in on the Shepherd side (ARS_VALIDATE_RESPONSES
+        # defaults to false), so the query asks for it; Relay reads the same
+        # top-level flag
+        "query": {**STANDARD_QUERY, "validate": True},
         "aras": {
             "infores:aragorn": {
                 "mode": "happy",

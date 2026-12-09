@@ -50,6 +50,7 @@ merge_received exception -- the 8-minute watchdog 598s it.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -61,7 +62,7 @@ from opentelemetry.propagate import extract, inject
 
 import shepherd_utils.ars.db as ars_db
 import shepherd_utils.ars.lifecycle as lifecycle
-from shepherd_utils.ars import aras, ranker_fusion
+from shepherd_utils.ars import aras, payload_store, ranker_fusion
 from shepherd_utils.ars.annotate import annotate_nodes, run_on_annotator_loop
 from shepherd_utils.ars.blocklist import load_blocklist, remove_blocked
 from shepherd_utils.ars.merge import (
@@ -86,7 +87,13 @@ from shepherd_utils.broker import (
 )
 from shepherd_utils.config import settings
 from shepherd_utils.cpu import resolve_pool_workers
-from shepherd_utils.db import get_message_sync, save_logs, save_message_sync
+from shepherd_utils.db import (
+    encode_message,
+    get_message_sync,
+    save_blob_sync,
+    save_logs,
+    save_message_sync,
+)
 from shepherd_utils.logger import get_worker_logger, transient_logger
 from shepherd_utils.otel import setup_pool_child_tracer, setup_tracer
 from shepherd_utils.process_pool import ProcessPoolManager, with_gc_paused
@@ -103,42 +110,53 @@ LOGGER = get_worker_logger(STREAM)
 _pool = None
 _loop = None
 
+# Pool-child side: the merged version this child last saved, kept between the
+# folds of one drain (see ``_hold_drain_slot``) as (pk, payload dict), so the
+# next fold starts from it instead of decoding the multi-MB version it just
+# wrote. Only set when the caller asked to hold it, and taken (cleared) by the
+# fold that uses it, which then mutates it in place.
+_held_version: Optional[Tuple[str, Dict[str, Any]]] = None
+
 
 # ---------------------------------------------------------------------------
 # pool side: fold
 # ---------------------------------------------------------------------------
 
 
-def _fold(
-    current_pk, child_pk
-) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+def _fold(current_pk, child_pk, held=None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """merge_received's data path: the incoming child blob's ``message``
     part is the newcomer; when a merged version already exists its
     ``message`` part is folded in via mergeMessages, otherwise the newcomer
-    becomes the first merged version. Returns (merged dict, stats, the
-    incoming ``message``'s ranking), the last for the post-process's ranker
-    fusion, as upstream hands merge_and_post_process's message_to_merge on
-    to post_process.
+    becomes the first merged version. Returns (merged dict, stats).
 
     Both messages are decoded fresh for this fold and dropped after it, so
     they are merged in place rather than deep-copied first (upstream's
     ``mergeMessages`` copies every input, which for two multi-MB messages
-    costs more than decoding them). The fold mutates the incoming results,
-    so what the fusion reads of them is snapshotted before it runs."""
+    costs more than decoding them). The fold mutates the incoming results;
+    the post-process's ranker fusion reads the incoming child's ranking as
+    premerge saved it, before any fold (``_load_ranker_results``), as
+    upstream hands merge_and_post_process's message_to_merge on to
+    post_process.
+
+    ``held`` is a ``(pk, payload)`` this pool child saved last and kept; when
+    it is the current merged version it is folded into directly, saving the
+    decode of what is byte for byte the same payload."""
     # the child's premerged working copy, not the child's own entry (which
     # is its ARA's response, as sent)
     to_merge = get_message_sync(ars_db.premerged_key(child_pk))["message"]
-    incoming_ranking = ranker_fusion.ranking_snapshot(get_safe(to_merge, "results"))
     t_to_merge = TranslatorMessage(to_merge)
     if current_pk is not None:
-        current = get_message_sync(str(current_pk))["message"]
+        if held is not None and held[0] == str(current_pk):
+            current = held[1]["message"]
+        else:
+            current = get_message_sync(str(current_pk))["message"]
         merged = mergeMessages(
             [TranslatorMessage(current), t_to_merge], "", copy_inputs=False
         )
     else:
         merged = t_to_merge
     merged_dict = merged.to_dict()
-    return merged_dict, get_msg_stats(merged_dict), incoming_ranking
+    return merged_dict, get_msg_stats(merged_dict)
 
 
 def _finalize(merged_dict, parameters) -> None:
@@ -157,7 +175,7 @@ def merge_in_child(current_pk, child_pk, new_pk, parameters=None):
     """Pool-side fold only: fetch by id, merge, save once; only stats cross
     IPC. (merge_and_postprocess_in_child is what production runs; this is
     the fold on its own, kept for the golden-backed fold test.)"""
-    merged_dict, stats, _ = _fold(current_pk, child_pk)
+    merged_dict, stats = _fold(current_pk, child_pk)
     _finalize(merged_dict, parameters)
     save_message_sync(str(new_pk), merged_dict)
     return stats
@@ -200,14 +218,16 @@ def _load_ranker_results(child_pk) -> Optional[List[Dict[str, Any]]]:
 
 
 def apply_ranker_fusion(
-    data, agent_name, logger, incoming_message=None, rankers=None
+    data, agent_name, logger, incoming_message=None, rankers=None, incoming_pk=None
 ) -> Dict[str, Any]:
     """utils.apply_ranker_fusion (Relay PR #897): reorder the merged
     message's results by weighted RRF over the rankings of the query's
     weighted ARAs.
 
     The rankings are the incoming child's results (``incoming_message``,
-    the ``message`` the fold just merged) and, overriding it, each finished
+    the ``message`` the fold just merged, or -- ``incoming_pk`` -- the
+    ranking premerge saved for that child, read only when no finished child
+    below already supplies it) and, overriding it, each finished
     child's own results: ``rankers`` is the query's ARA children with
     status D, oldest first (``{id, agent, inforesid}``), as upstream
     queries them. Upstream's two other skips (no parent; not an ARS merged
@@ -227,6 +247,23 @@ def apply_ranker_fusion(
         incoming_results = get_safe(incoming_message, "results")
         if incoming_results is None:
             incoming_results = get_safe(incoming_message, "message", "results")
+        if incoming_results:
+            ranker_results_by_source[incoming_source] = incoming_results
+    elif (
+        incoming_source is not None
+        and incoming_pk is not None
+        and str(incoming_pk) not in {str(child.get("id")) for child in rankers or []}
+    ):
+        # The incoming child is not (yet) among the finished ones -- its D
+        # flip can land after the merge wakes -- so its ranking stands in.
+        try:
+            incoming_results = _load_ranker_results(incoming_pk)
+        except KeyError:
+            logger.warning(
+                f"Ranker fusion: the ranking of {incoming_pk} ({incoming_source}) "
+                "is gone; ranking without it"
+            )
+            incoming_results = None
         if incoming_results:
             ranker_results_by_source[incoming_source] = incoming_results
 
@@ -266,6 +303,7 @@ async def postprocess_message(
     annotate: bool = True,
     incoming_message=None,
     rankers=None,
+    incoming_pk=None,
 ) -> Dict[str, Any]:
     """Run upstream's post_process stages over a merged message in place.
 
@@ -278,7 +316,7 @@ async def postprocess_message(
     a fresh shell) and updated_at (for the error log stamps). ``annotate``
     False skips node annotation (``ars_annotation_mode`` "premerge", where
     each response was annotated before it reached the merge, or "off").
-    ``incoming_message`` and ``rankers`` feed the ranker fusion
+    ``incoming_message``, ``rankers`` and ``incoming_pk`` feed the ranker fusion
     (``apply_ranker_fusion``).
     """
     # local code/status mirror upstream's sticky variables
@@ -348,7 +386,7 @@ async def postprocess_message(
         # swallowed, as upstream.
         try:
             rrf_summary = apply_ranker_fusion(
-                data, agent_name, logger, incoming_message, rankers
+                data, agent_name, logger, incoming_message, rankers, incoming_pk
             )
             if rrf_summary.get("applied"):
                 logger.info(
@@ -433,6 +471,7 @@ def merge_and_postprocess_in_child(
     parameters=None,
     annotate=True,
     rankers=None,
+    hold=False,
 ) -> Dict[str, Any]:
     """Pool-side fold + post-process. Fetches the blobs by pk, folds,
     post-processes the dict it already holds, and saves the final version
@@ -451,16 +490,28 @@ def merge_and_postprocess_in_child(
     in the query's trace. ``parameters`` is the submitted query's TRAPI 2.0
     ``parameters``, which every saved version echoes (``_finalize``).
     ``annotate`` and ``rankers`` are postprocess_message's.
+
+    ``hold`` keeps the saved version in this child for the drain's next
+    fold (``_held_version``). With a cold store configured, the version is
+    also written there, from the bytes just encoded, and its size returned
+    as ``durable_size``: the worker then only records it, instead of
+    reading the whole version back out of Redis to copy it
+    (``ars_db.persist_data_copy``).
     """
+    global _held_version
     setup_pool_child_tracer(STREAM)
     parent_ctx = extract(otel_carrier) if otel_carrier else None
+    # taken whatever happens: the fold mutates it
+    held, _held_version = _held_version, None
 
     with tracer.start_as_current_span("ars.merge.fold", context=parent_ctx) as span:
         span.set_attribute("agent", agent_name)
         span.set_attribute("merge.child_pk", str(child_pk))
         span.set_attribute("merge.new_pk", str(new_pk))
         span.set_attribute("merge.first", current_pk is None)
-        merged_dict, stats, incoming_message = _fold(current_pk, child_pk)
+        merged_dict, stats = _fold(current_pk, child_pk, held)
+        span.set_attribute("merge.reused_held_version", held is not None)
+        del held
         for key in ("results", "knowledge_graph_nodes", "knowledge_graph_edges"):
             if key in stats:
                 span.set_attribute(f"merge.{key}", stats[key])
@@ -493,18 +544,24 @@ def merge_and_postprocess_in_child(
                     agent_name,
                     child_logger,
                     annotate,
-                    incoming_message,
+                    None,
                     rankers,
+                    child_pk,
                 )
             )
             _finalize(merged_dict, parameters)
+            blob = None
             try:
-                _save_final(str(new_pk), merged_dict)
+                blob = _save_final(str(new_pk), merged_dict)
             except Exception:
                 # upstream's DatabaseError on the final save -> E/422
                 child_logger.exception("Final save failed")
                 outcome["status"] = "E"
                 outcome["code"] = 422
+            if blob is not None:
+                outcome["durable_size"] = _write_durable(new_pk, blob, child_logger)
+                if hold:
+                    _held_version = (str(new_pk), merged_dict)
             span.set_attribute("postprocess.status", outcome["status"])
             span.set_attribute("postprocess.code", outcome["code"])
             if outcome.get("result_count") is not None:
@@ -519,17 +576,39 @@ def merge_and_postprocess_in_child(
 FINAL_SAVE_ATTEMPTS = 3
 
 
-def _save_final(new_pk, merged_dict) -> None:
+def _save_final(new_pk, merged_dict) -> bytes:
     """Save a merged version, retrying through transient Redis trouble: it
-    is the only copy (see merge_and_postprocess_in_child)."""
+    is the only copy (see merge_and_postprocess_in_child). Encoded once;
+    returns the stored bytes."""
+    blob = encode_message(merged_dict)
     for attempt in range(FINAL_SAVE_ATTEMPTS):
         try:
-            save_message_sync(new_pk, merged_dict)
-            return
+            save_blob_sync(new_pk, blob)
+            return blob
         except Exception:
             if attempt == FINAL_SAVE_ATTEMPTS - 1:
                 raise
             time.sleep(0.5 * (attempt + 1))
+
+
+def _write_durable(new_pk, blob, logger) -> Optional[int]:
+    """Write a merged version's durable copy to the cold store from the
+    bytes the pool child already holds; its size, or None when there is no
+    cold store or the write failed (the worker then copies it from Redis,
+    as before)."""
+    if not ars_db.lean():
+        return None
+    try:
+        return payload_store.write(str(new_pk), blob)
+    except Exception as e:
+        logger.warning(f"Durable copy of {new_pk} not written in the pool: {e}")
+        return None
+
+
+def _release_held_version() -> None:
+    """Drop the version a pool child is holding: its drain is over."""
+    global _held_version
+    _held_version = None
 
 
 def _warm_pool_child():
@@ -548,10 +627,13 @@ async def _run_merge_in_pool(
     logger,
     parameters=None,
     rankers=None,
+    slot=None,
 ) -> Dict[str, Any]:
     """Indirection for tests; production runs the fold + post-process in
     the pool. The merge annotates only in ``ars_annotation_mode`` "merge"
-    (upstream's placement); "premerge" annotated each response already."""
+    (upstream's placement); "premerge" annotated each response already.
+    ``slot`` is the pool slot the drain holds (``_hold_drain_slot``): the
+    call runs there and keeps its result for the drain's next fold."""
     annotate = settings.ars_annotation_mode == "merge"
     args = (
         current_pk,
@@ -564,9 +646,34 @@ async def _run_merge_in_pool(
         annotate,
         rankers,
     )
+    if slot is not None and _loop is not None:
+        return await slot.run(_loop, merge_and_postprocess_in_child, *args, True)
     if _pool is not None and _loop is not None:
         return await _pool.run(_loop, merge_and_postprocess_in_child, *args)
     return await asyncio.to_thread(merge_and_postprocess_in_child, *args)
+
+
+@contextlib.asynccontextmanager
+async def _hold_drain_slot(logger: logging.Logger):
+    """Hold one pool slot for a whole drain, so every fold of it runs in the
+    same child, and that child keeps each version it saves for the next
+    fold (``_held_version``): a drain of k children decodes the merged
+    version once instead of k times. Yields the slot, or None without a
+    pool (tests). The child lets go of the version when the drain ends.
+
+    ars.merge runs at most as many tasks as the pool has slots, so holding
+    one for a drain takes nothing from another parent's merge."""
+    if _pool is None or _loop is None:
+        yield None
+        return
+    async with _pool.slot() as slot:
+        try:
+            yield slot
+        finally:
+            try:
+                await slot.run(_loop, _release_held_version)
+            except Exception as e:
+                logger.debug(f"Could not release the held merged version: {e}")
 
 
 # ---------------------------------------------------------------------------
@@ -648,26 +755,43 @@ async def _ranker_children(parent_pk, logger: logging.Logger) -> List[Dict[str, 
     ]
 
 
+async def _value(value):
+    return value
+
+
 async def merge_one(
-    parent_pk, child_pk, logger: logging.Logger, parameters=None
+    parent_pk, child_pk, logger: logging.Logger, parameters=None, slot=None
 ) -> None:
     """Fold one validated child into the parent's merged message and
     post-process the new version: merge_and_post_process for one result.
     ``parameters`` is the query's (``_query_parameters``), read here when
-    the caller has not already."""
-    parent = await ars_db.get_message_row(parent_pk)
+    the caller has not already. ``slot`` is the pool slot the drain holds
+    (``_hold_drain_slot``).
+
+    Everything here runs under the parent's merge lock, so reads that do
+    not depend on one another are issued together."""
+    parent, child = await asyncio.gather(
+        ars_db.get_message_row(parent_pk), ars_db.get_message_row(child_pk)
+    )
     if parent is None:
         logger.error(f"Merge: parent {parent_pk} does not exist; skipping")
         return
-    child = await ars_db.get_message_row(child_pk)
     if child is None:
         logger.error(f"Merge: child {child_pk} does not exist; skipping")
         return
     agent_name = str(child.get("agent"))
 
     await ars_db.update_message(parent_pk, merge_semaphore=True)
-    merged_shell = await ars_db.create_message(
-        agent=aras.MERGE_AGENT, status="Running", code=202, ref=parent_pk
+    merged_shell, rankers, parameters = await asyncio.gather(
+        ars_db.create_message(
+            agent=aras.MERGE_AGENT, status="Running", code=202, ref=parent_pk
+        ),
+        _ranker_children(parent_pk, logger),
+        (
+            _query_parameters(parent_pk, logger)
+            if parameters is None
+            else _value(parameters)
+        ),
     )
     new_pk = merged_shell["id"]
     current_pk = parent.get("merged_version")
@@ -677,9 +801,6 @@ async def merge_one(
     # (and the annotator's httpx calls) nest under the current task span
     carrier: Dict[str, str] = {}
     inject(carrier)
-    if parameters is None:
-        parameters = await _query_parameters(parent_pk, logger)
-    rankers = await _ranker_children(parent_pk, logger)
     try:
         outcome = await _run_merge_in_pool(
             str(current_pk) if current_pk else None,
@@ -691,6 +812,7 @@ async def merge_one(
             logger,
             parameters,
             rankers,
+            slot,
         )
     except Exception as e:
         # Upstream's merge_received swallows this and returns {}, leaving the
@@ -743,7 +865,13 @@ async def merge_one(
     if outcome.get("result_stat") is not None:
         final_updates["result_stat"] = outcome["result_stat"]
     await ars_db.update_message(new_pk, skip_coercion=False, **final_updates)
-    await ars_db.persist_data_copy(new_pk, logger)
+    durable_size = outcome.get("durable_size")
+    if durable_size is None or not await ars_db.record_durable_copy(
+        new_pk, durable_size, logger
+    ):
+        # no copy written in the pool (no cold store, or its write failed):
+        # copy the version from Redis
+        await ars_db.persist_data_copy(new_pk, logger)
     if ars_db.lean() and current_pk is not None and final_updates["status"] == "D":
         # Only the newest merged version is kept in the cold store. The one
         # this fold superseded stays in Redis for as long as the tree is
@@ -757,9 +885,10 @@ async def merge_one(
         # stats block in build_notification keys off the parent's
         # result_count) and the parent's own envelope reporting null results
         # for a query that had them.
-        await ars_db.update_message(parent_pk, result_count=result_count)
-
-    parent = await ars_db.get_message_row(parent_pk)
+        # the row it returns is as fresh as a re-read
+        parent = await ars_db.update_message(parent_pk, result_count=result_count)
+    else:
+        parent = await ars_db.get_message_row(parent_pk)
     if parent is not None:
         await notify_subscribers(
             parent,
@@ -780,6 +909,42 @@ async def merge_one(
     await lifecycle.check_parent_completion(parent_pk, logger)
 
 
+async def _drain(parent_pk, logger, lost, slot, stats) -> None:
+    """Drain the parent to empty, one merged version per child, oldest
+    first. Re-reading the index each pass sweeps up children that validated
+    while we were folding. Stops early if the lock is lost: whoever holds it
+    now drains the rest. Counts the folds in ``stats["folded"]``."""
+    # the query, and so its parameters, is the same for every fold
+    parameters = None
+    while not lost.is_set():
+        ready = await ars_db.get_ready_children(parent_pk, logger)
+        if not ready:
+            break
+        for child_pk in ready:
+            if lost.is_set():
+                logger.warning(f"Stopping the merge of {parent_pk}: its lock was lost")
+                break
+            try:
+                with tracer.start_as_current_span("ars.merge.one") as span:
+                    span.set_attribute("merge.parent_pk", str(parent_pk))
+                    span.set_attribute("merge.child_pk", str(child_pk))
+                    if parameters is None:
+                        parameters = await _query_parameters(parent_pk, logger)
+                    await merge_one(parent_pk, child_pk, logger, parameters, slot)
+                stats["folded"] += 1
+            except Exception as e:
+                logger.error(
+                    f"Merge of {child_pk} into {parent_pk} failed: {e}",
+                    exc_info=True,
+                )
+            finally:
+                # attempted once, whatever happened: a child the merge
+                # cannot take must not wedge the drain
+                await ars_db.clear_ready_child(parent_pk, child_pk, logger)
+                # and its premerged working copy has no reader left
+                await ars_db.discard_premerged(child_pk, logger)
+
+
 async def ars_merge(task, logger: logging.Logger):
     parent_pk = task[1]["parent_pk"]
     key = _lock_key(parent_pk)
@@ -792,43 +957,10 @@ async def ars_merge(task, logger: logging.Logger):
 
     lost = asyncio.Event()
     keepalive = asyncio.create_task(_keep_lock_alive(key, logger, lost))
-    folded = 0
-    # the query, and so its parameters, is the same for every fold
-    parameters = None
+    stats = {"folded": 0}
     try:
-        # Drain the parent to empty, one merged version per child, oldest
-        # first. Re-reading the index each pass sweeps up children that
-        # validated while we were folding. Stops early if the lock is lost:
-        # whoever holds it now drains the rest.
-        while not lost.is_set():
-            ready = await ars_db.get_ready_children(parent_pk, logger)
-            if not ready:
-                break
-            for child_pk in ready:
-                if lost.is_set():
-                    logger.warning(
-                        f"Stopping the merge of {parent_pk}: its lock was lost"
-                    )
-                    break
-                try:
-                    with tracer.start_as_current_span("ars.merge.one") as span:
-                        span.set_attribute("merge.parent_pk", str(parent_pk))
-                        span.set_attribute("merge.child_pk", str(child_pk))
-                        if parameters is None:
-                            parameters = await _query_parameters(parent_pk, logger)
-                        await merge_one(parent_pk, child_pk, logger, parameters)
-                    folded += 1
-                except Exception as e:
-                    logger.error(
-                        f"Merge of {child_pk} into {parent_pk} failed: {e}",
-                        exc_info=True,
-                    )
-                finally:
-                    # attempted once, whatever happened: a child the merge
-                    # cannot take must not wedge the drain
-                    await ars_db.clear_ready_child(parent_pk, child_pk, logger)
-                    # and its premerged working copy has no reader left
-                    await ars_db.discard_premerged(child_pk, logger)
+        async with _hold_drain_slot(logger) as slot:
+            await _drain(parent_pk, logger, lost, slot, stats)
     finally:
         keepalive.cancel()
         try:
@@ -837,7 +969,7 @@ async def ars_merge(task, logger: logging.Logger):
             pass
         await remove_lock(key, CONSUMER, logger)
 
-    logger.info(f"Merged {folded} result(s) into {parent_pk}")
+    logger.info(f"Merged {stats['folded']} result(s) into {parent_pk}")
     # Close the race where a child landed in the index after our final read
     # but before the lock was released: its own wake task found the lock held
     # and acked. Now that the lock is free, kick exactly one wake if anything

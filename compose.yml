@@ -86,6 +86,11 @@ services:
       # docker bridge (172.17.0.1) -- so allow those here. finish_query
       # re-checks before delivering, so it needs the same list.
       CALLBACK_ALLOWED_HOSTS: &callback_allowed_hosts ${CALLBACK_ALLOWED_HOSTS:-host.docker.internal,172.16.0.0/12}
+      # Validate every ARS query's ARA responses against TRAPI 2.0 unless the
+      # query says otherwise (default false: only a submit sent with
+      # "validate": true is validated). The server keys the response cache on
+      # it and ars_premerge runs the validation, so both read this one value.
+      ARS_VALIDATE_RESPONSES: &ars_validate_responses ${ARS_VALIDATE_RESPONSES:-false}
     build:
       context: .
       dockerfile: shepherd_server/Dockerfile
@@ -867,6 +872,7 @@ services:
     environment:
       <<: *postgres_budget
       ARS_PAYLOAD_DIR: /app/ars_payloads
+      ARS_VALIDATE_RESPONSES: *ars_validate_responses
     depends_on:
       shepherd_db:
         condition: service_healthy

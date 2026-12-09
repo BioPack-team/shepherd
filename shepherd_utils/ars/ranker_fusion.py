@@ -121,18 +121,26 @@ def _result_key(result):
     return result_key(result)
 
 
-def ranking_snapshot(results):
+def ranking_snapshot(results, copy_bindings=True):
     """The part of a ranker's results the fusion reads -- each result's node
     bindings, in the ranker's order -- as a ``{"results": [...]}`` document.
 
     A fraction of the response it comes from, so the merge can rank against
     it without decoding the ARA's whole response on every fold. Deep-copied
     from ``results``, so later in-place edits (the fold unions bindings)
-    cannot change it.
+    cannot change it -- unless ``copy_bindings`` is False, for a caller that
+    serializes the snapshot before anything can edit ``results`` (premerge
+    saves it straight away), where the copy is wasted work.
     """
     return {
         "results": [
-            {"node_bindings": copy.deepcopy(result.get("node_bindings"))}
+            {
+                "node_bindings": (
+                    copy.deepcopy(result.get("node_bindings"))
+                    if copy_bindings
+                    else result.get("node_bindings")
+                )
+            }
             for result in results or []
             if isinstance(result, dict)
         ]

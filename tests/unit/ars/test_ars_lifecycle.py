@@ -560,6 +560,26 @@ async def test_live_notify_without_resolvable_subscribers_still_enqueues(
     assert "client_pks" not in replay_env[0][1]  # worker falls back to the list
 
 
+async def test_live_notify_with_no_subscribers_enqueues_nothing(replay_env, mocker):
+    """Nobody to deliver to: no task, and no trace-context read for it."""
+    mocker.patch.object(
+        notify_mod.ars_db,
+        "get_subscribed_clients",
+        new_callable=AsyncMock,
+        return_value=[],
+    )
+    otel = mocker.patch.object(
+        notify_mod.ars_db, "load_otel_carrier", new_callable=AsyncMock
+    )
+    await notify_mod.notify_subscribers(
+        dict(_done_parent([]), status="R"),
+        {"event_type": "merged_version_begun"},
+        LOGGER,
+    )
+    assert replay_env == []
+    otel.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     "query",
     [None, {}, {"message": {}}, {"message": {"query_graph": {}}}, "garbage"],

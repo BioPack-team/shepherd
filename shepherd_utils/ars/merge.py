@@ -15,6 +15,9 @@ are deliberately NOT reproduced (see docs/ARS_PARITY_REGISTER.md):
   - the ``attributes`` branch deduped a merged value list with ``set()``,
     which raises on a list of objects and silently dropped the current
     agent's values for that attribute (see ``_union_values``);
+  - the list-of-hashables branch appended ``set(current) - set(merged)``,
+    whose order depends on the process's hash seed; the same values are
+    appended in the current list's order, so a merge is reproducible;
   - the list-of-objects branch keyed entries on ``resource_id`` /
     ``qualifier_type_id`` and dropped every object carrying neither, from
     both sides, so such a list merged to ``[]``.
@@ -42,6 +45,8 @@ import copy
 import json
 import logging
 import typing
+
+import orjson
 
 from shepherd_utils.trapi import binding_ids
 
@@ -299,9 +304,51 @@ def _value_key(value):
     if value is None or isinstance(value, (str, int, float, bool)):
         return (type(value).__name__, value)
     try:
-        return ("json", json.dumps(value, sort_keys=True, default=repr))
+        # orjson is several times faster than json.dumps here, and two values
+        # serialize equal under it exactly when they do under json for
+        # anything a decoded message holds (NaN, which orjson writes as null,
+        # never comes out of orjson.loads)
+        return ("json", orjson.dumps(value, option=orjson.OPT_SORT_KEYS))
+    except Exception:
+        pass
+    try:
+        return ("pyjson", json.dumps(value, sort_keys=True, default=repr))
     except Exception:
         return ("repr", repr(value))
+
+
+#: The JSON scalar types, all hashable. Checked by exact type before falling
+#: back to ``isinstance(x, typing.Hashable)``, which goes through typing's
+#: ABC machinery and was a fifth of the whole merge's time.
+_HASHABLE_SCALARS = frozenset({str, int, float, bool, type(None)})
+
+
+def _hashable(value):
+    """``isinstance(value, typing.Hashable)``, fast for JSON scalars."""
+    return type(value) in _HASHABLE_SCALARS or isinstance(value, typing.Hashable)
+
+
+#: Below this many (merged x incoming) attribute pairs the attributes branch
+#: just scans; above it, it indexes the merged list by type id first.
+_ATTRIBUTE_INDEX_MIN_WORK = 64
+
+
+def _attribute_type_index(attributes):
+    """``{attribute_type_id: [attributes]}`` over the attributes that carry
+    a hashable type id, in list order; the attributes branch's lookups go
+    through it instead of rescanning the merged list for every incoming
+    attribute."""
+    index = {}
+    for attribute in attributes:
+        _index_attribute(index, attribute)
+    return index
+
+
+def _index_attribute(index, attribute):
+    if "attribute_type_id" in attribute.keys():
+        type_id = attribute["attribute_type_id"]
+        if _hashable(type_id):
+            index.setdefault(type_id, []).append(attribute)
 
 
 def _as_value_list(value):
@@ -451,22 +498,43 @@ def mergeDicts(dcurrent, dmerged):
             # attributes are another special case. We largely want to append,
             # but combine values of matching attributes whose value are lists.
             elif key == "attributes":
+                # Merged attributes by type id, kept up to date as current
+                # ones are appended (a later current attribute of the same
+                # type then sees them, as the scan did). Only worth building
+                # when the scans it saves add up: most nodes and edges carry
+                # a handful of attributes, and scanning those is cheaper.
+                type_index = (
+                    _attribute_type_index(mv)
+                    if len(mv) * len(cv) >= _ATTRIBUTE_INDEX_MIN_WORK
+                    else None
+                )
                 for current_attribute in cv:
                     if (
                         "attribute_type_id" in current_attribute.keys()
                         and "value" in current_attribute.keys()
                     ):
                         current_type_id = current_attribute["attribute_type_id"]
-                        occurence_count = 0
-                        for merged_attribute in mv:
-                            if (
-                                "attribute_type_id" in merged_attribute.keys()
-                                and merged_attribute["attribute_type_id"]
-                                == current_type_id
-                            ):
-                                occurence_count += 1
-                                if occurence_count > 1:
-                                    break
+                        indexed = (
+                            type_index is not None
+                            and current_type_id is not None
+                            and _hashable(current_type_id)
+                        )
+                        if indexed:
+                            occurence_count = min(
+                                len(type_index.get(current_type_id, ())), 2
+                            )
+                        else:
+                            # short lists, and None / unhashable type ids
+                            occurence_count = 0
+                            for merged_attribute in mv:
+                                if (
+                                    "attribute_type_id" in merged_attribute.keys()
+                                    and merged_attribute["attribute_type_id"]
+                                    == current_type_id
+                                ):
+                                    occurence_count += 1
+                                    if occurence_count > 1:
+                                        break
 
                         if (
                             occurence_count > 1
@@ -474,10 +542,17 @@ def mergeDicts(dcurrent, dmerged):
                             or not isinstance(current_attribute["value"], list)
                         ):
                             mv.append(current_attribute)
+                            if type_index is not None:
+                                _index_attribute(type_index, current_attribute)
                         else:
                             folded = False
                             try:
-                                for merged_attribute in mv:
+                                if indexed:
+                                    # exactly one merged attribute has it
+                                    candidates = type_index[current_type_id]
+                                else:
+                                    candidates = mv
+                                for merged_attribute in candidates:
                                     if (
                                         merged_attribute.get("attribute_type_id")
                                         == current_type_id
@@ -494,6 +569,8 @@ def mergeDicts(dcurrent, dmerged):
                                 # never silently drop a contribution: if the
                                 # fold did not happen, keep the attribute
                                 mv.append(current_attribute)
+                                if type_index is not None:
+                                    _index_attribute(type_index, current_attribute)
 
                 # upstream returned here until Relay PR #922, abandoning
                 # every key it had not reached yet
@@ -538,10 +615,15 @@ def mergeDicts(dcurrent, dmerged):
                             None, unkeyed
                         )
 
-                    elif all(isinstance(x, typing.Hashable) for x in mv) and all(
-                        isinstance(y, typing.Hashable) for y in cv
+                    elif all(_hashable(x) for x in mv) and all(
+                        _hashable(y) for y in cv
                     ):
-                        dmerged[key] = mv + list(set(cv) - set(mv))
+                        # upstream's ``mv + list(set(cv) - set(mv))``, in
+                        # cv's order rather than the hash seed's
+                        present = set(mv)
+                        dmerged[key] = mv + [
+                            y for y in dict.fromkeys(cv) if y not in present
+                        ]
                     else:
                         dmerged[key] = mv + cv
 
@@ -551,11 +633,7 @@ def mergeDicts(dcurrent, dmerged):
                 try:
                     if is_missing(cv):
                         continue
-                    if (
-                        isinstance(mv, typing.Hashable)
-                        and isinstance(cv, typing.Hashable)
-                        and mv == cv
-                    ):
+                    if _hashable(mv) and _hashable(cv) and mv == cv:
                         continue
                     else:
                         if key == "score":
