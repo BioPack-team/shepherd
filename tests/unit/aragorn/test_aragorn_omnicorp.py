@@ -1183,3 +1183,16 @@ def test_warm_shared_counts_in_shadow_mode_opens_both_stores(
     assert "shadow mode" in caplog.text
     assert worker._shared_counts_env is not None
     assert warmed == [settings.omnicorp_shared_counts_csr_path]
+
+
+def test_uuid4_strings_are_distinct_version_4_uuids():
+    import uuid
+
+    ids = worker.uuid4_strings(2000)
+    assert len(ids) == len(set(ids)) == 2000
+    for text in ids:
+        parsed = uuid.UUID(text)
+        assert str(parsed) == text
+        assert parsed.version == 4
+        assert parsed.variant == uuid.RFC_4122
+    assert worker.uuid4_strings(0) == []

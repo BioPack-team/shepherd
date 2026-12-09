@@ -27,12 +27,12 @@ import gc
 import json
 import logging
 import os
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
 from itertools import combinations
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
-from uuid import uuid4
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import lmdb
 import numpy as np
@@ -391,87 +391,153 @@ def add_node_pmid_counts(kgraph, counts):
         kgraph["nodes"][node_id]["attributes"].append(attribute)
 
 
+_HEX_DIGITS = np.frombuffer(b"0123456789abcdef", dtype=np.uint8)
+# Where each of a UUID's 32 hex digits goes in its 36-character text form.
+_UUID_DIGIT_COLUMNS = np.array(
+    [c for c in range(36) if c not in (8, 13, 18, 23)], dtype=np.intp
+)
+
+
+def uuid4_strings(n: int) -> List[str]:
+    """``n`` random (version 4) UUIDs as text, like ``str(uuid4())`` each.
+
+    Formatted all at once with numpy: a big overlay creates hundreds of
+    thousands of edges, and ``str(uuid4())`` one at a time was a third of
+    the time it took to build them.
+    """
+    if n <= 0:
+        return []
+    raw = np.frombuffer(os.urandom(16 * n), dtype=np.uint8).reshape(n, 16).copy()
+    raw[:, 6] = (raw[:, 6] & 0x0F) | 0x40  # version 4
+    raw[:, 8] = (raw[:, 8] & 0x3F) | 0x80  # RFC 4122 variant
+    digits = np.empty((n, 32), dtype=np.uint8)
+    digits[:, 0::2] = _HEX_DIGITS[raw >> 4]
+    digits[:, 1::2] = _HEX_DIGITS[raw & 0x0F]
+    text = np.full((n, 36), ord("-"), dtype=np.uint8)
+    text[:, _UUID_DIGIT_COLUMNS] = digits
+    return text.view("S36").ravel().astype("U36").tolist()
+
+
+def _cooccurrence_edge(subject: str, obj: str, publication_count: int) -> dict:
+    return {
+        "predicate": "biolink:occurs_together_in_literature_with",
+        # TRAPI 2.0: required top-level Edge properties, no longer
+        # biolink:knowledge_level / biolink:agent_type attributes.
+        "knowledge_level": "statistical_association",
+        "agent_type": "statistical_association_pipeline",
+        "attributes": [
+            {
+                "original_attribute_name": "num_publications",
+                "attribute_type_id": "biolink:has_count",
+                "value_type_id": "EDAM:data_0006",
+                "value": publication_count,
+            },
+        ],
+        "sources": [
+            {
+                "resource_id": "infores:omnicorp",
+                "resource_role": "primary_knowledge_source",
+            }
+        ],
+        "subject": subject,
+        "object": obj,
+    }
+
+
 def add_shared_pmid_counts(
     message: dict,
-    cooccurrences: Iterable[Tuple[str, str, int, Iterable[Tuple[int, int]]]],
+    curies: Sequence[str],
+    pairs: "CuriePairs",
+    pair_order: Sequence[int],
+    counts: Sequence[Optional[int]],
 ) -> None:
     """Create a co-occurrence support edge for each pair of nodes that share
     publications, and attach it to the analyses the pair came from.
 
-    ``cooccurrences`` yields ``(subject, object, publication_count, refs)``,
-    where ``refs`` are the ``(result_idx, analysis_idx)`` of the analyses the
-    pair supports. Each analysis gets one OMNICORP support graph (reusing one
-    it already has), which collects every co-occurrence edge for it.
+    ``counts[k]`` is the publication count of pair ``pair_order[k]`` (an
+    index into ``pairs``); edges are created in that order, and pairs whose
+    count is 0 or ``None`` get none. Each analysis a pair supports gets one
+    OMNICORP support graph (reusing one it already has), which collects every
+    co-occurrence edge for it, in edge order.
+
+    The per-edge work is only building the edge itself: which edges go in
+    which support graph is worked out with numpy over all of them at once.
     """
+    keep = [k for k, count in enumerate(counts) if count]
+    if not keep:
+        return
+    hit_pairs = np.asarray(pair_order, dtype=np.int64)[keep]
+    hit_counts = [counts[k] for k in keep]
+    uids = uuid4_strings(len(hit_pairs))
+
     kgraph_edges = message["knowledge_graph"]["edges"]
+    first = pairs.first[hit_pairs].tolist()
+    second = pairs.second[hit_pairs].tolist()
+    for uid, a, b, count in zip(uids, first, second, hit_counts):
+        kgraph_edges[uid] = _cooccurrence_edge(curies[a], curies[b], count)
+
+    # Every (edge, analysis) link, in the order edges were created and, within
+    # an edge, the order of its pair's analyses.
+    starts = pairs.starts[hit_pairs]
+    sizes = pairs.ends[hit_pairs] - starts
+    link_edge = np.repeat(np.arange(len(hit_pairs)), sizes)
+    link_ref = pairs.refs[
+        np.repeat(starts - np.cumsum(sizes) + sizes, sizes) + np.arange(sizes.sum())
+    ]
+
+    # Each analysis's OMNICORP support graph, resolved in the order the
+    # analyses are first reached (which numbers new graphs as before).
+    refs, first_link = np.unique(link_ref, return_index=True)
+    refs = refs[np.argsort(first_link, kind="stable")]
     answers = message["results"]
+    graph_names: List[str] = []
+    graph_of_name: Dict[str, int] = {}
+    graph_of_ref = np.empty(len(pairs.analyses), dtype=np.int64)
     support_idx = 0
-    # (result_idx, analysis_idx) -> its OMNICORP aux graph's edge list. A
-    # single analysis is referenced by many curie pairs (every combination of
-    # its nodes), so resolve its support graph once rather than per pair.
-    analysis_edges: Dict[Tuple[int, int], list] = {}
+    for ref in refs.tolist():
+        answer_idx, analysis_idx = pairs.analyses[ref]
+        analysis = answers[answer_idx]["analyses"][analysis_idx]
 
-    for subject, obj, publication_count, refs in cooccurrences:
-        if publication_count == 0:
-            continue
+        omnisupport = None
+        for sg in analysis.get("support_graphs") or []:
+            if sg.startswith("OMNICORP_support_graph"):
+                omnisupport = sg
+                break
 
-        uid = str(uuid4())
-        kgraph_edges[uid] = {
-            "predicate": "biolink:occurs_together_in_literature_with",
-            # TRAPI 2.0: required top-level Edge properties, no longer
-            # biolink:knowledge_level / biolink:agent_type attributes.
-            "knowledge_level": "statistical_association",
-            "agent_type": "statistical_association_pipeline",
-            "attributes": [
-                {
-                    "original_attribute_name": "num_publications",
-                    "attribute_type_id": "biolink:has_count",
-                    "value_type_id": "EDAM:data_0006",
-                    "value": publication_count,
-                },
-            ],
-            "sources": [
-                {
-                    "resource_id": "infores:omnicorp",
-                    "resource_role": "primary_knowledge_source",
-                }
-            ],
-            "subject": subject,
-            "object": obj,
-        }
+        if omnisupport is None:
+            omnisupport = f"OMNICORP_support_graph_{support_idx}"
+            support_idx += 1
+            # TRAPI 2.0: support_graphs has minItems 1, so it is only
+            # created here, with its first id.
+            if not analysis.get("support_graphs"):
+                analysis["support_graphs"] = []
+            analysis["support_graphs"].append(omnisupport)
 
-        for ref in refs:
-            edges = analysis_edges.get(ref)
-            if edges is None:
-                answer_idx, analysis_idx = ref
-                analysis = answers[answer_idx]["analyses"][analysis_idx]
+        if omnisupport not in graph_of_name:
+            graph_of_name[omnisupport] = len(graph_names)
+            graph_names.append(omnisupport)
+        graph_of_ref[ref] = graph_of_name[omnisupport]
 
-                omnisupport = None
-                for sg in analysis.get("support_graphs") or []:
-                    if sg.startswith("OMNICORP_support_graph"):
-                        omnisupport = sg
-                        break
+    # Message.auxiliary_graphs has minProperties 1: create it lazily, with
+    # its first graph. AuxiliaryGraph is {"edges": [...]} in 2.0.
+    aux_graphs = message.get("auxiliary_graphs")
+    if not aux_graphs:
+        aux_graphs = message["auxiliary_graphs"] = {}
 
-                if omnisupport is None:
-                    omnisupport = f"OMNICORP_support_graph_{support_idx}"
-                    support_idx += 1
-                    # TRAPI 2.0: support_graphs has minItems 1, so it is only
-                    # created here, with its first id.
-                    if not analysis.get("support_graphs"):
-                        analysis["support_graphs"] = []
-                    analysis["support_graphs"].append(omnisupport)
-
-                # Message.auxiliary_graphs has minProperties 1: create it
-                # lazily, with its first graph. AuxiliaryGraph is
-                # {"edges": [...]} in 2.0.
-                aux_graphs = message.get("auxiliary_graphs")
-                if not aux_graphs:
-                    aux_graphs = message["auxiliary_graphs"] = {}
-                if omnisupport not in aux_graphs:
-                    aux_graphs[omnisupport] = {"edges": []}
-                edges = analysis_edges[ref] = aux_graphs[omnisupport]["edges"]
-
-            edges.append(uid)
+    # Group the links by support graph, keeping edge order within each (two
+    # analyses can share a graph, so group by graph rather than analysis).
+    link_graph = graph_of_ref[link_ref]
+    by_graph = np.argsort(link_graph, kind="stable")
+    linked_uids = np.array(uids, dtype=object)[link_edge[by_graph]]
+    bounds = np.searchsorted(
+        link_graph[by_graph], np.arange(len(graph_names) + 1)
+    ).tolist()
+    for g, name in enumerate(graph_names):
+        if name not in aux_graphs:
+            aux_graphs[name] = {"edges": []}
+        aux_graphs[name]["edges"].extend(
+            linked_uids[bounds[g] : bounds[g + 1]].tolist()
+        )
 
 
 class CuriePairs:
@@ -726,18 +792,8 @@ def omnicorp_overlay(
         f"time: {datetime.now() - q_start}"
     )
 
-    first = pairs.first.tolist()
-    second = pairs.second.tolist()
-
     add_node_pmid_counts(kgraph, node_pub_counts)
-    add_shared_pmid_counts(
-        message,
-        (
-            (curies[first[i]], curies[second[i]], count, pairs.pair_refs(i))
-            for i, count in zip(key_order, counts)
-            if count
-        ),
-    )
+    add_shared_pmid_counts(message, curies, pairs, key_order, counts)
 
     end_pair_time = datetime.now()
     logger.info(f"Pair time: {end_pair_time - start_pair_time}")
@@ -756,6 +812,32 @@ def omnicorp_overlay(
 
     logger.info("Omnicorp complete. Returning.")
     return in_message
+
+
+#: The thread freeing the last task's message, if one is (see aragorn_omnicorp).
+_release_thread: Optional[threading.Thread] = None
+
+
+def _release_in_background(held: list) -> None:
+    """Free what ``held`` holds on another thread, once the caller has dropped
+    every other reference to it.
+
+    Freeing a decoded message is millions of deallocations. Done here, a pool
+    child returns its result first and frees while it waits for its next task.
+    """
+    global _release_thread
+    _release_thread = threading.Thread(
+        target=held.clear, name="omnicorp-release", daemon=True
+    )
+    _release_thread.start()
+
+
+def _wait_for_release() -> None:
+    """Block until the last task's message has been freed."""
+    global _release_thread
+    if _release_thread is not None:
+        _release_thread.join()
+        _release_thread = None
 
 
 def aragorn_omnicorp(response_id: str, log_level: int = logging.INFO) -> list[dict]:
@@ -783,6 +865,9 @@ def aragorn_omnicorp(response_id: str, log_level: int = logging.INFO) -> list[di
         gc_was_enabled = gc.isenabled()
         gc.disable()
         try:
+            # The previous task's message must be gone before this one is
+            # loaded, or the child would hold two at once.
+            _wait_for_release()
             message = get_message_sync(response_id)
 
             workflow = None
@@ -796,6 +881,11 @@ def aragorn_omnicorp(response_id: str, log_level: int = logging.INFO) -> list[di
                 response["workflow"] = workflow
 
             save_response_sync(response_id, response)
+            # Freeing a big message takes a good part of a second; the parent
+            # needn't wait for it, so it happens after this returns.
+            held = [response]
+            del message, response
+            _release_in_background(held)
         finally:
             if gc_was_enabled:
                 gc.enable()
