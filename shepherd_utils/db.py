@@ -1321,6 +1321,16 @@ def get_message_sync(message_id: str) -> Dict:
     return decode_message(get_blob_sync(message_id))
 
 
+def get_message_with_null_hint_sync(message_id: str) -> Tuple[Any, bool]:
+    """``get_message_sync``, plus whether the stored JSON may hold an explicit
+    null: False only when the bytes ``null`` appear nowhere in it, which a
+    memchr-speed scan of the decompressed text settles -- far cheaper than
+    walking the decoded message to find out (a string merely containing
+    "null" just answers True)."""
+    raw = decompress_frame(get_blob_sync(message_id))
+    return orjson.loads(raw), b"null" in raw
+
+
 def get_blob_sync(message_id: str) -> bytes:
     """Synchronously fetch a message from the data db as stored (a zstd
     frame of JSON), without decoding it. For code that decodes it itself, such

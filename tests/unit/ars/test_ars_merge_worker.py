@@ -32,6 +32,7 @@ import pytest
 import shepherd_utils.ars.annotate as annotate_mod
 import shepherd_utils.ars.db as ars_db
 import shepherd_utils.broker as broker_mod
+from shepherd_utils.ars import ranker_fusion
 from workers.ars_merge import worker as merge_worker
 
 LOGGER = logging.getLogger(__name__)
@@ -912,8 +913,12 @@ def test_merge_and_postprocess_in_child(sync_blobs, bt_annotator):
     shepherd_db = sync_blobs
     child_pk = "11111111-1111-1111-1111-111111111111"
     new_pk = "33333333-3333-3333-3333-333333333333"
+    response = load_corpus("response_aragorn.json")
+    shepherd_db.save_message_sync(ars_db.premerged_key(child_pk), response)
+    # premerge saves the child's ranking beside its premerged copy
     shepherd_db.save_message_sync(
-        ars_db.premerged_key(child_pk), load_corpus("response_aragorn.json")
+        ars_db.ranking_key(child_pk),
+        ranker_fusion.ranking_snapshot(response["message"]["results"]),
     )
 
     outcome = merge_worker.merge_and_postprocess_in_child(
@@ -1001,24 +1006,47 @@ def test_merge_and_postprocess_in_child_retries_a_transient_save_failure(
     assert shepherd_db.get_message_sync(new_pk)["message"]["results"]
 
 
-def test_fold_hands_the_fusion_the_incoming_ranking_as_sent(sync_blobs):
+def test_fusion_reads_the_incoming_ranking_premerge_saved(sync_blobs, rrf_defaults):
     """The fold merges in place, which unions node bindings on the incoming
-    results; the ranking it hands the fusion is snapshotted first."""
+    results; the fusion ranks the incoming child by the ranking premerge
+    saved before any fold, read only when no finished child supplies it."""
     shepherd_db = sync_blobs
-    aragorn = load_corpus("response_aragorn.json")
     arax = load_corpus("response_arax.json")
     child_pk = "11111111-1111-1111-1111-111111111111"
-    current_pk = "22222222-2222-2222-2222-222222222222"
-    shepherd_db.save_message_sync(current_pk, aragorn)
-    shepherd_db.save_message_sync(ars_db.premerged_key(child_pk), arax)
-
-    _, _, ranking = merge_worker._fold(current_pk, child_pk)
-
-    assert ranking == {
+    ranking = {
         "results": [
             {"node_bindings": r["node_bindings"]} for r in arax["message"]["results"]
         ]
     }
+    shepherd_db.save_message_sync(ars_db.ranking_key(child_pk), ranking)
+    data = load_corpus("response_arax.json")
+
+    summary = merge_worker.apply_ranker_fusion(
+        data, "ara-shepherd-arax", LOGGER, None, [], child_pk
+    )
+
+    assert summary["applied"]
+    assert summary["ranker_sources"] == ["infores:shepherd-arax"]
+
+
+def test_fusion_does_not_reload_an_incoming_child_already_finished(
+    sync_blobs, rrf_defaults, mocker
+):
+    data = load_corpus("response_arax.json")
+    loader = mocker.patch.object(
+        merge_worker,
+        "_load_ranker_results",
+        return_value=data["message"]["results"],
+    )
+    merge_worker.apply_ranker_fusion(
+        data,
+        "ara-shepherd-arax",
+        LOGGER,
+        None,
+        [{"id": "c-arax", "agent": "ara-shepherd-arax", "inforesid": None}],
+        "c-arax",
+    )
+    loader.assert_called_once_with("c-arax")
 
 
 def test_ranker_results_come_from_the_ranking_when_there_is_one(sync_blobs):

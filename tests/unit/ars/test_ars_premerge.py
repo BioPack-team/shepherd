@@ -12,7 +12,8 @@ parent completion check after every terminal outcome.
 
 The premerge stages run in a process pool that reads and writes the blobs
 by pk with the sync Redis client; the tests stand those two calls in
-(``get_message_sync`` / ``save_message_sync`` on the worker module) and the
+(``get_message_with_null_hint_sync`` / ``save_message_sync`` on the worker
+module) and the
 pool indirection falls back to a worker thread, so the stages themselves run
 for real over the corpus.
 """
@@ -103,7 +104,13 @@ def env(mocker, redis_mock):
             return
         saved.append((pk, payload))
 
-    mocker.patch.object(pm, "get_message_sync", side_effect=_get_sync)
+    # the loader also says whether the stored JSON may hold a null; True
+    # here, so the null strip always runs (its own test covers the hint)
+    mocker.patch.object(
+        pm,
+        "get_message_with_null_hint_sync",
+        side_effect=lambda pk: (_get_sync(pk), True),
+    )
     mocker.patch.object(pm, "save_message_sync", side_effect=_save_sync)
     # the in-process biothings_annotator package (ars_annotation_mode
     # "premerge" runs it here); never the live BioThings APIs
@@ -275,6 +282,41 @@ async def test_premerge_reads_explicit_nulls_as_absent(env, redis_mock):
     assert not _has_null(payload)
 
 
+def test_null_hint_reads_the_stored_bytes(mocker):
+    """The loader's hint is False only when no ``null`` appears anywhere in
+    the stored JSON."""
+    from shepherd_utils import db as shepherd_db
+
+    blobs = {}
+    client = mocker.Mock()
+    client.get.side_effect = blobs.get
+    mocker.patch.object(shepherd_db, "_get_sync_data_db", return_value=client)
+    clean = {"message": {"results": [], "note": "no such thing"}}
+    nulled = {"message": {"results": [], "x": None}}
+    blobs["clean"] = shepherd_db.encode_message(clean)
+    blobs["nulled"] = shepherd_db.encode_message(nulled)
+    blobs["quoted"] = shepherd_db.encode_message({"m": "null"})
+
+    assert shepherd_db.get_message_with_null_hint_sync("clean") == (clean, False)
+    assert shepherd_db.get_message_with_null_hint_sync("nulled") == (nulled, True)
+    # a string that merely says "null" just means the walk runs
+    assert shepherd_db.get_message_with_null_hint_sync("quoted")[1] is True
+
+
+async def test_premerge_skips_the_null_walk_without_nulls(env, mocker, redis_mock):
+    """A response whose stored JSON holds no ``null`` is not walked for
+    nulls, and premerges exactly as before."""
+    data = env["data"]
+    pm.get_message_with_null_hint_sync.side_effect = lambda pk: (data, False)
+    walk = mocker.patch.object(pm, "count_stripped_nulls")
+
+    await pm.ars_premerge(_task(env), LOGGER)
+
+    walk.assert_not_called()
+    final = _final_status_update(env)
+    assert (final["status"], final["code"]) == ("D", 200)
+
+
 @pytest.mark.parametrize(
     "mutate",
     [
@@ -417,14 +459,14 @@ def intake(env, mocker):
     # The ARA's response is read in the pool child, through the sync blob
     # store (#217): serve it from there, and the child blobs as before.
     fetch = mocker.MagicMock(return_value=env["data"])
-    child_blobs = pm.get_message_sync.side_effect
+    child_blobs = pm.get_message_with_null_hint_sync.side_effect
 
     def _get_sync(pk):
         if pk.startswith("resp"):
-            return fetch(pk)
+            return fetch(pk), True
         return child_blobs(pk)
 
-    pm.get_message_sync.side_effect = _get_sync
+    pm.get_message_with_null_hint_sync.side_effect = _get_sync
     return {"get_message": fetch}
 
 
