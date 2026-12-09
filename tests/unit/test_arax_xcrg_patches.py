@@ -360,6 +360,80 @@ def test_the_pinned_nodes_row_is_read_once(databases, pinned_first):
     assert counts["arax.xcrg.ngd.rows"] <= len(answers) + 1
 
 
+def _scores(databases, tuning, pinned_first, answers, pinned=GENE):
+    from xcrg.context import Run_Context
+
+    ctx = Run_Context.new(
+        query_id="t",
+        query=xcrg.runner.Query.from_dict(_query()),
+        config=_config(databases),
+        reporter=xcrg.Stub_Reporter(),
+    )
+    ngd._NGD_NEIGHBOR_CACHE.clear()
+    arax_xcrg_patches.reset()
+    with arax_tuning.query_tuning({"parameters": {"arax_tuning": tuning}}):
+        scores = [
+            ngd.get_ngd_score(ctx, *((pinned, a) if pinned_first else (a, pinned)))
+            for a in answers
+        ]
+        return scores, arax_xcrg_patches.stats(), arax_tuning.costs_ms()
+
+
+@pytest.mark.parametrize("pinned_first", [True, False])
+def test_reverse_lookups_are_counted_with_what_they_found(databases, pinned_first):
+    """Pairs whose first row has no score go on to the second: counted,
+    with how many found one there (the gene's row lacks CHEBI:0, which names
+    it; CHEBI:6's row lacks the gene and CHEBI:30 has no row, but the gene
+    names both; CHEBI:33 is in neither)."""
+    answers = ["CHEBI:0", "CHEBI:6", "CHEBI:30", "CHEBI:33"]
+    _, counts, costs = _scores(
+        databases, {"xcrg_unpatched": False}, pinned_first, answers
+    )
+
+    lookups, found = (2, 1) if pinned_first else (3, 2)
+    assert counts["arax.xcrg.ngd.reverse_lookups"] == lookups
+    assert counts["arax.xcrg.ngd.reverse_found"] == found
+    assert costs["xcrg_ngd_reverse_lookup"] > 0
+
+
+@pytest.mark.parametrize("unpatched", [True, False])
+@pytest.mark.parametrize("pinned_first", [True, False])
+def test_without_the_reverse_lookup_one_row_is_read_per_pair(
+    databases, mocker, unpatched, pinned_first
+):
+    """In a symmetric database the score is the same, and after the first
+    pairs only the pinned node's row is read."""
+    pinned = "NCBIGene:50"
+    answers = [f"CHEBI:{c}" for c in range(50, 56)]
+    table = {a: [[pinned, 0.1 * n, 3]] for n, a in enumerate(answers[:4], 1)}
+    table[answers[4]] = [["X:9", 0.5, 1]]  # a row, but no score with the pinned
+    table[pinned] = [[a, 0.1 * n, 3] for n, a in enumerate(answers[:4], 1)]
+    con = sqlite3.connect(databases[0])
+    con.executemany(
+        "INSERT INTO curie_ngd VALUES (?, ?)",
+        [(curie, json.dumps(row)) for curie, row in table.items()],
+    )
+    con.commit()
+    con.close()
+    tuning = {"xcrg_unpatched": unpatched}
+    both, _, _ = _scores(databases, tuning, pinned_first, answers, pinned)
+    read = mocker.spy(ngd, "get_ngd_neighbors")
+    tuning["xcrg_ngd_reverse_lookup"] = False
+    one, counts, costs = _scores(databases, tuning, pinned_first, answers, pinned)
+
+    assert one == both
+    assert one[:4] == pytest.approx([0.1, 0.2, 0.3, 0.4]) and one[4:] == [None] * 2
+    assert "arax.xcrg.ngd.reverse_lookups" not in counts
+    assert costs["xcrg_ngd_reverse_lookup"] == 0
+    if not unpatched:
+        # the pinned node's row, and at most the first answer's before the
+        # pinned node is known to be in every pair
+        assert counts["arax.xcrg.ngd.rows"] <= 2
+        assert counts["arax.xcrg.ngd.from_cache"] >= len(answers) - 3
+    else:
+        assert {call.args[2] for call in read.call_args_list} <= {pinned, answers[0]}
+
+
 def test_another_release_of_the_package_is_left_alone(mocker):
     mocker.patch.object(arax_xcrg_patches, "_installed", False)
     mocker.patch.object(arax_tuning, "_unavailable", set())

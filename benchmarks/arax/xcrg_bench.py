@@ -352,6 +352,11 @@ def main():
         action="store_true",
         help="run with the worker's own patches (the xcrg_unpatched tuning switch off)",
     )
+    ap.add_argument(
+        "--no-reverse",
+        action="store_true",
+        help="one NGD row per pair (the xcrg_ngd_reverse_lookup tuning switch off)",
+    )
     ap.add_argument("--digest")
     ap.add_argument("--dump", help="write the whole answer here")
     ap.add_argument("--repeat", type=int, default=1)
@@ -381,7 +386,14 @@ def main():
         from shepherd_utils import arax_tuning, arax_xcrg_patches
 
         assert arax_xcrg_patches.install()
-        tuning = {"parameters": {"arax_tuning": {"xcrg_unpatched": not a.patched}}}
+        tuning = {
+            "parameters": {
+                "arax_tuning": {
+                    "xcrg_unpatched": not a.patched,
+                    "xcrg_ngd_reverse_lookup": not a.no_reverse,
+                }
+            }
+        }
         if a.fixes:
             import xcrg_fixes
 

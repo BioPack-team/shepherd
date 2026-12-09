@@ -681,6 +681,8 @@ services:
       ARAX_GC_DURING_QUERY: "false"
       # false: xCRG's hot functions run patched (DEC-36); true until real queries confirm the answers
       ARAX_XCRG_UNPATCHED: "true"
+      # false: one NGD row per pair in xCRG, not both; true until real queries confirm the second never scores
+      ARAX_XCRG_NGD_REVERSE_LOOKUP: "true"
     platform: linux/amd64
     build:
       context: .

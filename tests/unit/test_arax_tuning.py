@@ -28,6 +28,7 @@ def test_every_switch_has_a_boolean_setting():
         "smartapi_kp_list": False,
         "gc_during_query": False,
         "xcrg_unpatched": True,
+        "xcrg_ngd_reverse_lookup": True,
     }
 
 
@@ -40,11 +41,13 @@ def test_a_querys_parameter_overrides_the_setting(mocker):
         "smartapi_kp_list": True,
         "gc_during_query": True,
         "xcrg_unpatched": True,
+        "xcrg_ngd_reverse_lookup": True,
     }
     assert arax_tuning.resolve({}) == {
         "smartapi_kp_list": False,
         "gc_during_query": True,
         "xcrg_unpatched": True,
+        "xcrg_ngd_reverse_lookup": True,
     }
 
 

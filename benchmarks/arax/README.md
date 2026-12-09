@@ -328,6 +328,11 @@ creation timestamp, which differs between any two runs):
 About 3.5 s of each wall time is the mock Retriever building its answers.
 The collector is off in these runs, as in the worker.
 
+`--no-reverse` turns the `xcrg_ngd_reverse_lookup` switch off (one NGD row per
+pair). The synthetic NGD database is not symmetric (only the answers' rows name
+the pinned gene), so the digest differs with it here; it measures the time, and
+says nothing about the real database.
+
 The five fixes now ship behind the `xcrg_unpatched` tuning switch
 (`shepherd_utils/arax_xcrg_patches.py`, DEC-36, `docs/ARAX_TUNING.md`);
 `--patched` runs those and gives the same answer and times as `--fixes` with

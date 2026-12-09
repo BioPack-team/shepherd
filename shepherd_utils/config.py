@@ -264,6 +264,15 @@ class Settings(BaseSettings):
     # the deep copies, shepherd_utils/arax_xcrg_patches.py). On by default
     # until real queries confirm the answers match.
     arax_xcrg_unpatched: bool = True
+    # xcrg_ngd_reverse_lookup: when one node's NGD row doesn't name the
+    # other, xCRG reads the other node's row too (off: one row per pair, the
+    # pinned node's where it can tell; the same answer while the database is
+    # symmetric). On by default until real queries show the second row never
+    # finds a score (arax.xcrg.ngd.reverse_found).
+    arax_xcrg_ngd_reverse_lookup: bool = True
+    # Read the xCRG NGD database through once at worker start, so its rows
+    # come from the page cache and not the disk during a query
+    arax_warm_ngd_page_cache: bool = True
     # Where the ARAX port's BiolinkHelper caches the Biolink model and its
     # lookup map (must be writable; upstream writes next to its own source
     # file). Empty means {arax_dbs_dir}/biolink, on the mounted data volume, so

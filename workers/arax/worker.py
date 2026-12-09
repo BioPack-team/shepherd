@@ -35,6 +35,7 @@ import logging
 import multiprocessing
 import os
 import random
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -857,6 +858,34 @@ async def process_task(task, parent_ctx, logger: logging.Logger, limiter, loop, 
     await run_task_lifecycle(STREAM, GROUP, task, parent_ctx, logger, limiter, _run)
 
 
+def warm_ngd_page_cache(logger: logging.Logger, path: str | None = None) -> None:
+    """Read xCRG's NGD database through once, so its rows are in the page
+    cache when a query asks for them.
+
+    xCRG reads one adjacency row per candidate answer, a page at a time. On a
+    cold cache those are thousands of small disk reads (51 s of a 73 s query
+    on a network volume); read through in order the file (1.5 GB) loads in
+    one pass and the pool children share the cached pages. A failure only
+    logs: queries then read from disk, as before.
+    """
+    started = time.monotonic()
+    try:
+        if path is None:
+            from shepherd_utils.arax.Path_Finder.utility import get_curie_ngd_path
+
+            path = get_curie_ngd_path().removeprefix("sqlite:")
+        size = 0
+        with open(path, "rb", buffering=0) as f:
+            while chunk := f.read(8 * 2**20):
+                size += len(chunk)
+        logger.info(
+            f"Read the NGD database into the page cache: {size / 2**20:.0f} MB "
+            f"in {time.monotonic() - started:.1f}s."
+        )
+    except Exception as e:
+        logger.warning(f"Could not warm the NGD database's page cache: {e}")
+
+
 def warm_biolink_cache(logger: logging.Logger) -> None:
     """Build ARAX's Biolink lookup map before the first query does.
 
@@ -947,6 +976,11 @@ async def poll_for_tasks():
             "downloads."
         )
     loop = asyncio.get_running_loop()
+    if settings.arax_warm_ngd_page_cache and settings.arax_internal_default:
+        # In the background: queries don't wait for it
+        threading.Thread(
+            target=warm_ngd_page_cache, args=(LOGGER,), daemon=True
+        ).start()
     await loop.run_in_executor(None, warm_biolink_cache, LOGGER)
     # held so the task isn't garbage-collected
     BACKGROUND_TASKS.add(asyncio.create_task(kp_cache_refresh_loop(loop, LOGGER)))

@@ -56,6 +56,8 @@ from importlib import metadata
 from shepherd_utils import arax_tuning
 
 SWITCH = "xcrg_unpatched"
+# Its own switch: whether a pair's NGD is looked for in both nodes' rows
+REVERSE = "xcrg_ngd_reverse_lookup"
 PACKAGE = "catrax-xcrg"
 PATCHED_VERSION = "1.0.1.dev2"
 
@@ -69,6 +71,8 @@ _stats: dict[str, list] = {}
 _ngd: dict[str, float] = {}
 # How often this query has asked for each CURIE's NGD row
 _seen: dict[str, int] = {}
+# How often each CURIE has been one of a scored pair
+_asked: dict[str, int] = {}
 
 _NUMBER = r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
 
@@ -85,6 +89,7 @@ def install() -> bool:
         version = None
     if version != PATCHED_VERSION:
         arax_tuning.mark_unavailable(SWITCH)
+        arax_tuning.mark_unavailable(REVERSE)
         logger.warning(
             "xCRG's faster functions are written for %s %s, not %s: the package "
             "runs unpatched",
@@ -118,7 +123,11 @@ def install() -> bool:
     )
 
     original = ngd.get_ngd_score
-    switched = _switched("ngd_score", original, _ngd_score_from_text(ngd, original))
+    switched = _switched(
+        "ngd_score",
+        _one_row_unless_reverse(ngd, original),
+        _ngd_score_from_text(ngd, original),
+    )
     ngd.get_ngd_score = switched
     ranking.get_ngd_score = switched  # imported by name there
     _installed = True
@@ -130,6 +139,7 @@ def reset() -> None:
     _stats.clear()
     _ngd.clear()
     _seen.clear()
+    _asked.clear()
 
 
 def stats() -> dict[str, float]:
@@ -141,8 +151,12 @@ def stats() -> dict[str, float]:
     ``from_cache``, ``parsed_once`` for a row asked for a second time,
     ``package_parse`` for one not laid out as expected) and the time in
     SQLite for the text reads (``sql_ms``) and in the package's own parse
-    (``parsed_once_ms``, ``package_parse_ms``)."""
+    (``parsed_once_ms``, ``package_parse_ms``); and how many pairs went on
+    to the second node's row (``reverse_lookups``, ``reverse_ms``) and how
+    many of those found a score there (``reverse_found``)."""
     out: dict[str, float] = {}
+    if "reverse_lookups" in _ngd:
+        _ngd.setdefault("reverse_found", 0)
     for label, (calls, seconds) in _stats.items():
         out[f"arax.xcrg.{label}.calls"] = calls
         out[f"arax.xcrg.{label}.ms"] = seconds * 1000
@@ -216,6 +230,36 @@ def _merge_by_reference(runner):
                 merged[key] = item
 
     return merge
+
+
+def _row_to_read(ngd, curie_a: str, curie_b: str) -> tuple[str, str]:
+    """With one row read per pair: (the node whose row, the other). The
+    query's pinned node is in every pair, so its row is the one already
+    parsed, or the node seen in more pairs; otherwise the first node's."""
+    for curie in (curie_a, curie_b):
+        _asked[curie] = _asked.get(curie, 0) + 1
+    cached = ngd._NGD_NEIGHBOR_CACHE
+    if curie_b in cached and curie_a not in cached:
+        return curie_b, curie_a
+    if curie_a not in cached and _asked[curie_b] > _asked[curie_a]:
+        return curie_b, curie_a
+    return curie_a, curie_b
+
+
+def _one_row_unless_reverse(ngd, original):
+    """The package's own lookup, reading one row per pair while the reverse
+    lookup is switched off."""
+
+    def get_ngd_score(ctx, curie_a, curie_b):
+        if arax_tuning.enabled(REVERSE):
+            return original(ctx, curie_a, curie_b)
+        if not curie_a or not curie_b or curie_a == curie_b:
+            return None
+        curie, other = _row_to_read(ngd, curie_a, curie_b)
+        neighbors = ngd.get_ngd_neighbors(ctx.ngd_db_file, ctx.reporter, curie)
+        return (neighbors or {}).get(other)
+
+    return get_ngd_score
 
 
 def _ngd_score_from_text(ngd, original):
@@ -294,12 +338,26 @@ def _ngd_score_from_text(ngd, original):
         # symmetric, but either row may lack the other)
         if not curie_a or not curie_b or curie_a == curie_b:
             return None
-        for curie, other in ((curie_a, curie_b), (curie_b, curie_a)):
+
+        def lookup(curie, other):
             known, score = score_in_row(ctx, curie, other)
-            if not known:
-                score = package_parse(ctx, curie, other)
-            if score is not None:
-                return score
-        return None
+            return score if known else package_parse(ctx, curie, other)
+
+        if not arax_tuning.enabled(REVERSE):
+            return lookup(*_row_to_read(ngd, curie_a, curie_b))
+        score = lookup(curie_a, curie_b)
+        if score is not None:
+            return score
+        _count("reverse_lookups")
+        started = time.perf_counter()
+        try:
+            score = lookup(curie_b, curie_a)
+        finally:
+            elapsed = time.perf_counter() - started
+            _count("reverse_ms", elapsed)
+            arax_tuning.add_cost(REVERSE, elapsed)
+        if score is not None:
+            _count("reverse_found")
+        return score
 
     return get_ngd_score

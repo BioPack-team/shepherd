@@ -558,6 +558,19 @@ def test_warm_biolink_cache_builds_the_lookup_map(tmp_path, mocker, caplog):
     assert (tmp_path / "biolink_lookup_map_4.4.4_v5.pickle").exists()
 
 
+def test_warm_ngd_page_cache_reads_the_file_through(tmp_path, caplog):
+    path = tmp_path / "curie_ngd.sqlite"
+    path.write_bytes(b"x" * (3 * 2**20))
+    logger = logging.getLogger("test_warm_ngd")
+
+    with caplog.at_level(logging.INFO, logger="test_warm_ngd"):
+        worker.warm_ngd_page_cache(logger, str(path))
+        worker.warm_ngd_page_cache(logger, str(tmp_path / "missing"))  # no raise
+
+    assert "3 MB" in caplog.text
+    assert "Could not warm" in caplog.text
+
+
 def test_warm_biolink_cache_failure_only_warns(mocker, caplog):
     mocker.patch(
         "shepherd_utils.arax.BiolinkHelper.biolink_helper.get_biolink_helper",
