@@ -347,6 +347,11 @@ def main():
     ap.add_argument("--serve", action="store_true")
     ap.add_argument("--profile")
     ap.add_argument("--fixes", default="")
+    ap.add_argument(
+        "--patched",
+        action="store_true",
+        help="run with the worker's own patches (the xcrg_unpatched tuning switch off)",
+    )
     ap.add_argument("--digest")
     ap.add_argument("--dump", help="write the whole answer here")
     ap.add_argument("--repeat", type=int, default=1)
@@ -372,6 +377,11 @@ def main():
                 time.sleep(0.1)
         import xcrg
 
+        sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..")))
+        from shepherd_utils import arax_tuning, arax_xcrg_patches
+
+        assert arax_xcrg_patches.install()
+        tuning = {"parameters": {"arax_tuning": {"xcrg_unpatched": not a.patched}}}
         if a.fixes:
             import xcrg_fixes
 
@@ -407,9 +417,16 @@ def main():
             if a.gc == "off":
                 gc.disable()
             cpu0, wall0 = time.process_time(), time.perf_counter()
-            answer = xcrg.run_query(
-                query=json.loads(json.dumps(QUERY)), config=config, reporter=Reporter()
-            )
+            with arax_tuning.query_tuning(tuning):
+                answer = xcrg.run_query(
+                    query=json.loads(json.dumps(QUERY)),
+                    config=config,
+                    reporter=Reporter(),
+                )
+                switch_ms = (
+                    arax_tuning.costs_ms()["xcrg_unpatched"],
+                    arax_tuning._remaining.get("xcrg_unpatched", 0.0) * 1000,
+                )
             cpu, wall = time.process_time() - cpu0, time.perf_counter() - wall0
             gc.enable()
             if profiler:
@@ -434,6 +451,7 @@ def main():
                 f"aux={d['aux']} bytes={size / 1e6:.1f}MB  "
                 f"rss={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024}MB sha={d['message_sha']}"
             )
+            print("  xcrg_unpatched cost_ms=%.0f remaining_ms=%.0f" % switch_ms)
             if a.dump:
                 with open(a.dump, "w") as f:
                     json.dump(answer, f, sort_keys=True)

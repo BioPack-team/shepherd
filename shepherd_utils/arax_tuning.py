@@ -8,9 +8,12 @@ and what the behaviour cost when it was on:
 - ``arax.tuning.<switch>``: whether it was on for this query
 - ``arax.tuning.<switch>.cost_ms``: the time it took in this query (0 when it
   was off, or when it was on and did nothing -- a cached KP list, say)
+- ``arax.tuning.<switch>.remaining_ms``: with the switch off, the time its
+  replacement took (the catch-up collection after a query without the
+  collector; xCRG's patched functions), 0 when there is none
 
 So the saving of turning a switch off is the ``cost_ms`` of the queries that
-ran with it on. ``docs/ARAX_TUNING.md`` lists the switches, with what each
+ran with it on, less the ``remaining_ms`` of those that ran with it off. ``docs/ARAX_TUNING.md`` lists the switches, with what each
 changes in the answer and what it has been measured to save.
 
 A switch is ``parameters.arax_tuning.<switch>`` when the query sets it (a
@@ -55,11 +58,22 @@ SWITCHES = {
             "arax_gc_during_query",
             "Python's cyclic garbage collector runs while the query does",
         ),
+        Switch(
+            "xcrg_unpatched",
+            "arax_xcrg_unpatched",
+            "xCRG (the catrax-xcrg package) runs as released: deep copies of "
+            "the Retriever answers it only reads, and a full parse of an NGD "
+            "adjacency list per candidate answer",
+        ),
     )
 }
 
 _overrides: dict[str, bool] = {}
 _costs: dict[str, float] = {}
+_remaining: dict[str, float] = {}
+# Switches this process can't turn off (a replacement that doesn't fit the
+# installed package, say): they are on whatever the query or setting asks
+_unavailable: set[str] = set()
 
 
 def resolve(query: Optional[dict]) -> dict[str, bool]:
@@ -80,6 +94,8 @@ def resolve(query: Optional[dict]) -> dict[str, bool]:
 
 def enabled(name: str) -> bool:
     """Whether the upstream behaviour ``name`` is on right now."""
+    if name in _unavailable:
+        return True
     if name in _overrides:
         return _overrides[name]
     return bool(getattr(settings, SWITCHES[name].setting))
@@ -100,6 +116,17 @@ def timed(name: str) -> Iterator[None]:
         add_cost(name, time.perf_counter() - started)
 
 
+def add_remaining(name: str, seconds: float) -> None:
+    """Count time the replacement of the behaviour ``name`` took in this
+    query, with the switch off."""
+    _remaining[name] = _remaining.get(name, 0.0) + seconds
+
+
+def mark_unavailable(name: str) -> None:
+    """This process can't turn ``name`` off: it stays on, and is reported on."""
+    _unavailable.add(name)
+
+
 def costs_ms() -> dict[str, float]:
     """What each switch's behaviour has cost so far in this query."""
     return {name: _costs.get(name, 0.0) * 1000 for name in SWITCHES}
@@ -111,6 +138,7 @@ def query_tuning(query: Optional[dict]) -> Iterator[dict[str, bool]]:
     _overrides.clear()
     _overrides.update(resolve(query))
     _costs.clear()
+    _remaining.clear()
     try:
         yield dict(_overrides)
     finally:
@@ -120,8 +148,11 @@ def query_tuning(query: Optional[dict]) -> Iterator[dict[str, bool]]:
 def set_span_attributes(span, switches: dict[str, bool]) -> None:
     costs = costs_ms()
     for name, on in switches.items():
-        span.set_attribute(f"arax.tuning.{name}", on)
+        span.set_attribute(f"arax.tuning.{name}", on or name in _unavailable)
         span.set_attribute(f"arax.tuning.{name}.cost_ms", costs[name])
+        span.set_attribute(
+            f"arax.tuning.{name}.remaining_ms", _remaining.get(name, 0.0) * 1000
+        )
 
 
 class GcMeter:

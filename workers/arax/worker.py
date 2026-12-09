@@ -623,13 +623,13 @@ def _record_tuning(span, switches: dict, gc_stats: dict) -> None:
     collector off, free the cycles it left before the child takes its next
     query (the response is saved by now)."""
     gc_on = gc_stats.get("on", True)
+    if not gc_on:
+        collect_ms = arax_tuning.collect_deferred()
+        arax_tuning.add_remaining("gc_during_query", collect_ms / 1000)
+        span.set_attribute("arax.gc.deferred_collect_ms", collect_ms)
     arax_tuning.set_span_attributes(span, {**switches, "gc_during_query": gc_on})
     span.set_attribute("arax.gc.collections", gc_stats.get("collections", 0))
     span.set_attribute("arax.gc.pause_ms", gc_stats.get("pause_ms", 0.0))
-    if not gc_on:
-        span.set_attribute(
-            "arax.gc.deferred_collect_ms", arax_tuning.collect_deferred()
-        )
 
 
 def add_normalization_report(span, response: dict, report: dict | None) -> None:

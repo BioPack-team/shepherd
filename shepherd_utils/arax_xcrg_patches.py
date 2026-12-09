@@ -1,0 +1,226 @@
+"""Faster versions of the hot functions of xCRG (the ``catrax-xcrg`` package),
+behind the ``xcrg_unpatched`` tuning switch (``shepherd_utils/arax_tuning.py``).
+
+A real inferred MVP2 query spent 112 s of CPU in the package after Retriever
+had answered. Most of it is deep copies of objects that are then only read,
+and a full parse of an NGD adjacency list to read one entry
+(``benchmarks/arax/README.md``, "xCRG"). With the switch off, five functions
+are replaced; the answer is the same:
+
+- ``retriever._filter_inferred_response`` / ``_filter_direct_response``: the
+  package deep-copies a whole Retriever message to give it a shorter result
+  list. Here the message is copied shallowly.
+- ``runner.merge_retriever_nodes`` / ``merge_retriever_edges``: the package
+  deep-copies every node and edge into the merged graph (twice over: the TF
+  batches, then those with the direct answer). The merged graph is only read,
+  so here it holds the same objects.
+- ``runner.copy_retriever_edge_and_nodes``: the package deep-copies an edge
+  into the final graph each time a result references it. Only the copy's
+  attribute *list* is replaced afterwards, so here the copy is shallow (as
+  are the support graph and the trimmed attribute it copies on the way, which
+  likewise only get a new ``edges`` / ``value``).
+- ``trapi.get_edge_bindings``: the package deep-copies each edge binding it
+  returns; they are only read.
+- ``ngd.get_ngd_score``: the package parses a CURIE's whole adjacency list
+  into a dict of floats to look one neighbor up. Here the score is read from
+  the row's text; a row that isn't laid out as expected goes to the package's
+  own parse.
+
+The replacements wrap the package's own functions where they can (running
+them with ``copy.copy`` in place of ``deepcopy``), so the package's logic
+stays the package's. They are written against one release: with any other
+version installed nothing is replaced, the switch counts as on, and a warning
+says so.
+
+Each call checks the switch, so a query can run either way
+(``parameters.arax_tuning.xcrg_unpatched``). The time spent in these
+functions is recorded either way: as the switch's ``cost_ms`` when the
+package's run, as its ``remaining_ms`` when the replacements do.
+
+A pool child runs one query at a time. In a worker without a pool, queries
+share the process: a replacement swaps a module global while it runs, so two
+queries in different modes could briefly run in each other's -- with the same
+answer either way.
+"""
+
+import contextlib
+import copy
+import logging
+import math
+import re
+import time
+from importlib import metadata
+
+from shepherd_utils import arax_tuning
+
+SWITCH = "xcrg_unpatched"
+PACKAGE = "catrax-xcrg"
+PATCHED_VERSION = "1.0.1.dev2"
+
+logger = logging.getLogger(__name__)
+
+_installed = False
+_depth = 0
+
+_NUMBER = r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
+
+
+def install() -> bool:
+    """Put the switchable replacements in place (once per process). Returns
+    whether they are; False leaves the package as it is."""
+    global _installed
+    if _installed:
+        return True
+    try:
+        version = metadata.version(PACKAGE)
+    except metadata.PackageNotFoundError:
+        version = None
+    if version != PATCHED_VERSION:
+        arax_tuning.mark_unavailable(SWITCH)
+        logger.warning(
+            "xCRG's faster functions are written for %s %s, not %s: the package "
+            "runs unpatched",
+            PACKAGE,
+            PATCHED_VERSION,
+            version,
+        )
+        return False
+    from xcrg import ngd, ranking, retriever, runner, trapi
+
+    for name in ("_filter_inferred_response", "_filter_direct_response"):
+        original = getattr(retriever, name)
+        setattr(retriever, name, _switched(original, _shallow(retriever, original)))
+
+    for name in ("merge_retriever_nodes", "merge_retriever_edges"):
+        original = getattr(runner, name)
+        setattr(runner, name, _switched(original, _merge_by_reference(runner)))
+
+    original = runner.copy_retriever_edge_and_nodes
+    runner.copy_retriever_edge_and_nodes = _switched(
+        original, _shallow(runner, original)
+    )
+
+    original = trapi.get_edge_bindings
+    trapi.get_edge_bindings = _switched(original, _shallow(trapi, original))
+
+    original = ngd.get_ngd_score
+    switched = _switched(original, _ngd_score_from_text(ngd, original))
+    ngd.get_ngd_score = switched
+    ranking.get_ngd_score = switched  # imported by name there
+    _installed = True
+    return True
+
+
+def _switched(original, replacement):
+    """The package's function while the switch is on, the replacement while
+    it is off; the outermost call's time goes to the switch either way."""
+
+    def function(*args, **kwargs):
+        global _depth
+        on = arax_tuning.enabled(SWITCH)
+        if _depth:
+            return (original if on else replacement)(*args, **kwargs)
+        _depth += 1
+        started = time.perf_counter()
+        try:
+            return (original if on else replacement)(*args, **kwargs)
+        finally:
+            _depth -= 1
+            elapsed = time.perf_counter() - started
+            if on:
+                arax_tuning.add_cost(SWITCH, elapsed)
+            else:
+                arax_tuning.add_remaining(SWITCH, elapsed)
+
+    function.__wrapped__ = original
+    return function
+
+
+@contextlib.contextmanager
+def _copy_for_deepcopy(module):
+    deep = module.deepcopy
+    module.deepcopy = copy.copy
+    try:
+        yield
+    finally:
+        module.deepcopy = deep
+
+
+def _shallow(module, original):
+    """``original``, run with the module's ``deepcopy`` making shallow copies."""
+
+    def function(*args, **kwargs):
+        if module.deepcopy is copy.copy:  # already inside one (it recurses)
+            return original(*args, **kwargs)
+        with _copy_for_deepcopy(module):
+            return original(*args, **kwargs)
+
+    return function
+
+
+def _merge_by_reference(runner):
+    def merge(merged: dict, incoming: dict) -> None:
+        for key, item in incoming.items():
+            existing = merged.get(key)
+            if existing is None or runner.metadata_weight(
+                item
+            ) > runner.metadata_weight(existing):
+                merged[key] = item
+
+    return merge
+
+
+def _ngd_score_from_text(ngd, original):
+    def score_in_row(ctx, curie: str, other: str):
+        """``curie``'s NGD to ``other``, read from its row's text: (True,
+        score or None), or (False, None) when the package has to parse it."""
+        if curie in ngd._NGD_NEIGHBOR_CACHE:
+            return True, ngd._NGD_NEIGHBOR_CACHE[curie].get(other)
+        if not other.isascii() or '"' in other or "\\" in other:
+            return False, None
+        connection = ngd.get_ngd_connection(ctx.ngd_db_file, ctx.reporter)
+        if connection is None:
+            return False, None
+        try:
+            row = connection.execute(
+                "SELECT ngd FROM curie_ngd WHERE curie = ?", (curie,)
+            ).fetchone()
+        except Exception:
+            return False, None
+        if row is None:
+            return True, None
+        text = row[0]
+        if not isinstance(text, str):
+            return False, None
+        named = text.count(f'"{other}"')
+        if not named:
+            return True, None
+        # ["<neighbor>", <score>, ...], in either JSON spacing
+        scores = re.findall(
+            r'\[\s*"%s"\s*,\s*(%s)\s*[,\]]' % (re.escape(other), _NUMBER), text
+        )
+        if len(scores) != named:
+            return False, None  # named, but not in the layout expected
+        found = None
+        for value in map(float, scores):
+            # The package keeps the last valid entry for a neighbor
+            if math.isfinite(value) and value > 0.0:
+                found = value
+        return True, found
+
+    def get_ngd_score(ctx, curie_a, curie_b):
+        if not curie_a or not curie_b or curie_a == curie_b:
+            return None
+        known, score = score_in_row(ctx, curie_a, curie_b)
+        if not known:
+            return original(ctx, curie_a, curie_b)
+        if score is not None:
+            return score
+        # The other way round. For the query's pinned node this is one row for
+        # every answer: the package parses it once and keeps it in its cache
+        reverse = ngd.get_ngd_neighbors(ctx.ngd_db_file, ctx.reporter, curie_b)
+        if reverse:
+            return reverse.get(curie_a)
+        return None
+
+    return get_ngd_score

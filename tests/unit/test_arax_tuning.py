@@ -13,12 +13,22 @@ def clean_state():
     yield
     arax_tuning._overrides.clear()
     arax_tuning._costs.clear()
+    arax_tuning._remaining.clear()
     gc.enable()
 
 
-def test_every_switch_has_a_setting_that_is_off_by_default():
-    for switch in arax_tuning.SWITCHES.values():
-        assert type(settings).model_fields[switch.setting].default is False
+def test_every_switch_has_a_boolean_setting():
+    """Off by default once its answers are confirmed; xcrg_unpatched is not
+    yet (docs/ARAX_TUNING.md)."""
+    defaults = {
+        name: type(settings).model_fields[switch.setting].default
+        for name, switch in arax_tuning.SWITCHES.items()
+    }
+    assert defaults == {
+        "smartapi_kp_list": False,
+        "gc_during_query": False,
+        "xcrg_unpatched": True,
+    }
 
 
 def test_a_querys_parameter_overrides_the_setting(mocker):
@@ -29,10 +39,12 @@ def test_a_querys_parameter_overrides_the_setting(mocker):
     assert arax_tuning.resolve(query) == {
         "smartapi_kp_list": True,
         "gc_during_query": True,
+        "xcrg_unpatched": True,
     }
     assert arax_tuning.resolve({}) == {
         "smartapi_kp_list": False,
         "gc_during_query": True,
+        "xcrg_unpatched": True,
     }
 
 

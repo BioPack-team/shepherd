@@ -259,6 +259,11 @@ class Settings(BaseSettings):
     # gc_during_query: Python's cyclic garbage collector runs during a query
     # (off: it is disabled in the pool child until the response is saved)
     arax_gc_during_query: bool = False
+    # xcrg_unpatched: xCRG runs as the catrax-xcrg package ships it (off: its
+    # hot functions are replaced by ones that give the same answer without
+    # the deep copies, shepherd_utils/arax_xcrg_patches.py). On by default
+    # until real queries confirm the answers match.
+    arax_xcrg_unpatched: bool = True
     # Where the ARAX port's BiolinkHelper caches the Biolink model and its
     # lookup map (must be writable; upstream writes next to its own source
     # file). Empty means {arax_dbs_dir}/biolink, on the mounted data volume, so

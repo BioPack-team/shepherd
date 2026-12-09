@@ -294,6 +294,7 @@ are synthetic.
 ```bash
 python xcrg_bench.py --profile profiles                 # baseline, with a call tree
 python xcrg_bench.py --fixes filter,merge,copy,ngd,bindings --digest fixed.json
+python xcrg_bench.py --patched --digest patched.json    # the worker's own patches (xcrg_unpatched off)
 ```
 
 Where the 42 CPU-seconds go, by what removing each cost alone saves (the
@@ -326,6 +327,11 @@ creation timestamp, which differs between any two runs):
 
 About 3.5 s of each wall time is the mock Retriever building its answers.
 The collector is off in these runs, as in the worker.
+
+The five fixes now ship behind the `xcrg_unpatched` tuning switch
+(`shepherd_utils/arax_xcrg_patches.py`, DEC-36, `docs/ARAX_TUNING.md`);
+`--patched` runs those and gives the same answer and times as `--fixes` with
+all five. `xcrg_fixes.py` stays for timing one fix at a time.
 
 Limits: the real query took 112 s on 37,000 results, the benchmark 42 s on
 68,000, so real edges are several times heavier than the synthetic ones. Deep

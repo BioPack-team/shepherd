@@ -679,6 +679,8 @@ services:
       # Tuning switches (DEC-35, docs/ARAX_TUNING.md): true keeps the upstream behaviour
       ARAX_SMARTAPI_KP_LIST: "false"
       ARAX_GC_DURING_QUERY: "false"
+      # false: xCRG's hot functions run patched (DEC-36); true until real queries confirm the answers
+      ARAX_XCRG_UNPATCHED: "true"
     platform: linux/amd64
     build:
       context: .

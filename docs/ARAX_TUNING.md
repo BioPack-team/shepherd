@@ -17,7 +17,13 @@ off with no regression, and what each one saves.
 |---|---|---|---|---|---|
 | `smartapi_kp_list` | `ARAX_SMARTAPI_KP_LIST` | `false` | Expand asks smart-api.info for the TRAPI 2.0 KPs at this maturity (cached an hour per pool child) and lists each one as "Skipped" in the query plan (DEC-12). | The query plan lists only `infores:retriever`. Nothing else: no KP but Retriever is ever queried either way (DEC-4), and results, scores and the knowledge graph don't depend on the list. `expand()`'s auto-documentation lists only Retriever as a KP. | 1.28 s on the first query of a pool child and once an hour after (real trace, medium query). One outbound dependency fewer: with the switch on, a slow smart-api.info delays the query. |
 | `gc_during_query` | `ARAX_GC_DURING_QUERY` | `false` | Python's cyclic garbage collector runs while the query does. | The collector is disabled in the pool child from the start of ARAX's work until the response is saved, then one collection runs and what survives is frozen (`gc.freeze`). Reference counting still frees everything that isn't a cycle. Answers are byte-identical. | 30-45% of a large query's time (benchmark, below). |
+| `xcrg_unpatched` | `ARAX_XCRG_UNPATCHED` | `true` | xCRG (`connect(action=xcrg)`) runs as the `catrax-xcrg` package ships it: it deep-copies the Retriever answers when filtering and merging them and when building the final graph, and parses a whole NGD adjacency list per candidate answer. | Five of the package's functions are replaced by ones that copy shallowly, merge by reference and read the NGD score from the row's text (`shepherd_utils/arax_xcrg_patches.py`, DEC-36). The answer is the same in the unit test and the benchmark. **On by default**: not yet confirmed on real queries. | 45 CPU-seconds become 11 and peak memory 2.5 GB becomes 1.4 GB on the synthetic trace-sized query (below). |
 | Node Normalizer (DEC-34) | `ARAX_NODE_NORMALIZATION` | `on` | The port asks the Node Normalizer for every CURIE. | `off` / `query_nodes` take CURIEs as already normalized. Can change answers; see `docs/ARAX_PARITY_RUN.md` section 4. | Not settled: 0.57 / 1.6 / 4.0 s of waiting on the small / medium / large real traces. |
+
+`xcrg_unpatched` only goes off with `catrax-xcrg` 1.0.1.dev2 installed, the
+release the replacements are written against. With any other version the
+package runs as it is, a warning is logged, and the span shows the switch as
+on. A test fails if the pin moves without the patches being revisited.
 
 `gc_during_query` only goes off in a pool child, which runs one query at a
 time. A worker without a pool runs queries on threads of its own process and
@@ -44,10 +50,14 @@ On every in-process query's `arax.query` span:
 |---|---|
 | `arax.tuning.<switch>` | Whether the switch was on for this query. |
 | `arax.tuning.<switch>.cost_ms` | Time the behaviour took in this query. 0 when off, and 0 when on but idle (a cached KP list). |
+| `arax.tuning.<switch>.remaining_ms` | With the switch off, time its replacement took: the catch-up collection for `gc_during_query`, the patched functions for `xcrg_unpatched`. 0 otherwise. |
 | `arax.gc.collections`, `arax.gc.pause_ms` | Collector passes during the query and their total time (`pause_ms` is `gc_during_query`'s cost). |
 | `arax.gc.deferred_collect_ms` | With the collector off: the one collection after the response is saved. Inside the span, so it is part of the query's recorded time. |
 
-The saving of a switch is therefore the `cost_ms` of queries run with it on.
+The saving of a switch is therefore the `cost_ms` of queries run with it on,
+less the `remaining_ms` of queries run with it off. For `xcrg_unpatched`,
+`cost_ms` is the time in the five functions as the package has them, and
+`remaining_ms` the time in their replacements.
 To size one on real traffic, turn it on for a sample of queries (the
 parameter) and read the attribute; no before/after comparison is needed. A
 failed query records the same attributes.
@@ -81,6 +91,23 @@ before this change don't show the collector at all. The span attributes above
 are there to confirm it: run real queries with
 `{"arax_tuning": {"gc_during_query": true}}` and read
 `arax.tuning.gc_during_query.cost_ms`.
+
+### xCRG
+
+`benchmarks/arax/xcrg_bench.py`: a synthetic inferred MVP2 query the size of a
+real one that spent 112 s in xCRG (487 TFs in 6 batches, 68,000 two-hop
+results in, 500 answers over 21,000 edges out).
+
+| | CPU | In the five functions | Peak RSS |
+|---|---|---|---|
+| `xcrg_unpatched: true` | 45 s | 37 s | 2.5 GB |
+| `xcrg_unpatched: false` | 11 s | 2.4 s | 1.4 GB |
+
+The answer is byte-identical apart from the NGD edges' creation timestamp.
+Real Retriever edges are heavier than the synthetic ones, and the real NGD
+adjacency lists' length is a guess here, so the real saving is to be read from
+traces: run the same xCRG query with the switch on and off and compare
+`cost_ms` with `remaining_ms`, and the answers.
 
 ## Adding a switch
 
