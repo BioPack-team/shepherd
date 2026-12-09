@@ -3,12 +3,124 @@
 The behavior contract for Shepherd's hosted port of the Translator ARS
 ([NCATSTranslator/Relay](https://github.com/NCATSTranslator/Relay)).
 
-**Pinned upstream commit:** `84a66c183a8ac97556b7d9030d610b4d107269ac`
-(master, re-pinned 2026-11-12 from the 2026-09-23 pin at
-`2b2121df740a4c8bc47bb2e6bafa9e52f748f028`, itself re-pinned from
+**Pinned upstream commit:** `4d38cd2e9b3e1903b2e651aba0ed611cb8371016`
+(master, re-pinned 2026-12-08 from the 2026-11-12 pin at
+`84a66c183a8ac97556b7d9030d610b4d107269ac`, itself re-pinned from
+`2b2121df740a4c8bc47bb2e6bafa9e52f748f028` (2026-09-23),
 `3e65975db287a73afa4388b7dbaf3c64d0d218c4` (2026-09-05) and the original
 2026-09-01 pin at `dd1e71b8284de746f9d11e4fc823bf57861e081f`; goldens are
 regenerated from a fresh clone of the pinned commit).
+
+Behavioral changes accepted with the 2026-12-08 re-pin. The headline is
+**Relay PR #922 (trapi20-integration): upstream now speaks TRAPI 2.0**, as
+the port has since 2026-09-23 (deviation 18), so the goldens are now Relay's
+own output over the 2.0 corpus rather than a translation of its 1.5 output
+(see "Golden regeneration"). Run that way, Relay's merge reproduces the
+port's `merge_ab` / `merge_ba` / `merge_pipeline_ab` goldens unchanged.
+
+- **Relay PR #922, result keys**: the merge's result map and the ranker
+  fusion both identify a result by `bindings.result_key`: the set of ids
+  bound to each query node, per query node. Before, the merge keyed on
+  the single-id bindings only (a node bound to several ids dropped out of
+  the key) and the fusion on the union of all bound ids. A result with a
+  binding that names no usable id has no key: the merge never combines it
+  and the fusion never matches it. Two results of ONE message with the
+  same key are now combined with `mergeDicts` (before, the later one
+  replaced the earlier in the map and was lost). Ported as
+  `shepherd_utils/ars/bindings.py` (`merge.getResultMap`,
+  `ranker_fusion._result_key`). Goldens: `ranker_fusion` case
+  `duplicates_and_set_keys` (a result binding `{Y:1, Y:2}` no longer
+  matches a ranker's `{Y:1}`), and the new `ranker_fusion_trapi15` (the
+  same cases in 1.5 form, which upstream still reads).
+- **Relay PR #922, merge clean-ups**: the end-of-merge averaging of
+  list-valued `normalized_score`s is gone (nothing has produced them since
+  PR #898), and `mergeDicts`' `analyses` branch ignores a null incoming
+  list. Upstream also fixed, itself, three bugs the port had already
+  declared divergences for: the `node_bindings` for/else, the early
+  `return` out of the `attributes` / `analyses` branches, and the
+  blocklist's unbound accumulators / last-path-only `path_bindings` pruning
+  / support graphs matched against edge ids. The divergence entries
+  `mergedicts/node_bindings` and `merge_ba...e1.qualifiers` are parity now;
+  so are `premerged_inputs.arax...analyses.0` and
+  `merge_pipeline_ab...analyses.0` (the 2.0 corpus has no null score for
+  upstream to coerce).
+- **Relay PR #918 (mergeNames)**: `mergeDicts` treats a value that says
+  nothing -- None, or a string that is blank, `none` or `null` in any case
+  -- as missing (`merge.is_missing`). A missing merged value is filled in
+  from the current side (e.g. a node named `"None"` by one ARA takes the
+  other's name); a missing current value leaves the merged one alone.
+  Golden: `mergedicts/none_merged` (`{"a": null}` merged with `{"a": 5}`
+  is now `5`).
+- **Relay PR #922, blocklist**: a result bound to a removed node is removed
+  without its analyses being pruned or counted, so the "Removed the
+  following counts" log's `analyses` no longer includes them. Golden:
+  `remove_blocked` (`analyses` 4 -> 3).
+- **Relay PR #922, child stats**: an ARA child's `result_stat` is computed
+  with `ScoreStatCalc(use_analysis_scores=True)`: the summary statistics of
+  each result's mean analysis score. It was `{}` since PR #891 (an ARA's
+  answer carries no `ordering_components`). Merged versions are unchanged
+  (their results' confidences). Goldens: `scores.*.stat_child`.
+- **Relay PR #904 (result-count-aux-graph)**: `last_merged_completed`
+  carries `results_count` and `aux_graph_count`, the number of results and
+  auxiliary graphs in the final merged version's payload, instead of PR
+  #899's `results_stat` (`notify.merged_counts`; both null when that
+  payload can't be read, where upstream would raise). The replay to a late
+  subscriber of a cached answer carries them too.
+- **Relay PR #920 (query-completion-bug)**: a parent whose children
+  balance but which has no merged version recorded completes with the
+  empty merged message, as a zero-count one does. Upstream's bug was a
+  stale parent copy; the port re-reads the parent's `merged_version` after
+  reading the children, so a merge that lands between the two reads is
+  never mistaken for none.
+- **Relay PR #924 (annotator-issue)**: the annotator runs on one event loop
+  kept for the life of the process (`annotate.run_on_annotator_loop`, per
+  thread). The annotator caches HTTP clients between calls -- the
+  Elasticsearch backend's `httpx.AsyncClient` is not keyed by loop -- so
+  the port's `asyncio.run` per call (deviation 2b) handed every call after
+  a pool child's first a client whose connections belonged to a closed
+  loop. Both pool children (`ars_premerge`'s annotation, `ars_merge`'s
+  post-process) now use it.
+- **Relay PR #914 (db-read-write-performance)**: log entries are stamped
+  to the millisecond (`format_log_timestamp`: `2026-12-08T13:53:45.540Z`);
+  the port's `log_timestamp` follows (it already wrote RFC 3339 UTC,
+  without the milliseconds). The rest of the PR (narrower DB reads,
+  `remove_blocked` no longer saving, an E/444 post-process saving the
+  blocklist-filtered data) the port already does: its post-process is pure
+  and the caller saves the final payload whatever the outcome.
+- **Relay PRs #922 / #925, validation skipped upstream**: Relay no longer
+  validates an ARA's answer, "until a TRAPI 2.0 validator is available",
+  and has dropped `pre_merge_process` from its synchronous path too. The
+  port follows by default: it validates (with TOM's 2.0 models, deviation 1,
+  the validator upstream is waiting for) only a query that asks, with the
+  submit body's top-level `"validate": true`, or every query that sends no
+  flag when `ARS_VALIDATE_RESPONSES` is set. A validated query's invalid
+  answer ends its child E/422; any other answer is merged as sent, as
+  upstream does. Since validation decides what is merged, the response
+  cache keys a validated query apart (`shepherd_utils.ars.validation`;
+  unvalidated keys are unchanged). The verdict goldens stay pinned to the
+  last TRAPI 1.5 record.
+- **Relay PR #927 (remove-merge-deepcopy)**: `mergeMessages` merges in
+  place, snapshotting the incoming results for the ranker fusion first.
+  The port already did both (deviation 23: `copy_inputs=False`, and the
+  fusion reads premerge's ranking snapshot).
+- **Relay PR #923 (catch-timeout-bugs)**: the watchdog reads each
+  message's agent name in its query and tolerates null `params`. The port
+  already did both (deviation 3).
+- **Relay PR #909 (gc-tuning)**, ported differently: upstream raises the
+  cyclic collector's thresholds to `100000,50,100` (`ARS_GC_THRESHOLD`).
+  Benchmarked on the port's own pool-child work
+  (`benchmarks/ars_gc/README.md`), that recovers only about half of the
+  collector's ~20% share of each query, so the ARS pool children instead
+  turn the collector off for each call and back on after
+  (`process_pool.with_gc_paused` on `intake_in_child` and
+  `merge_and_postprocess_in_child`), as `merge_message` and
+  `aragorn.omnicorp` already do: about 15-20% faster per query, with no
+  growth in memory. No `ARS_GC_THRESHOLD` variable. Nothing to port: PR #915
+  (the callback view answers `{"pk"}` instead of the full message; the
+  port serves no callback, deviation 16), PRs #907 / #916 (an OTel span,
+  then reverted), PRs #905 / #906 / #908 (dependency and test clean-up),
+  PRs #910 / #912 / #928 (SmartAPI registrations), and the `latest_pk`
+  agent lookup (the port already joins on the agent name).
 
 Behavioral changes accepted with the 2026-11-12 re-pin:
 
@@ -105,9 +217,9 @@ the range was OpenTelemetry/gunicorn/celery tuning):
 - **Relay PR #882**: `Symptom` (NCIT:C4876) added to the blocklist.
 
 **Golden regeneration:** goldens are produced by *running the upstream code*
-over the corpus, never hand-written. Upstream runs on TRAPI 1.5 only and
-Shepherd's ARS speaks TRAPI 2.0 (deviation 18), so the record Relay produces
-is then translated to 2.0 -- see "Golden fixtures and TRAPI 2.0" below:
+over the corpus, never hand-written. Relay speaks TRAPI 2.0 since PR #922,
+so it runs on the same 2.0 corpus the port's tests use and writes
+`goldens.json` directly:
 
 ```console
 $ python3.11 -m venv .venv-relay && .venv-relay/bin/pip install \
@@ -118,63 +230,60 @@ $ python3.11 -m venv .venv-relay && .venv-relay/bin/pip install \
     opentelemetry-instrumentation-django opentelemetry-instrumentation-httpx \
     opentelemetry-instrumentation-requests \
     opentelemetry-exporter-otlp-proto-grpc "redis>=5,<6"
-$ python scripts/ars_parity/build_corpus.py          # Shepherd venv: 1.5 + 2.0 corpus
 $ PYTHONHASHSEED=0 .venv-relay/bin/python scripts/ars_parity/generate_goldens.py \
-    --relay /path/to/relay-checkout                     # -> goldens_trapi15.json
-$ python scripts/ars_parity/upconvert_goldens.py      # Shepherd venv -> goldens.json
+    --relay /path/to/relay-checkout                     # -> goldens.json
 ```
 
-Re-pinning to a newer Relay commit means: update the SHA here and in
-`generate_goldens.py`, regenerate, review the golden diff, and consciously
-accept each behavioral change.
+The script prints each declared divergence it has just overwritten with
+upstream's output; re-apply them from the previous `goldens.json` (the port's
+output) and the golden suite passes again. Re-pinning to a newer Relay
+commit means: update the SHA here and in `generate_goldens.py`, regenerate,
+review the golden diff, and consciously accept each behavioral change.
 
-`scripts/ars_parity/trapi2.py` and `upconvert_goldens.py`, which the steps
-above and `build_corpus.py` use, are not in the repository. The 2026-11-12
-re-pin was therefore done in place: `generate_goldens.py` ran at the new
-commit (and, as a check, at the old one, where it reproduced the committed
-record except for the declared divergences and wall-clock timestamps); the
-entries upstream changed (`scores.*.stat`, `appraise_confidence`, all bare
-result lists that the translation leaves as they are) and the new ones were
-copied into both golden files. The new `ranker_fusion` goldens' 2.0 form is
-the 2.0 corpus results in upstream's order with upstream's `rrf_*` members
-(each result carries a `tag`, which the fusion ignores). The new corpus
-files were written from `build_corpus.py`'s functions without the missing
-module.
-
-### Golden fixtures and TRAPI 2.0
-
-The goldens used to be what Relay produced, byte for byte. Since the move to
-TRAPI 2.0 (2026-09-23) they are the **TRAPI 2.0 translation** of what Relay
-produced, because Relay (reasoner-pydantic 5.1.1, TRAPI 1.5) cannot be run on
-2.0 input and the 2.0 port cannot be run on 1.5 input:
+### Golden fixtures
 
 | File | What it is |
 |---|---|
-| `tests/fixtures/ars_corpus/trapi15/*.json` | the corpus as authored in `build_corpus.py`, TRAPI 1.5: Relay's input |
-| `tests/fixtures/ars_goldens/goldens_trapi15.json` | Relay's output over that corpus (`generate_goldens.py`), with the 1.5-era `_divergences` block. The record as it stood before the 2.0 move is kept verbatim |
-| `tests/fixtures/ars_corpus/*.json` | the 2.0 translation of the corpus: what the ports are run on |
-| `tests/fixtures/ars_goldens/goldens.json` | the 2.0 translation of the Relay record (`upconvert_goldens.py`): what the ports must reproduce |
+| `tests/fixtures/ars_corpus/*.json` | the TRAPI 2.0 corpus: what Relay and the ports are run on |
+| `tests/fixtures/ars_goldens/goldens.json` | Relay's output over that corpus (`generate_goldens.py`), with the `_divergences` block; `validate` / `_trapi2_verdicts` carried forward (below) |
+| `tests/fixtures/ars_corpus/trapi15/*.json` | the corpus in its TRAPI 1.5 form. Relay ran on it until PR #922; only its ranker-fusion cases are still run (`ranker_fusion_trapi15`: upstream still reads 1.5 binding lists, and so does the port) |
+| `tests/fixtures/ars_goldens/goldens_trapi15.json` | frozen: the last TRAPI 1.5 record, Relay @ `84a66c1` over the 1.5 corpus |
 
-The translation (`scripts/ars_parity/trapi2.py`) is TOM's own 1.6 -> 2.0
-dict transform (`translator_tom.model_dicts.dict_up_version`, the converter
-the rest of the Translator uses) applied to every Response-shaped input and
-output: bindings collapse to `{"ids": [...]}`, knowledge level / agent type
-become required top-level Edge members (`not_provided` when a 1.5 edge had
-no such attribute), auxiliary graphs lose `attributes`, and nulls and empty
-optional arrays are dropped. On top of that, a few documented hand rules:
-`results: []`, an empty `knowledge_graph.edges` and a node's / edge's
-`attributes: []` are kept (2.0 allows them and the ports emit them); an empty
-`query_graph` / `auxiliary_graphs` is dropped from corpus responses and merge
-output (2.0 forbids both); mergeDicts cases are bare dicts, so only their
-`node_bindings` member is converted; and the score/ordering cases (bare
-result lists exercising odd input such as a null score) are left as-is.
+The 2.0 corpus is derived from the 1.5 one: `build_corpus.py` authors the
+cases in 1.5 and writes both forms, translating with
+`scripts/ars_parity/trapi2.py` (TOM's `dict_up_version` plus a few hand
+rules: `results: []`, an empty `knowledge_graph.edges` and a node's / edge's
+`attributes: []` are kept; an empty `query_graph` / `auxiliary_graphs` is
+dropped; mergeDicts cases convert only their `node_bindings`; the score and
+ordering cases are left as they are). `build_corpus.py` must reproduce the
+committed corpus exactly.
 
-Every invariant the golden suite pinned still holds in 2.0 form -- the same
-merge results, the same KG, the same unions, blocklist cascade, score
-normalization, confidence, stats -- except the entries declared in the
+From 2026-09-23 until the 2026-12-08 re-pin, `goldens.json` was itself a
+translation of Relay's 1.5 output. Running Relay's own 2.0 code on the 2.0
+corpus reproduced that translation everywhere except the behavior changes
+accepted above and four entries that stopped being divergences, which is
+the check that the translation had been faithful. (`trapi2.py` and the
+golden translator that used it were git-ignored with the rest of
+`scripts/` and never committed; `trapi2.py` was rebuilt on 2026-12-08 and
+verified against the committed corpus, and the golden translator is no
+longer needed.)
+
+**Validation verdicts** are the one section not re-recorded. Relay's
+`validate` is still reasoner-pydantic's 1.5 model and since PR #922 nothing
+calls it; the port validates with TOM's 2.0 models (deviation 1). So
+`goldens.json`'s `validate` keeps the verdicts of the last 1.5 record,
+except those 2.0 itself changes, each declared in `_trapi2_verdicts`:
+`kg_missing_edges` is now valid (`KnowledgeGraph.edges` is optional in 2.0)
+and `pathfinder_qg_with_edges` is now invalid (`QueryGraph.edges` has
+minProperties 1). The verdict cases apply the same mutations as before, in
+2.0 spelling (`binding_missing_id` deletes a binding's `ids`).
+`test_golden_parity.py` checks that pinning against `goldens_trapi15.json`,
+and that the corpus responses and merged goldens are valid TOM 2.0
+Responses.
+
+Every golden matches upstream except the entries declared in the
 `_divergences` block, where the golden records the **port's** output with a
-reason. The 2.0-era ones (in `upconvert_goldens.TRAPI2_DIVERGENCES`, carried
-forward from the existing `goldens.json` on a re-run, which prints each):
+reason. The TRAPI 2.0 ones:
 
 - `mergedicts/qualifier_lists_conflicting_values`,
   `mergedicts/qualifier_lists_disjoint_types`: a conflict on a
@@ -182,27 +291,13 @@ forward from the existing `goldens.json` on a re-run, which prints each):
   `[merged, current]` list (see deviation 18, KL/AT conflict policy);
 - `scores/missing_analyses_key`, `scores/empty_analyses_list`: a result
   without analyses is skipped by the score passes instead of abandoning the
-  batch (2.0 makes `Result.analyses` optional);
-- `premerged_inputs.arax.message.results.1.analyses.0`,
-  `merge_pipeline_ab.message.results.1.analyses.0`: the 1.5 corpus's
-  `score: null` is an absent score in 2.0, so there is no null for
-  `normalizeScores` to coerce to `0`.
-
-Validation verdicts 2.0 itself changes are in `_trapi2_verdicts`, with the
-rule: `kg_missing_edges` is now valid (`KnowledgeGraph.edges` is optional in
-2.0) and `pathfinder_qg_with_edges` is now invalid (`QueryGraph.edges` has
-minProperties 1). The verdict cases apply the same mutations as before, in
-2.0 spelling (`binding_missing_id` deletes a binding's `ids`).
-`test_golden_parity.py` also checks that `goldens.json` is the declared
-translation of `goldens_trapi15.json` (same Relay commit, same verdicts
-except the declared ones) and that the corpus responses and merged goldens
-are valid TOM 2.0 Responses.
+  batch (2.0 makes `Result.analyses` optional).
 
 ## Test layers
 
 | Layer | What it pins | Where |
 |---|---|---|
-| 1. Golden function parity | merge/premerge/scoring/blocklist/validation outputs, compared to the TRAPI 2.0 translation of upstream runs (see "Golden fixtures and TRAPI 2.0") | `tests/unit/ars/test_golden_parity.py` |
+| 1. Golden function parity | merge/premerge/scoring/blocklist/ranker-fusion outputs, compared to upstream's own run over the TRAPI 2.0 corpus; validation verdicts, compared to the last TRAPI 1.5 record (see "Golden fixtures") | `tests/unit/ars/test_golden_parity.py` |
 | 2. Lifecycle & state machine | status letters/coercion, completion arithmetic, orchestration, worker state machines, the ARA roster + broker handoff | `test_statuses.py`, `test_completion.py`, `test_ars_lifecycle.py`, `test_ars_fanout.py`, `test_ars_premerge.py`, `test_ars_merge_worker.py` (fold + post-process), `test_ars_watchdog.py`, `test_ars_notify.py`, `test_aras.py` |
 | 3. API contract | paths, methods, status codes, error bodies, envelope shapes | `test_envelope.py`, `test_ars_api_contract.py` |
 | 3b. Deliberate divergences | the upstream bugs the port does NOT reproduce | `test_upstream_bugfixes.py` |
@@ -286,18 +381,17 @@ Behavioral deviations:
    logic shifts per image build; the port pins commit `82d3acc` in
    `workers/ars_merge/requirements.txt` and `test-requirements.txt`
    -- bump deliberately when re-pinning. (b) *Invocation*: the
-   post-process runs in `ars_merge`'s process-pool child under
-   `asyncio.run`, which awaits `annotate_curie_list` directly. Upstream's
-   event-loop dance has two branches: celery's sync workers always take
-   `run_until_complete` (to which this is equivalent), while the
-   `loop.is_running()` branch would hand back a Future and crash the
-   consumption loop -- a branch a sync celery worker never takes, not
-   reproduced. The consumption loop itself is verbatim (notfound-list
-   skip, empty-dict skip, direct node indexing, quirky crash modes ->
-   E/444).
-3. **Watchdog intent fixes**: upstream indexes the Agent table with the
-   *actor's* pk (outcome depends on row-id coincidence) — the port joins
-   actor→agent properly; and `ars-workflow-agent` parents are exempted
+   post-process runs in `ars_merge`'s process-pool child (and premerge's
+   annotation in `ars_premerge`'s) on `run_on_annotator_loop`, one event
+   loop per process, as upstream's since PR #924; the port's earlier
+   `asyncio.run` per call stranded the annotator's cached HTTP clients on
+   a closed loop (see the 2026-12-08 re-pin). Upstream dropped its
+   `loop.is_running()` branch with the same PR. The consumption loop
+   itself is verbatim (notfound-list skip, empty-dict skip, direct node
+   indexing, quirky crash modes -> E/444).
+3. **Watchdog intent fixes**: upstream indexed the Agent table with the
+   *actor's* pk (outcome depended on row-id coincidence) until PR #923
+   fixed it the way the port always had, joining actor→agent; and `ars-workflow-agent` parents are exempted
    alongside `ars-default-agent` (upstream would 598 workflow parents at 5
    minutes).
 4. **Watchdog cadence**: 60s sweep vs. 3-minute beat. A timed-out message is
@@ -496,10 +590,13 @@ Behavioral deviations:
     validated child cannot be recorded in the index, fails that child
     E/500 rather than leaving its parent waiting on a merge that never
     comes.
-18. **The ARS speaks TRAPI 2.0** (accepted 2026-09-23; upstream Relay is
-    TRAPI 1.5). The hosted ARAs answer in 2.0, clients submit 2.0, and the
-    ARS validates, merges and serves 2.0, on `translator_tom` (TOM) 2.2
-    models and TypedDicts. What changes relative to upstream:
+18. **The ARS speaks TRAPI 2.0** (accepted 2026-09-23; upstream Relay was
+    TRAPI 1.5 until PR #922, merged 2026-12-02 and pinned 2026-12-08). The
+    hosted ARAs answer in 2.0, clients submit 2.0, and the ARS validates,
+    merges and serves 2.0, on `translator_tom` (TOM) 2.2 models and
+    TypedDicts. Upstream's own 2.0 merge, blocklist and ranker fusion now
+    match the port's on the corpus; what still differs from upstream is
+    below:
     - **Submit** (`/ars/api/submit`) validates the body as a TRAPI 2.0
       query (`shepherd_utils.trapi.validate_query`: TOM's TypedDict
       validation plus rejection of the 1.x spellings 2.0 retired --
@@ -511,8 +608,10 @@ Behavioral deviations:
       shape checks (missing query graph, malformed `workflow`) run first
       and keep their bodies. The fan-out's per-query log level is
       `parameters.log_level`.
-    - **ARA response validation** (premerge) is TOM's 2.0 `Response`
-      model plus the two schema `anyOf` rules (deviation 1). Strictness:
+    - **ARA response validation** (premerge; only when the query asks or
+      `ARS_VALIDATE_RESPONSES` is set, see "Relay PRs #922 / #925" above)
+      is TOM's 2.0 `Response` model plus the two schema `anyOf` rules
+      (deviation 1). Strictness:
       **explicit nulls are read as absent** -- `strip_nulls` removes every
       null member (not descending into free-form `value`s) before
       pre-merge processing, validated or not, so a null on an optional
@@ -523,9 +622,9 @@ Behavioral deviations:
       `upstream_resource_ids: []` ...) are **not** repaired: they fail
       validation (E/422), as the 2.0 schema says. The intake adds no
       `logs` to the child's payload at all (deviation 21).
-    - **Merge**: node bindings union `ids` per query node; the result map
-      keys on single-id bindings (upstream: single-element binding lists).
-      **KL/AT conflict policy**: upstream turned any conflicting scalar
+    - **Merge**: node bindings union `ids` per query node, in a stable
+      order (upstream appends a set difference); the result map keys on
+      `bindings.result_key`, as upstream. **KL/AT conflict policy**: upstream turned any conflicting scalar
       into `[merged, current]`; for `knowledge_level`, `agent_type` and
       every other single-valued TRAPI member (`subject`, `object`,
       `predicate`, `is_set`, `resource_id`, `resource_role`,
@@ -534,19 +633,19 @@ Behavioral deviations:
       the **first** value -- in the ARS fold, the one earlier merged
       versions already served -- except that a provided
       `knowledge_level` / `agent_type` beats `not_provided`. Free-form
-      members (`Attribute.value`) and the ARS's extra result members
-      (`normalized_score`, averaged later) keep upstream's list-of-both.
+      members (`Attribute.value`) and the ARS's extra result members keep
+      upstream's list-of-both.
       `to_dict` omits an absent query graph / knowledge graph / auxiliary
       graphs instead of emitting `{}`; `get_msg_stats` reports the same
       keys regardless (0 when absent). A message without a knowledge graph
-      or results (both optional in 2.0) merges instead of raising.
-    - **Ranker fusion** (Relay PR #897) keys a result on the set of node
-      ids it binds. Upstream reads 1.5 binding lists (`[{"id": ...}]`);
-      read literally, a 2.0 binding (`{"ids": [...]}`) yields no ids, so
-      every result would be unmatched and the fusion would never apply.
-      `ranker_fusion._binding_ids` reads the 2.0 shape (and still the 1.5
-      one), giving the same key upstream builds: the 2.0 goldens are
-      upstream's output on the 1.5 form of the same results
+      or results (both optional in 2.0) merges instead of raising (upstream
+      still indexes `knowledge_graph` unconditionally). Upstream merges the
+      bare message dicts since PR #922, so message-level members other
+      than the four components survive its merge; the port's `to_dict`
+      emits only the components, and `finalize_response` rebuilds the rest.
+    - **Ranker fusion** (Relay PR #897) keys a result on
+      `bindings.result_key`, as upstream since PR #922; both read 2.0
+      `{"ids": [...]}` bindings and 1.5 `[{"id": ...}]` lists
       (`test_ranker_fusion_parity`, `test_ranker_fusion_still_reads_trapi15_bindings`).
       The four `rrf_*` members are extra Result members, which TOM's 2.0
       models allow.
@@ -726,11 +825,30 @@ Behavioral deviations:
       reads them, falling back to the response, and skips a finished child
       with no results without reading anything. The rankings are the same.
     - the query's `parameters` are read once per drain, not once per fold.
+    - premerge decodes the response once and skips the null-stripping walk
+      when the raw bytes contain no `null` token at all; the walk still runs
+      whenever they do.
+    - the blocklist removal cascade is skipped when no knowledge-graph node
+      is blocked and nothing is left dangling; logs and empty-aux-graph
+      handling run as before.
+    - a drain holds one pool child for all its folds, and the final version
+      is written durable from the blob just saved instead of read back.
+    - `mergeDicts` indexes a long merged `attributes` list by type id rather
+      than scanning it per incoming attribute, and serializes value keys
+      with orjson. One visible change: a list of hashables merged as
+      `mv + list(set(cv) - set(mv))`, so the appended values came out in
+      hash-seed order and could differ between runs of the same input. They
+      are now appended in the current list's order (deduped), so the merge
+      is deterministic. Membership is unchanged.
+    - `ars_notify` enqueues no event for a parent with no subscribers, and
+      reuses one HTTP client per worker.
 
 ## Deliberate divergences from upstream (upstream bugs NOT reproduced)
 
 Everything above is parity work. This section is the opposite: places where
 the port used to reproduce an upstream defect faithfully and no longer does.
+Rows marked as fixed upstream are kept for the record: upstream's own fix
+(mostly Relay PR #922) now behaves as the port does.
 Each one is pinned by `tests/unit/ars/test_upstream_bugfixes.py`, and the
 ones that change a golden are declared in the `_divergences` block of
 `tests/fixtures/ars_goldens/goldens.json` (a regeneration re-records them
@@ -746,22 +864,22 @@ bug is deviation 18.
 | `decorate_edges_with_infores` read `has_primary`, only ever assigned inside its loop → `UnboundLocalError` on any non-empty `sources` with no `primary_knowledge_source`, failing the whole callback | moot: the port no longer stamps the infores at all (deviation 21); `edges_missing_infores` only reports such edges. (It used to initialize `has_primary` and add the agent as primary.) |
 | `decorate_edges_with_infores` shared ONE `self_source` dict across the whole graph, so the last edge to need a role rewrote the role of every earlier edge | moot, as above (it used to build a fresh source dict per edge) |
 | `normalizeScores` ranked only score-bearing results but popped one rank per RESULT → `IndexError` on any mixed response, after misassigning the ranks it did hand out | each rank goes to the result it was computed from; unscored results get no `normalized_score`. Since Relay PR #898 nothing calls it (in either); the fix is kept with the function |
-| `remove_blocked` bound `nodes_to_remove` / `edges_to_remove` / `aux_graphs_to_remove` / `results_to_remove` inside conditional branches and read them unconditionally → `UnboundLocalError` on any response without `auxiliary_graphs` (an ordinary shape), without a knowledge graph, or with a null `edges` map | every accumulator bound up front |
-| `remove_blocked`'s pathfinder branch raised `UnboundLocalError` on an empty `path_bindings` | the removal loop is inside the per-path loop, so there is nothing to leave unbound |
+| `remove_blocked` bound `nodes_to_remove` / `edges_to_remove` / `aux_graphs_to_remove` / `results_to_remove` inside conditional branches and read them unconditionally → `UnboundLocalError` on any response without `auxiliary_graphs` (an ordinary shape), without a knowledge graph, or with a null `edges` map | every accumulator bound up front **Upstream fixed this itself in Relay PR #922**; no longer a divergence. |
+| `remove_blocked`'s pathfinder branch raised `UnboundLocalError` on an empty `path_bindings` | the removal loop is inside the per-path loop, so there is nothing to leave unbound **Upstream fixed this itself in Relay PR #922**; no longer a divergence. |
 | `QueryGraph` / `KnowledgeGraph` / `Results` returned early on a `None` input, leaving every attribute unset → `AttributeError` from the next getter | they initialize empty |
 
 ### Silently wrong results
 
 | Upstream | Port |
 |---|---|
-| `mergeDicts` `return`ed out of its `attributes` and `analyses` branches, abandoning every key it had not reached yet (e.g. an edge's `qualifiers`) | `continue`; the remaining keys merge |
-| `mergeDicts`' `node_bindings` branch hung its `else` off the `for` rather than the `if`, so only the LAST current-only binding was carried — into a local map it never wrote back — and bindings past index 0 were ignored entirely | bindings are unioned per query-graph node, merging matching ids and appending new ones (TRAPI 2.0: a union of each node's `ids`) |
+| `mergeDicts` `return`ed out of its `attributes` and `analyses` branches, abandoning every key it had not reached yet (e.g. an edge's `qualifiers`) | `continue`; the remaining keys merge **Upstream fixed this itself in Relay PR #922**; no longer a divergence. |
+| `mergeDicts`' `node_bindings` branch hung its `else` off the `for` rather than the `if`, so only the LAST current-only binding was carried — into a local map it never wrote back — and bindings past index 0 were ignored entirely | bindings are unioned per query-graph node, merging matching ids and appending new ones (TRAPI 2.0: a union of each node's `ids`) **Upstream fixed this itself in Relay PR #922**; no longer a divergence. |
 | `mergeDicts` deduped a merged attribute's value list with `list(set(...))`. A value list of OBJECTS — publications carrying metadata, say — raised `TypeError: unhashable type: 'dict'`; the generic `except` swallowed it, the `break` never ran, and because this is the else-branch of "append the whole attribute", the current agent's values were dropped from the merged message entirely | `_union_values` keys unhashable members by their sorted-key serialization, so objects dedupe like any other value. Order-preserving, so the result no longer depends on the hash seed |
 | `mergeDicts` keyed a list of objects on `resource_id` / `qualifier_type_id` and dropped every object carrying neither — from **both** sides, since it replaced the merged list with the keyed map's values — so a list of objects of any other shape merged to `[]` | unkeyed objects are carried through, deduped, after the keyed ones; the keyed path is unchanged |
 | `TranslatorMessage.to_dict` emitted `"results": {}` for a message with no results | `[]`, as TRAPI requires (and, in 2.0, an absent query graph / knowledge graph / auxiliary graphs is omitted rather than emitted as `{}`) |
-| `remove_blocked` pruned pathfinder `path_bindings` for only the last path id (its removal loop was dedented out of the per-path loop and shadowed the dict with its own values) | every path id is pruned |
+| `remove_blocked` pruned pathfinder `path_bindings` for only the last path id (its removal loop was dedented out of the per-path loop and shadowed the dict with its own values) | every path id is pruned **Upstream fixed this itself in Relay PR #922**; no longer a divergence. |
 | `remove_phantom_support_graphs` skipped the whole pass (a debug line only) when the response had no `auxiliary_graphs`, so every `biolink:support_graphs` reference in it -- all dangling -- went on into the merge; where it did remove one, it did so silently | a missing `auxiliary_graphs` is read as empty, so those references are removed too, and the function returns what it removed. Since Relay PR #898 neither upstream nor the port calls it; the fix is kept with the function |
-| `remove_blocked` matched analysis-level `support_graphs` (aux graph ids) against removed EDGE ids — never a match — so support graphs that really had gone away stayed on the analysis | matched against removed aux graph ids |
+| `remove_blocked` matched analysis-level `support_graphs` (aux graph ids) against removed EDGE ids — never a match — so support graphs that really had gone away stayed on the analysis | matched against removed aux graph ids **Upstream fixed this itself in Relay PR #922**; no longer a divergence. |
 | The notification `stats` block keyed off the parent's `result_count`, which nothing ever set, and counted aux graphs from a `data` argument no caller passed — so stats were never attached, and would have read 0 if they had been | `ars_merge` carries the merge's result count up to the parent after post-processing; the aux count comes from the `params.stats` the merge already recorded |
 
 ### Stuck or unbounded state

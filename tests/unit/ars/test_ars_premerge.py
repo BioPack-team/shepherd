@@ -12,7 +12,8 @@ parent completion check after every terminal outcome.
 
 The premerge stages run in a process pool that reads and writes the blobs
 by pk with the sync Redis client; the tests stand those two calls in
-(``get_message_sync`` / ``save_message_sync`` on the worker module) and the
+(``get_message_with_null_hint_sync`` / ``save_message_sync`` on the worker
+module) and the
 pool indirection falls back to a worker thread, so the stages themselves run
 for real over the corpus.
 """
@@ -69,7 +70,9 @@ def env(mocker, redis_mock):
         "agent": "ara-shepherd-aragorn",
         "ref": parent_pk,
         "result_count": 2,
-        "params": {"query_type": "standard"},
+        # most of these tests exercise the validating path, which a query
+        # now has to ask for (ars_validate_responses is off by default)
+        "params": {"query_type": "standard", "validate": True},
     }
     parent_row = {
         "id": parent_pk,
@@ -103,7 +106,13 @@ def env(mocker, redis_mock):
             return
         saved.append((pk, payload))
 
-    mocker.patch.object(pm, "get_message_sync", side_effect=_get_sync)
+    # the loader also says whether the stored JSON may hold a null; True
+    # here, so the null strip always runs (its own test covers the hint)
+    mocker.patch.object(
+        pm,
+        "get_message_with_null_hint_sync",
+        side_effect=lambda pk: (_get_sync(pk), True),
+    )
     mocker.patch.object(pm, "save_message_sync", side_effect=_save_sync)
     # the in-process biothings_annotator package (ars_annotation_mode
     # "premerge" runs it here); never the live BioThings APIs
@@ -242,6 +251,42 @@ async def test_premerge_validate_false_skips_validation(env, redis_mock):
     assert len(await _merge_tasks()) == 1
 
 
+async def test_premerge_skips_validation_by_default(env, redis_mock, mocker):
+    """A query that sends no ``validate`` flag is not validated while
+    ars_validate_responses is off (the default): an invalid response is
+    merged as sent, as upstream now does."""
+    mocker.patch.object(pm.settings, "ars_validate_responses", False)
+    env["child_row"]["params"] = {"query_type": "standard"}
+    del env["data"]["message"]["results"][0]["node_bindings"]  # would fail
+
+    await pm.ars_premerge(_task(env), LOGGER)
+    assert _final_status_update(env)["status"] == "D"
+    assert len(await _merge_tasks()) == 1
+
+
+async def test_premerge_setting_validates_queries_without_a_flag(
+    env, redis_mock, mocker
+):
+    """With ars_validate_responses on, a query that sends no flag is
+    validated, so an invalid response ends E/422."""
+    mocker.patch.object(pm.settings, "ars_validate_responses", True)
+    env["child_row"]["params"] = {"query_type": "standard"}
+    del env["data"]["message"]["results"][0]["node_bindings"]
+
+    await pm.ars_premerge(_task(env), LOGGER)
+    assert _final_status_update(env)["code"] == 422
+    assert await _merge_tasks() == []
+
+
+@pytest.mark.parametrize("setting", [True, False])
+def test_query_flag_wins_over_the_setting(mocker, setting):
+    mocker.patch.object(pm.settings, "ars_validate_responses", setting)
+    assert pm._do_validate({"params": {"validate": True}}) is True
+    assert pm._do_validate({"params": {"validate": False}}) is False
+    assert pm._do_validate({"params": {}}) is setting
+    assert pm._do_validate({}) is setting
+
+
 def _has_null(obj):
     if isinstance(obj, dict):
         return any(v is None or _has_null(v) for v in obj.values())
@@ -273,6 +318,41 @@ async def test_premerge_reads_explicit_nulls_as_absent(env, redis_mock):
     assert edge["attributes"][-1]["value"] == {"x": None}
     edge["attributes"].pop()
     assert not _has_null(payload)
+
+
+def test_null_hint_reads_the_stored_bytes(mocker):
+    """The loader's hint is False only when no ``null`` appears anywhere in
+    the stored JSON."""
+    from shepherd_utils import db as shepherd_db
+
+    blobs = {}
+    client = mocker.Mock()
+    client.get.side_effect = blobs.get
+    mocker.patch.object(shepherd_db, "_get_sync_data_db", return_value=client)
+    clean = {"message": {"results": [], "note": "no such thing"}}
+    nulled = {"message": {"results": [], "x": None}}
+    blobs["clean"] = shepherd_db.encode_message(clean)
+    blobs["nulled"] = shepherd_db.encode_message(nulled)
+    blobs["quoted"] = shepherd_db.encode_message({"m": "null"})
+
+    assert shepherd_db.get_message_with_null_hint_sync("clean") == (clean, False)
+    assert shepherd_db.get_message_with_null_hint_sync("nulled") == (nulled, True)
+    # a string that merely says "null" just means the walk runs
+    assert shepherd_db.get_message_with_null_hint_sync("quoted")[1] is True
+
+
+async def test_premerge_skips_the_null_walk_without_nulls(env, mocker, redis_mock):
+    """A response whose stored JSON holds no ``null`` is not walked for
+    nulls, and premerges exactly as before."""
+    data = env["data"]
+    pm.get_message_with_null_hint_sync.side_effect = lambda pk: (data, False)
+    walk = mocker.patch.object(pm, "count_stripped_nulls")
+
+    await pm.ars_premerge(_task(env), LOGGER)
+
+    walk.assert_not_called()
+    final = _final_status_update(env)
+    assert (final["status"], final["code"]) == ("D", 200)
 
 
 @pytest.mark.parametrize(
@@ -417,14 +497,14 @@ def intake(env, mocker):
     # The ARA's response is read in the pool child, through the sync blob
     # store (#217): serve it from there, and the child blobs as before.
     fetch = mocker.MagicMock(return_value=env["data"])
-    child_blobs = pm.get_message_sync.side_effect
+    child_blobs = pm.get_message_with_null_hint_sync.side_effect
 
     def _get_sync(pk):
         if pk.startswith("resp"):
-            return fetch(pk)
+            return fetch(pk), True
         return child_blobs(pk)
 
-    pm.get_message_sync.side_effect = _get_sync
+    pm.get_message_with_null_hint_sync.side_effect = _get_sync
     return {"get_message": fetch}
 
 
@@ -453,9 +533,17 @@ async def test_intake_happy_path_premerges_and_merges(env, intake, redis_mock):
         if "result_count" in c.kwargs
     )
     assert counts["result_count"] == 2
-    # the stats are over ordering_components.confidence (Relay PR #891),
-    # which an ARA's answer doesn't carry: there are none
-    assert counts["result_stat"] == {}
+    # an ARA's answer carries no ordering components: its child's stats are
+    # over each result's mean analysis score (Relay PR #922)
+    assert counts["result_stat"] == pytest.approx(
+        {
+            "median": 0.62,
+            "mean": 0.62,
+            "stdev": 0.29698484809834996,
+            "minimum": 0.41,
+            "maximum": 0.83,
+        }
+    )
 
     # D/200, merge
     final = _final_status_update(env)

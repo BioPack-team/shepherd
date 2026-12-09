@@ -14,7 +14,9 @@ The premerge stages, in order (``_premerge_stages``):
   - explicit nulls are stripped (TRAPI 2.0 has none) and, when there were
     any, reported as a WARNING on the query -- the first step of removing
     the stage (see ``_strip_and_report_nulls``)
-  - when validating: the response is validated, as sent. Upstream no
+  - when validating (the query's ``validate`` flag, else the
+    ``ars_validate_responses`` setting, off by default): the response is
+    validated, as sent. Upstream no
     longer runs pre_merge_process (score normalization) or
     remove_phantom_support_graphs here (Relay PR #898), and neither does
     the port
@@ -87,7 +89,7 @@ import shepherd_utils.ars.db as ars_db
 import shepherd_utils.ars.lifecycle as lifecycle
 from shepherd_utils.ars import aras
 from shepherd_utils.ars.ranker_fusion import ranking_snapshot
-from shepherd_utils.ars.annotate import annotate_nodes
+from shepherd_utils.ars.annotate import annotate_nodes, run_on_annotator_loop
 from shepherd_utils.ars.notify import notify_subscribers
 from shepherd_utils.ars.premerge import (
     ScoreStatCalc,
@@ -97,6 +99,7 @@ from shepherd_utils.ars.premerge import (
 )
 from shepherd_utils.ars.statuses import coerce_status
 from shepherd_utils.ars.trapi import count_stripped_nulls, validate
+from shepherd_utils.ars.validation import validation_requested
 from shepherd_utils.broker import add_task, mark_task_as_complete
 from shepherd_utils.config import settings
 from shepherd_utils.query_errors import (
@@ -106,7 +109,7 @@ from shepherd_utils.query_errors import (
 )
 from shepherd_utils.cpu import resolve_pool_workers
 from shepherd_utils.db import (
-    get_message_sync,
+    get_message_with_null_hint_sync,
     save_logs,
     save_message_sync,
 )
@@ -117,7 +120,7 @@ from shepherd_utils.logger import (
     transient_logger,
 )
 from shepherd_utils.otel import setup_pool_child_tracer, setup_tracer
-from shepherd_utils.process_pool import ProcessPoolManager
+from shepherd_utils.process_pool import ProcessPoolManager, with_gc_paused
 from shepherd_utils.shared import record_task_duration, run_poll_loop
 
 STREAM = "ars.premerge"
@@ -146,7 +149,7 @@ def _annotate_in_child(data, agent_name, child_pk) -> None:
         f"shepherd.ars.premerge.child.{child_pk}", logging.getLogger("shepherd")
     )
     try:
-        asyncio.run(annotate_nodes(data, agent_name, logger))
+        run_on_annotator_loop(annotate_nodes(data, agent_name, logger))
     except Exception as e:
         logger.exception(f"node annotation failed for {agent_name} pk {child_pk}")
         add_log_entry(
@@ -165,13 +168,16 @@ def _save_for_merge(child_pk, data) -> None:
     results' node bindings in order -- the fusion reads only that, and
     would otherwise decode the whole response again on every later fold)."""
     save_message_sync(ars_db.premerged_key(child_pk), data)
+    # serialized here, before anything can edit the results: no copy needed
     save_message_sync(
         ars_db.ranking_key(child_pk),
-        ranking_snapshot(response_results(data)),
+        ranking_snapshot(response_results(data), copy_bindings=False),
     )
 
 
-def _strip_and_report_nulls(data, child_pk, agent_name, inforesid, report) -> None:
+def _strip_and_report_nulls(
+    data, child_pk, agent_name, inforesid, report, may_have_nulls=True
+) -> None:
     """Strip the response's explicit nulls, reporting them if there were any.
 
     Step one of removing this stage. TRAPI 2.0 forbids nulls, so anything
@@ -181,7 +187,13 @@ def _strip_and_report_nulls(data, child_pk, agent_name, inforesid, report) -> No
     reach the ARS; this recursive strip is what still keeps such a null out
     of the merge (and makes a null on an optional member read as absent for
     validation). Once these warnings stay quiet, the stage can go.
+
+    ``may_have_nulls`` False (the stored JSON has no ``null`` anywhere, see
+    ``get_message_with_null_hint_sync``) skips the walk: there is nothing
+    for it to find.
     """
+    if not may_have_nulls:
+        return
     removed = count_stripped_nulls(data)
     if removed:
         report.warning(
@@ -192,7 +204,14 @@ def _strip_and_report_nulls(data, child_pk, agent_name, inforesid, report) -> No
 
 
 def _premerge_stages(
-    data, child_pk, agent_name, inforesid, do_validate, annotate, report
+    data,
+    child_pk,
+    agent_name,
+    inforesid,
+    do_validate,
+    annotate,
+    report,
+    may_have_nulls=True,
 ) -> bool:
     """Run the premerge stages over ``data`` in place and return the
     validation verdict (True when not validating).
@@ -201,7 +220,9 @@ def _premerge_stages(
     child it is a pool_task_logger, whose records the worker folds into the
     query's logs. Raises on a stage failure.
     """
-    _strip_and_report_nulls(data, child_pk, agent_name, inforesid, report)
+    _strip_and_report_nulls(
+        data, child_pk, agent_name, inforesid, report, may_have_nulls
+    )
     # Upstream no longer runs pre_merge_process (score normalization) or
     # remove_phantom_support_graphs on an arriving response (Relay PR #898):
     # the response goes to validation, and on to the merge, as sent.
@@ -211,6 +232,7 @@ def _premerge_stages(
     return bool(valid)
 
 
+@with_gc_paused
 def premerge_in_child(
     child_pk,
     agent_name,
@@ -241,9 +263,16 @@ def premerge_in_child(
             span.set_attribute("agent", agent_name)
             span.set_attribute("premerge.child_pk", str(child_pk))
             span.set_attribute("premerge.validate", bool(do_validate))
-            data = get_message_sync(str(child_pk))
+            data, may_have_nulls = get_message_with_null_hint_sync(str(child_pk))
             valid = _premerge_stages(
-                data, child_pk, agent_name, inforesid, do_validate, annotate, report
+                data,
+                child_pk,
+                agent_name,
+                inforesid,
+                do_validate,
+                annotate,
+                report,
+                may_have_nulls,
             )
             span.set_attribute("premerge.annotate", bool(annotate and valid))
             if valid:
@@ -263,9 +292,9 @@ def _annotate_for(agent_name) -> bool:
 
 
 def _do_validate(mesg) -> bool:
-    """upstream's ``params.validate`` switch: validate unless it is falsy."""
-    params = mesg.get("params") or {}
-    return not ("validate" in params.keys() and not params["validate"])
+    """upstream's ``params.validate`` switch when the query sent one, else
+    the ``ars_validate_responses`` setting (off by default)."""
+    return validation_requested(mesg.get("params") or {})
 
 
 async def _run_premerge_in_pool(
@@ -551,6 +580,7 @@ async def _intake_plan(mesg, parent) -> str:
     return "store"
 
 
+@with_gc_paused
 def intake_in_child(
     response_id,
     child_pk,
@@ -580,10 +610,16 @@ def intake_in_child(
     are the stage reports for the worker to fold into the query's logs.
     Raises KeyError when the response blob is gone.
     """
-    data = get_message_sync(str(response_id))
+    data, may_have_nulls = get_message_with_null_hint_sync(str(response_id))
     res = response_results(data)
     result_length = len(res) if res is not None else None
-    result_stat = ScoreStatCalc(res) if save and score and result_length else None
+    # an ARA's answer has no ordering components: its stats are over its
+    # analyses' scores (Relay PR #922)
+    result_stat = (
+        ScoreStatCalc(res, use_analysis_scores=True)
+        if save and score and result_length
+        else None
+    )
     outcome = {
         "result_count": result_length,
         "result_stat": result_stat,
@@ -612,6 +648,7 @@ def intake_in_child(
                         premerge["do_validate"],
                         premerge["annotate"],
                         report,
+                        may_have_nulls,
                     )
                     outcome["valid"] = valid
                     span.set_attribute(

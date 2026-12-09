@@ -1,41 +1,41 @@
-"""TRAPI message merging, ported from NCATSTranslator/Relay @ 3e65975
-tr_sys/tr_ars/utils.py (TranslatorMessage & co, mergeMessages,
-mergeMessagesRecursive, mergeDicts, get_msg_stats).
+"""TRAPI message merging, ported from NCATSTranslator/Relay @ 4d38cd2
+tr_sys/tr_ars/utils.py (mergeMessages, mergeMessagesRecursive, getResultMap,
+mergeDicts, is_missing, get_msg_stats) and bindings.py. Upstream dropped its
+TranslatorMessage wrapper with its move to TRAPI 2.0 (Relay PR #922) and
+merges the raw message dicts; the port keeps the wrapper as its container,
+with the same results.
 
 Control flow, special-cased keys and the swallow-and-continue exception
 handling follow upstream, and the golden parity suite
 (tests/unit/ars/test_golden_parity.py) pins the outputs. These upstream bugs
 are deliberately NOT reproduced (see docs/ARS_PARITY_REGISTER.md):
 
-  - ``mergeDicts`` returned out of the ``attributes`` and ``analyses``
-    branches, abandoning every key it had not reached yet;
-  - the ``node_bindings`` branch hung its ``else`` off the ``for`` instead
-    of the ``if``, so it kept only the last current-only binding -- in a
-    local map it never wrote back -- and ignored bindings past the first;
   - ``TranslatorMessage.to_dict`` emitted ``"results": {}`` for a message
     with no results, which is not valid TRAPI;
   - the ``attributes`` branch deduped a merged value list with ``set()``,
     which raises on a list of objects and silently dropped the current
     agent's values for that attribute (see ``_union_values``);
+  - the list-of-hashables branch appended ``set(current) - set(merged)``,
+    whose order depends on the process's hash seed; the same values are
+    appended in the current list's order, so a merge is reproducible;
   - the list-of-objects branch keyed entries on ``resource_id`` /
     ``qualifier_type_id`` and dropped every object carrying neither, from
     both sides, so such a list merged to ``[]``.
 
-TRAPI 2.0 (Shepherd speaks 2.0; upstream is 1.5, and the goldens are 2.0
-translations of the Relay goldens -- see the register):
+TRAPI 2.0 (both Shepherd and, since Relay PR #922, upstream speak 2.0; the
+goldens are Relay's output over the 2.0 corpus -- see the register). Where
+the port still differs:
 
-  - node bindings are one ``{"ids": [...]}`` object per query node; the
-    result map keys on single-id bindings and the ``node_bindings`` branch
-    unions ``ids``;
+  - the ``node_bindings`` branch unions ``ids`` in a stable order (upstream
+    folds the two binding objects with mergeDicts, whose list branch
+    appends a set difference);
   - a conflict on a single-valued TRAPI member (``knowledge_level``,
     ``agent_type``, ``predicate``, ``qualifier_value`` ...) keeps the first
     value (a provided knowledge level / agent type beats ``not_provided``)
     instead of becoming ``[merged, current]`` (``_resolve_scalar_conflict``);
   - ``to_dict`` omits an absent query graph / knowledge graph / auxiliary
-    graphs rather than emitting ``{}``;
-  - the 1.x-only paths (result-level ``edge_bindings``, the node-binding
-    ``query_ids`` special case, the legacy ``curie`` query-node lookup) are
-    gone.
+    graphs rather than emitting ``{}``, and a message without a knowledge
+    graph merges instead of raising KeyError.
 
 Any further change here needs the goldens re-recorded and the divergence
 written down.
@@ -46,7 +46,11 @@ import json
 import logging
 import typing
 
+import orjson
+
 from shepherd_utils.trapi import binding_ids
+
+from .bindings import result_key
 
 logger = logging.getLogger(__name__)
 
@@ -166,29 +170,11 @@ class TranslatorMessage:
         return self.__ag
 
     def getResultMap(self):
-        """{frozenset(single-binding node ids): result} -- a query node bound
-        to more than one id is excluded from the key, exactly like upstream.
-
-        TRAPI 2.0: a node binding is one ``{"ids": [...]}`` object per query
-        node, so "single-binding" means a single id (upstream: a one-element
-        list of ``{"id"}`` objects)."""
-        map = {}
+        """The results keyed by ``result_key``, or None without results."""
         results = self.getResults()
-        if results is not None:
-            results = results.getRaw()
-        else:
+        if results is None:
             return None
-        for result in results:
-            nodes = set()
-            nb = result.get("node_bindings") or {}
-            for nodeid in nb.keys():
-                ids = binding_ids(nb.get(nodeid))
-                if len(ids) > 1:
-                    logger.debug("Multiple bindings found for a single node")
-                elif ids:
-                    nodes.add(ids[0])
-            map[frozenset(nodes)] = result
-        return map
+        return getResultMap(results.getRaw())
 
     def setQueryGraph(self, qg):
         self.__qg = qg
@@ -245,25 +231,28 @@ def mergeMessages(messageList, pk, copy_inputs=True):
     return merged
 
 
+def getResultMap(results):
+    """Results keyed by ``result_key`` (Relay PR #922). Two results of one
+    message with the same key are combined with mergeDicts; a result with
+    no key gets one of its own, so it is never combined with anything."""
+    result_map = {}
+    for result in results or ():
+        key = result_key(result)
+        if key is None:
+            # Incomplete bindings do not supply enough evidence to combine results.
+            result_map[object()] = result
+        elif key in result_map:
+            result_map[key] = mergeDicts(result, result_map[key])
+        else:
+            result_map[key] = result
+    return result_map
+
+
 def mergeMessagesRecursive(mergedMessage, messageList, pk):
+    # Upstream averaged list-valued normalized_scores here until Relay PR
+    # #922; nothing has produced them since score normalization stopped
+    # running (Relay PR #898).
     if len(messageList) == 0:
-        try:
-            results = mergedMessage.getResults()
-            if results is not None:
-                try:
-                    results = results.getRaw()
-                    for result in results:
-                        if "normalized_score" in result.keys():
-                            ns = result["normalized_score"]
-                            if isinstance(ns, list) and len(ns) > 0:
-                                result["normalized_score"] = sum(ns) / len(ns)
-                except Exception as e:
-                    logger.debug(f"normalized score averaging failed: {e}")
-        except Exception as e:
-            logger.debug(f"{e}")
-        if mergedMessage is not None:
-            mergedMessage.status = "Done"
-            mergedMessage.code = 200
         return mergedMessage
     else:
         currentMessage = messageList.pop()
@@ -315,9 +304,51 @@ def _value_key(value):
     if value is None or isinstance(value, (str, int, float, bool)):
         return (type(value).__name__, value)
     try:
-        return ("json", json.dumps(value, sort_keys=True, default=repr))
+        # orjson is several times faster than json.dumps here, and two values
+        # serialize equal under it exactly when they do under json for
+        # anything a decoded message holds (NaN, which orjson writes as null,
+        # never comes out of orjson.loads)
+        return ("json", orjson.dumps(value, option=orjson.OPT_SORT_KEYS))
+    except Exception:
+        pass
+    try:
+        return ("pyjson", json.dumps(value, sort_keys=True, default=repr))
     except Exception:
         return ("repr", repr(value))
+
+
+#: The JSON scalar types, all hashable. Checked by exact type before falling
+#: back to ``isinstance(x, typing.Hashable)``, which goes through typing's
+#: ABC machinery and was a fifth of the whole merge's time.
+_HASHABLE_SCALARS = frozenset({str, int, float, bool, type(None)})
+
+
+def _hashable(value):
+    """``isinstance(value, typing.Hashable)``, fast for JSON scalars."""
+    return type(value) in _HASHABLE_SCALARS or isinstance(value, typing.Hashable)
+
+
+#: Below this many (merged x incoming) attribute pairs the attributes branch
+#: just scans; above it, it indexes the merged list by type id first.
+_ATTRIBUTE_INDEX_MIN_WORK = 64
+
+
+def _attribute_type_index(attributes):
+    """``{attribute_type_id: [attributes]}`` over the attributes that carry
+    a hashable type id, in list order; the attributes branch's lookups go
+    through it instead of rescanning the merged list for every incoming
+    attribute."""
+    index = {}
+    for attribute in attributes:
+        _index_attribute(index, attribute)
+    return index
+
+
+def _index_attribute(index, attribute):
+    if "attribute_type_id" in attribute.keys():
+        type_id = attribute["attribute_type_id"]
+        if _hashable(type_id):
+            index.setdefault(type_id, []).append(attribute)
 
 
 def _as_value_list(value):
@@ -413,6 +444,14 @@ def _resolve_scalar_conflict(key, merged_value, current_value):
     return current_value
 
 
+def is_missing(value):
+    """None, or a string that says nothing: blank, "none" or "null" in any
+    case (Relay PR #918)."""
+    return value is None or (
+        isinstance(value, str) and value.strip().casefold() in {"", "none", "null"}
+    )
+
+
 def mergeDicts(dcurrent, dmerged):
     if dcurrent is None:
         dcurrent = {}
@@ -422,19 +461,22 @@ def mergeDicts(dcurrent, dmerged):
         cv = dcurrent[key]
         if key in dmerged.keys():
             mv = dmerged[key]
+            # Relay PR #918: a merged value that says nothing (None, "",
+            # "none", "null") is filled in from the current side; a current
+            # value that says nothing leaves the merged one alone.
+            if isinstance(mv, str) and isinstance(cv, str) and mv == cv:
+                continue
+            if is_missing(mv):
+                if not is_missing(cv):
+                    dmerged[key] = cv
+                continue
             if key == "node_bindings":
-                # Union the two results' bindings per query-graph node.
-                #
-                # Upstream built parallel {node: first_binding} maps, merged
-                # the ids present in both, and then -- because its ``else``
-                # hung off the ``for`` rather than the ``if`` -- copied only
-                # the LAST current-only id, into a local dict it never wrote
-                # back. So bindings past the first were ignored and
-                # current-only bindings were dropped.
-                #
-                # TRAPI 2.0: one {"ids": [...]} object per query node, so the
-                # union is of ids (order-stable, merged side first); any other
-                # member a binding carries is folded with mergeDicts.
+                # Union the two results' bindings per query-graph node, as
+                # upstream has since Relay PR #922 (before it, a for/else
+                # bug dropped current-only bindings). One {"ids": [...]}
+                # object per query node, so the union is of ids
+                # (order-stable, merged side first); any other member a
+                # binding carries is folded with mergeDicts.
                 for node_key, current_binding in cv.items():
                     merged_binding = mv.get(node_key)
                     if not isinstance(merged_binding, dict):
@@ -456,22 +498,43 @@ def mergeDicts(dcurrent, dmerged):
             # attributes are another special case. We largely want to append,
             # but combine values of matching attributes whose value are lists.
             elif key == "attributes":
+                # Merged attributes by type id, kept up to date as current
+                # ones are appended (a later current attribute of the same
+                # type then sees them, as the scan did). Only worth building
+                # when the scans it saves add up: most nodes and edges carry
+                # a handful of attributes, and scanning those is cheaper.
+                type_index = (
+                    _attribute_type_index(mv)
+                    if len(mv) * len(cv) >= _ATTRIBUTE_INDEX_MIN_WORK
+                    else None
+                )
                 for current_attribute in cv:
                     if (
                         "attribute_type_id" in current_attribute.keys()
                         and "value" in current_attribute.keys()
                     ):
                         current_type_id = current_attribute["attribute_type_id"]
-                        occurence_count = 0
-                        for merged_attribute in mv:
-                            if (
-                                "attribute_type_id" in merged_attribute.keys()
-                                and merged_attribute["attribute_type_id"]
-                                == current_type_id
-                            ):
-                                occurence_count += 1
-                                if occurence_count > 1:
-                                    break
+                        indexed = (
+                            type_index is not None
+                            and current_type_id is not None
+                            and _hashable(current_type_id)
+                        )
+                        if indexed:
+                            occurence_count = min(
+                                len(type_index.get(current_type_id, ())), 2
+                            )
+                        else:
+                            # short lists, and None / unhashable type ids
+                            occurence_count = 0
+                            for merged_attribute in mv:
+                                if (
+                                    "attribute_type_id" in merged_attribute.keys()
+                                    and merged_attribute["attribute_type_id"]
+                                    == current_type_id
+                                ):
+                                    occurence_count += 1
+                                    if occurence_count > 1:
+                                        break
 
                         if (
                             occurence_count > 1
@@ -479,10 +542,17 @@ def mergeDicts(dcurrent, dmerged):
                             or not isinstance(current_attribute["value"], list)
                         ):
                             mv.append(current_attribute)
+                            if type_index is not None:
+                                _index_attribute(type_index, current_attribute)
                         else:
                             folded = False
                             try:
-                                for merged_attribute in mv:
+                                if indexed:
+                                    # exactly one merged attribute has it
+                                    candidates = type_index[current_type_id]
+                                else:
+                                    candidates = mv
+                                for merged_attribute in candidates:
                                     if (
                                         merged_attribute.get("attribute_type_id")
                                         == current_type_id
@@ -499,15 +569,16 @@ def mergeDicts(dcurrent, dmerged):
                                 # never silently drop a contribution: if the
                                 # fold did not happen, keep the attribute
                                 mv.append(current_attribute)
+                                if type_index is not None:
+                                    _index_attribute(type_index, current_attribute)
 
-                # upstream returned here, abandoning every key it had not
-                # reached yet -- so whatever followed "attributes" in the
-                # current dict was silently never merged
+                # upstream returned here until Relay PR #922, abandoning
+                # every key it had not reached yet
                 continue
             # analyses are a special case: append at the result level
             elif key == "analyses":
-                # likewise: upstream returned instead of continuing
-                dmerged[key] = mv + cv
+                if cv is not None:
+                    dmerged[key] = mv + cv
                 continue
             elif isinstance(cv, dict) and isinstance(mv, dict):
                 dmerged[key] = mergeDicts(cv, mv)
@@ -544,10 +615,15 @@ def mergeDicts(dcurrent, dmerged):
                             None, unkeyed
                         )
 
-                    elif all(isinstance(x, typing.Hashable) for x in mv) and all(
-                        isinstance(y, typing.Hashable) for y in cv
+                    elif all(_hashable(x) for x in mv) and all(
+                        _hashable(y) for y in cv
                     ):
-                        dmerged[key] = mv + list(set(cv) - set(mv))
+                        # upstream's ``mv + list(set(cv) - set(mv))``, in
+                        # cv's order rather than the hash seed's
+                        present = set(mv)
+                        dmerged[key] = mv + [
+                            y for y in dict.fromkeys(cv) if y not in present
+                        ]
                     else:
                         dmerged[key] = mv + cv
 
@@ -555,15 +631,9 @@ def mergeDicts(dcurrent, dmerged):
                     logger.debug(f"list merge fallback: {e}")
             else:
                 try:
-                    if (
-                        (
-                            isinstance(mv, typing.Hashable)
-                            and isinstance(cv, typing.Hashable)
-                            and mv == cv
-                        )
-                        or cv is None
-                        or mv is None
-                    ):
+                    if is_missing(cv):
+                        continue
+                    if _hashable(mv) and _hashable(cv) and mv == cv:
                         continue
                     else:
                         if key == "score":

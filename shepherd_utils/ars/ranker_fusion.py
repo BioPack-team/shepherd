@@ -1,9 +1,9 @@
 """Weighted Reciprocal Rank Fusion of the hosted ARAs' rankings.
 
-Ported from NCATSTranslator/Relay @ 84a66c1 tr_sys/tr_ars/ranker_fusion.py
-(Relay PR #897). The ARS post-process reorders a merged message's results by
-how highly each ranker (an ARA whose answer has a weight here) placed the
-same answer: each match contributes ``weight / (c + rank)``. Results gain
+Ported from NCATSTranslator/Relay @ 4d38cd2 tr_sys/tr_ars/ranker_fusion.py
+(Relay PR #897, keyed per query node since PR #922). The ARS post-process
+reorders a merged message's results by how highly each ranker (an ARA whose
+answer has a weight here) placed the same answer: each match contributes ``weight / (c + rank)``. Results gain
 ``rrf_score``, ``rrf_rank``, ``rrf_ranker_ranks`` and
 ``rrf_ranker_contributions`` (TRAPI allows extra members on a Result).
 
@@ -15,17 +15,19 @@ default used):
 - ``ARS_RRF_ARAGORN_WEIGHT`` (default 0.9; ARAX gets ``1 - weight``)
 - ``ARS_RRF_C`` (default 40)
 
-TRAPI 2.0 (Shepherd speaks 2.0; upstream is 1.5): a result's key is the set
-of ids in its node bindings, which in 2.0 are one ``{"ids": [...]}`` object
-per query node instead of a list of ``{"id": ...}`` objects. Both shapes
-are read, so the key is the same set upstream builds. See
-docs/ARS_PARITY_REGISTER.md, deviation 18.
+A result's key is the ids it binds to each query node, per query node
+(``bindings.result_key``): two results match only when every query node is
+bound to the same set of ids, and a result with a binding that names no id
+matches nothing. Both TRAPI 2.0's ``{"ids": [...]}`` bindings and 1.x's
+lists of ``{"id": ...}`` are read.
 """
 
 import copy
 import logging
 import math
 import os
+
+from .bindings import result_key
 
 logger = logging.getLogger(__name__)
 
@@ -112,46 +114,33 @@ def configured_source(inforesid, agent_name, weights):
     return None
 
 
-def _binding_ids(bindings):
-    """The node ids one query node's binding names: TRAPI 2.0's
-    ``{"ids": [...]}``, or upstream's 1.5 list of ``{"id": ...}``."""
-    if isinstance(bindings, dict):
-        ids = bindings.get("ids")
-        if isinstance(ids, list):
-            return [i for i in ids if i is not None]
-        return []
-    if isinstance(bindings, list):
-        return [
-            binding["id"]
-            for binding in bindings
-            if isinstance(binding, dict) and binding.get("id") is not None
-        ]
-    return []
-
-
 def _result_key(result):
-    """A frozenset of the node ids a result binds, or None if it binds none."""
-    node_bindings = result.get("node_bindings") or {}
-    ids = set()
-    for bindings in node_bindings.values():
-        ids.update(_binding_ids(bindings))
-    if not ids:
-        return None
-    return frozenset(ids)
+    """What a merged result is matched to a ranker's answer on: the ids it
+    binds to each query node (``bindings.result_key``, Relay PR #922), or
+    None when a binding names no usable id."""
+    return result_key(result)
 
 
-def ranking_snapshot(results):
+def ranking_snapshot(results, copy_bindings=True):
     """The part of a ranker's results the fusion reads -- each result's node
     bindings, in the ranker's order -- as a ``{"results": [...]}`` document.
 
     A fraction of the response it comes from, so the merge can rank against
     it without decoding the ARA's whole response on every fold. Deep-copied
     from ``results``, so later in-place edits (the fold unions bindings)
-    cannot change it.
+    cannot change it -- unless ``copy_bindings`` is False, for a caller that
+    serializes the snapshot before anything can edit ``results`` (premerge
+    saves it straight away), where the copy is wasted work.
     """
     return {
         "results": [
-            {"node_bindings": copy.deepcopy(result.get("node_bindings"))}
+            {
+                "node_bindings": (
+                    copy.deepcopy(result.get("node_bindings"))
+                    if copy_bindings
+                    else result.get("node_bindings")
+                )
+            }
             for result in results or []
             if isinstance(result, dict)
         ]

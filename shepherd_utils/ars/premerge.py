@@ -19,7 +19,7 @@ results carry scores) -- see docs/ARS_PARITY_REGISTER.md.
 Node normalization is intentionally absent from pre_merge_process, matching
 upstream master (Relay PR #871 removed the call).
 
-TRAPI 2.0 (Shepherd speaks 2.0; upstream is 1.5): nothing here emits a null
+TRAPI 2.0 (both Shepherd and, since Relay PR #922, upstream): nothing here emits a null
 or a forbidden empty (``add_attribute``), log timestamps
 are RFC 3339 (``log_timestamp``), and a result without analyses -- optional
 in 2.0 -- is skipped by the score passes instead of aborting them.
@@ -140,39 +140,50 @@ def edges_missing_infores(data, inforesid):
     return missing
 
 
-def ScoreStatCalc(results):
-    """Summary statistics of the results' ``ordering_components.confidence``
-    (Relay PR #891 moved them off the analyses' scores). A result without
-    an ordering_components dict, or without a confidence, contributes
-    nothing; fewer than two confidences give ``{}``."""
-    stat = {}
-    confidence_list = []
-    if results is not None and len(results) > 0:
-        for res in results:
-            ordering_components = res.get("ordering_components")
-            if not isinstance(ordering_components, dict):
-                logger.debug("Result has no valid ordering_components dictionary")
-                continue
+def ScoreStatCalc(results, *, use_analysis_scores=False):
+    """Summary statistics (median, mean, stdev, minimum, maximum) of one
+    score per result, or ``{}`` for fewer than two scores or on error.
 
-            confidence = ordering_components.get("confidence")
+    A merged version's score is its ``ordering_components.confidence``
+    (Relay PR #891); a result without one contributes nothing. An ARA's own
+    answer carries no ordering components, so its child's stats use
+    ``use_analysis_scores`` (Relay PR #922): each result's score is the mean
+    of its analyses' scores, and a result with no scored analysis
+    contributes nothing."""
+    scores = []
+    for result in results or ():
+        if use_analysis_scores:
+            analysis_scores = [
+                analysis["score"]
+                for analysis in result.get("analyses") or ()
+                if analysis.get("score") is not None
+            ]
+            if analysis_scores:
+                try:
+                    scores.append(statistics.mean(analysis_scores))
+                except (TypeError, ValueError) as e:
+                    logger.error(f"Invalid analysis scores: {e}")
+        else:
+            components = result.get("ordering_components")
+            if (
+                isinstance(components, dict)
+                and components.get("confidence") is not None
+            ):
+                scores.append(components["confidence"])
 
-            if confidence is not None:
-                confidence_list.append(confidence)
-            else:
-                logger.debug("Result doesnt have confidence field")
-
-        try:
-            if len(confidence_list) <= 1:
-                return stat
-            stat["median"] = statistics.median(confidence_list)
-            stat["mean"] = statistics.mean(confidence_list)
-            stat["stdev"] = statistics.stdev(confidence_list)
-            stat["minimum"] = min(confidence_list)
-            stat["maximum"] = max(confidence_list)
-        except Exception as e:
-            logger.error(f"Error in calculating statistics: {e}")
-            return stat
-    return stat
+    if len(scores) <= 1:
+        return {}
+    try:
+        return {
+            "median": statistics.median(scores),
+            "mean": statistics.mean(scores),
+            "stdev": statistics.stdev(scores),
+            "minimum": min(scores),
+            "maximum": max(scores),
+        }
+    except (TypeError, ValueError) as e:
+        logger.error(f"Error in calculating statistics: {e}")
+        return {}
 
 
 def normalizeScores(results):
@@ -346,14 +357,17 @@ def get_confidence(result):
 
 
 def log_timestamp(dt: Optional[datetime] = None) -> str:
-    """An RFC 3339 UTC timestamp for a TRAPI log entry.
-
-    Upstream stamped its log entries with a bare ``%H:%M:%S`` wall-clock
-    time; TRAPI 2.0's LogEntry.timestamp is a zoned date-time. A naive
-    ``dt`` is taken to be UTC.
+    """An RFC 3339 UTC timestamp for a TRAPI log entry, to the millisecond
+    with a ``Z`` suffix: upstream's ``format_log_timestamp`` (Relay PR
+    #914; before it, a bare ``%H:%M:%S``). A naive ``dt`` is taken to be
+    UTC, where upstream raises ValueError.
     """
     if dt is None:
         dt = datetime.now(timezone.utc)
     elif dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return (
+        dt.astimezone(timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )

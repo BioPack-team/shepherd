@@ -670,6 +670,15 @@ class Settings(BaseSettings):
     # Nodes already carrying a biothings_annotations attribute are skipped in
     # every mode.
     ars_annotation_mode: Literal["merge", "premerge", "off"] = "premerge"
+    # Whether ars_premerge validates an ARA's response against TRAPI 2.0 when
+    # the query did not say. A query's own top-level ``validate`` flag on
+    # /ars/api/submit always wins; this is only the default for queries that
+    # send none. Off by default, as upstream Relay no longer validates (PRs
+    # #922 / #925): a response is then merged as sent, and only a query sent
+    # with ``"validate": true`` has an invalid response ended E/422. The
+    # server reads it too (the response cache keys validated queries apart),
+    # so give the server and ars_premerge the same value.
+    ars_validate_responses: bool = False
     # Weighted RRF ranker fusion (upstream Relay PR #897) reorders each
     # merged version's results by the hosted ARAs' own rankings. Not a
     # Shepherd setting: shepherd_utils/ars/ranker_fusion.py reads upstream's

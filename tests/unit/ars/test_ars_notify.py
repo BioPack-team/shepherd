@@ -272,3 +272,20 @@ async def test_a_graceful_shutdown_flushes_deliveries_in_flight(monkeypatch):
         await notify_worker.poll_for_tasks()
 
     assert delivered == ["sent"]
+
+
+async def test_deliveries_share_one_http_client(env, mocker):
+    """Connections to a callback host are reused across deliveries."""
+    seen = []
+
+    async def fake_post(self, **kwargs):
+        seen.append(self)
+        return httpx.Response(200, request=httpx.Request("POST", kwargs["url"]))
+
+    mocker.patch.object(httpx.AsyncClient, "post", fake_post)
+    for event in ("merged_version_begun", "merged_version_available"):
+        await notify_worker.ars_notify(_task(env, {"event_type": event}), LOGGER)
+        await notify_worker.drain_deliveries()
+    assert len(seen) == 2 and seen[0] is seen[1]
+    await notify_worker.close_http_client()
+    assert seen[0].is_closed

@@ -88,6 +88,7 @@ def orchestration(mocker):
         "status": "R",
         "code": 202,
         "result_count": None,
+        "merged_version": "m1",
         "merged_versions_list": [["m1", "ara-aragorn"]],
         "params": {"query_type": "standard"},
     }
@@ -236,19 +237,21 @@ async def test_completion_nonempty(orchestration):
     orchestration["clear_subscriptions"].assert_awaited_once()
 
 
-async def test_last_merged_completed_carries_the_merged_versions_result_stat(
+async def test_last_merged_completed_carries_the_merged_versions_counts(
     orchestration,
 ):
-    """Relay PR #899: last_merged_completed carries ``results_stat``, the
-    final merged version's result_stat (its results' confidence stats)."""
-    stat = {"median": 0.5, "mean": 0.5, "stdev": 0.3, "minimum": 0.2, "maximum": 0.8}
-    parent = orchestration["parent"]
-    parent["merged_version"] = "m1"
-    rows = {
-        str(orchestration["parent_pk"]): parent,
-        "m1": {"id": "m1", "result_stat": stat},
+    """Relay PR #904: last_merged_completed carries ``results_count`` and
+    ``aux_graph_count``, read from the final merged version's payload (it
+    carried ``results_stat`` before)."""
+    merged = {
+        "message": {
+            "results": [{"node_bindings": {}}] * 3,
+            "auxiliary_graphs": {"a1": {"edges": ["e1"]}, "a2": {"edges": ["e2"]}},
+        }
     }
-    orchestration["get_message_row"].side_effect = lambda pk: rows.get(str(pk))
+    orchestration["load_message_data"].side_effect = lambda pk, logger: (
+        merged if str(pk) == "m1" else None
+    )
     orchestration["get_children"].return_value = [
         _child("D", "ara-aragorn", result_count=5),
         _child("D", "ars-ars-agent", result_count=5),
@@ -257,20 +260,81 @@ async def test_last_merged_completed_carries_the_merged_versions_result_stat(
 
     first_fields = orchestration["notify"].await_args_list[0].args[1]
     assert first_fields["event_type"] == "last_merged_completed"
-    assert first_fields["results_stat"] == stat
+    assert first_fields["results_count"] == 3
+    assert first_fields["aux_graph_count"] == 2
+    assert "results_stat" not in first_fields
 
 
-async def test_last_merged_completed_without_a_readable_merged_version(
+async def test_last_merged_completed_counts_absent_components_as_zero(
     orchestration,
 ):
-    """No merged version to read: ``results_stat`` is None (JSON null)."""
+    """A merged version without results or auxiliary graphs counts 0 for
+    each, as upstream's isinstance checks do."""
+    orchestration["load_message_data"].side_effect = lambda pk, logger: (
+        {"message": {"knowledge_graph": {"nodes": {}}}} if str(pk) == "m1" else None
+    )
     orchestration["get_children"].return_value = [
         _child("D", "ara-aragorn", result_count=5),
         _child("D", "ars-ars-agent", result_count=5),
     ]
     await lifecycle.check_parent_completion(orchestration["parent_pk"], LOGGER)
     first_fields = orchestration["notify"].await_args_list[0].args[1]
-    assert first_fields["results_stat"] is None
+    assert first_fields["results_count"] == 0
+    assert first_fields["aux_graph_count"] == 0
+
+
+async def test_last_merged_completed_without_a_readable_merged_version(
+    orchestration,
+):
+    """The merged version's payload can't be read: both counts are None
+    (JSON null), where upstream would have raised."""
+    orchestration["load_message_data"].side_effect = lambda pk, logger: None
+    orchestration["get_children"].return_value = [
+        _child("D", "ara-aragorn", result_count=5),
+        _child("D", "ars-ars-agent", result_count=5),
+    ]
+    await lifecycle.check_parent_completion(orchestration["parent_pk"], LOGGER)
+    first_fields = orchestration["notify"].await_args_list[0].args[1]
+    assert first_fields["results_count"] is None
+    assert first_fields["aux_graph_count"] is None
+
+
+async def test_completion_without_a_merged_version_synthesizes_the_empty_merge(
+    orchestration,
+):
+    """Relay PR #920: counts that balance with no merged version recorded on
+    the parent still complete it with the empty merged message."""
+    orchestration["parent"]["merged_version"] = None
+    orchestration["parent"]["merged_versions_list"] = None
+    orchestration["get_children"].return_value = [
+        _child("D", "ara-aragorn", result_count=5),
+        _child("D", "ars-ars-agent", result_count=5),
+    ]
+    await lifecycle.check_parent_completion(orchestration["parent_pk"], LOGGER)
+    orchestration["create_message"].assert_awaited_once()
+    claim_call = orchestration["claim"].await_args
+    empty_pk = str(orchestration["create_message"].return_value["id"])
+    assert claim_call.kwargs["merged_version"] == empty_pk
+    assert claim_call.kwargs["merged_versions_list"] == [[empty_pk, "ars"]]
+
+
+async def test_completion_rereads_the_merged_version_after_the_children(
+    orchestration,
+):
+    """A merge that sets merged_version between the parent's first read and
+    the children's read is a real merge, not an empty completion."""
+    first = dict(orchestration["parent"], merged_version=None)
+    later = dict(orchestration["parent"], merged_version="m1")
+    reads = iter([first, later])
+    orchestration["get_message_row"].side_effect = lambda pk: next(reads)
+    orchestration["get_children"].return_value = [
+        _child("D", "ara-aragorn", result_count=5),
+        _child("D", "ars-ars-agent", result_count=5),
+    ]
+    await lifecycle.check_parent_completion(orchestration["parent_pk"], LOGGER)
+    orchestration["create_message"].assert_not_awaited()
+    fields = orchestration["notify"].await_args_list[0].args[1]
+    assert fields["event_type"] == "last_merged_completed"
 
 
 async def test_completion_empty_synthesizes_merged_message(orchestration):
@@ -428,23 +492,23 @@ async def test_replay_done_parent_emits_last_merged_then_admin(replay_env):
     assert all(t[1]["message_pk"] == str(parent["id"]) for t in replay_env)
 
 
-async def test_replay_carries_the_merged_versions_result_stat(replay_env, mocker):
-    """The replayed last_merged_completed carries ``results_stat`` as the
-    live one does (Relay PR #899)."""
-    stat = {"median": 0.4, "mean": 0.4, "stdev": 0.1, "minimum": 0.3, "maximum": 0.5}
+async def test_replay_carries_the_merged_versions_counts(replay_env, mocker):
+    """The replayed last_merged_completed carries ``results_count`` and
+    ``aux_graph_count`` as the live one does (Relay PR #904)."""
     mocker.patch.object(
         notify_mod.ars_db,
-        "get_message_row",
+        "load_message_data",
         new_callable=AsyncMock,
-        return_value={"id": "m2", "result_stat": stat},
+        return_value={"message": {"results": [{}, {}], "auxiliary_graphs": {"a": {}}}},
     )
     parent = _done_parent([["m1", "ara-aragorn"], ["m2", "ara-arax"]])
     parent["merged_version"] = "m2"
     await notify_mod.replay_completion(parent, 7, LOGGER)
     first = _json.loads(replay_env[0][1]["fields"])
     assert first["event_type"] == "last_merged_completed"
-    assert first["results_stat"] == stat
-    notify_mod.ars_db.get_message_row.assert_awaited_once_with("m2")
+    assert first["results_count"] == 2
+    assert first["aux_graph_count"] == 1
+    assert notify_mod.ars_db.load_message_data.await_args.args[0] == "m2"
 
 
 async def test_replay_empty_completion_emits_only_admin(replay_env):
@@ -494,6 +558,26 @@ async def test_live_notify_without_resolvable_subscribers_still_enqueues(
     await notify_mod.notify_subscribers(_done_parent([]), None, LOGGER)
     assert len(replay_env) == 1
     assert "client_pks" not in replay_env[0][1]  # worker falls back to the list
+
+
+async def test_live_notify_with_no_subscribers_enqueues_nothing(replay_env, mocker):
+    """Nobody to deliver to: no task, and no trace-context read for it."""
+    mocker.patch.object(
+        notify_mod.ars_db,
+        "get_subscribed_clients",
+        new_callable=AsyncMock,
+        return_value=[],
+    )
+    otel = mocker.patch.object(
+        notify_mod.ars_db, "load_otel_carrier", new_callable=AsyncMock
+    )
+    await notify_mod.notify_subscribers(
+        dict(_done_parent([]), status="R"),
+        {"event_type": "merged_version_begun"},
+        LOGGER,
+    )
+    assert replay_env == []
+    otel.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

@@ -275,8 +275,20 @@ def test_irrelevant_body_fields_excluded():
         submitter="me",
         callback="http://x",
         name="q",
-        validate=False,
     )
+
+
+def test_validated_queries_key_apart(monkeypatch):
+    """Whether responses are validated decides what is merged, so a
+    validated query must not be served an unvalidated tree. Only the
+    validated side changes key: unvalidated keys are unchanged."""
+    monkeypatch.setattr(cache.settings, "ars_validate_responses", False)
+    assert key(QG) == key(QG, validate=False)
+    assert key(QG) != key(QG, validate=True)
+    # the setting supplies the default for a query that sends no flag
+    monkeypatch.setattr(cache.settings, "ars_validate_responses", True)
+    assert key(QG) == key(QG, validate=True)
+    assert key(QG) != key(QG, validate=False)
 
 
 def test_parameters_included():

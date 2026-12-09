@@ -39,6 +39,7 @@ import shepherd_utils.db as shepherd_db
 
 from . import db as ars_db
 from .completion import MERGE_AGENT_NAME
+from .validation import validation_requested
 
 # Baked into every key: bump when any canonicalization rule changes, which
 # orphans (and lazily purges) every existing entry without an explicit
@@ -280,9 +281,13 @@ def key_material(body: Dict[str, Any]) -> Tuple[Any, Dict[str, Dict[str, str]]]:
     submits that differ there are different queries and must not share an
     entry -- except for the members in ``_NON_KEY_PARAMETERS`` (cache
     control, ``log_level``, ``timeout``), which do not change the answer.
-    Everything else in the body (``submitter``, ``name``, ``validate``) does
-    not reach the ARAs as query input and is deliberately excluded so it
-    cannot fragment the cache.
+    Everything else in the body (``submitter``, ``name``) does not reach the
+    ARAs as query input and is deliberately excluded so it cannot fragment
+    the cache. ``validate`` does not reach them either, but it decides
+    whether an invalid response is dropped (E/422) or merged, so a query
+    that is validated -- by its own flag or by ``ars_validate_responses`` --
+    keys apart from one that is not. Only the validated side carries the
+    member, so keys of unvalidated queries are unchanged.
     """
     message = body.get("message") if isinstance(body, dict) else None
     query_graph = message.get("query_graph") if isinstance(message, dict) else None
@@ -306,6 +311,8 @@ def key_material(body: Dict[str, Any]) -> Tuple[Any, Dict[str, Dict[str, str]]]:
     # The ids themselves, as the label map from them to the canonical ones: a
     # served tree answers in its source's ids, so the same structure under
     # other ids is a different entry (until hits rewrite the ids).
+    if validation_requested(body):
+        material["validate"] = True
     material["labels"] = label_map
     return material, label_map
 
