@@ -12,6 +12,8 @@ where to send it.
     python scripts/run_query.py aragorn-local -t mcq-gene-chemicals -c NCBIGene:3156,NCBIGene:3157
     python scripts/run_query.py arax-local --async --callback-host 172.17.0.1
     python scripts/run_query.py arax-local -c MONDO:0005148 --arax-internal
+    python scripts/run_query.py arax-local -t mvp2-decreased -c NCBIGene:1017 \\
+        --arax-internal --arax-tuning xcrg_unpatched=off
     python scripts/run_query.py http://localhost:5439/arax --query-file my_query.json
     python scripts/run_query.py --list                              # targets, types, curies
     python scripts/run_query.py aragorn-local -t mvp2-increased --print-query
@@ -401,6 +403,18 @@ DEFAULT_SPECS = {
 }
 
 
+def tuning_switch(text: str) -> tuple[str, bool]:
+    """A --arax-tuning value: SWITCH=on|off (also true/false, 1/0, yes/no)."""
+    name, separator, value = text.partition("=")
+    values = {"on": True, "true": True, "1": True, "yes": True}
+    values.update({"off": False, "false": False, "0": False, "no": False})
+    if not separator or not name or value.lower() not in values:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not SWITCH=on|off (e.g. xcrg_unpatched=off)"
+        )
+    return name, values[value.lower()]
+
+
 def finalize_query(query: dict, kind: str, args) -> dict:
     """Add the run's parameters to a bare query. ARA queries default to
     log_level DEBUG and carry a submitter; ARS queries are sent bare unless a
@@ -416,6 +430,11 @@ def finalize_query(query: dict, kind: str, args) -> dict:
         parameters["timeout"] = args.timeout_param
     if args.arax_internal is not None:
         parameters["arax_internal"] = args.arax_internal
+    if args.arax_tuning:
+        parameters["arax_tuning"] = {
+            **(parameters.get("arax_tuning") or {}),
+            **dict(args.arax_tuning),
+        }
     if parameters:
         query["parameters"] = parameters
     if kind == "ara":
@@ -941,6 +960,16 @@ def parse_args(argv=None):
         help="set parameters.arax_internal: --arax-internal runs the query in "
         "Shepherd's ARAX port, --no-arax-internal sends it to the deployed "
         "ARAX (default: unset, the server's arax_internal_default decides)",
+    )
+    query.add_argument(
+        "--arax-tuning",
+        nargs="+",
+        type=tuning_switch,
+        metavar="SWITCH=on|off",
+        help="set parameters.arax_tuning for Shepherd's ARAX port: one or "
+        "more of its tuning switches (docs/ARAX_TUNING.md), e.g. "
+        "--arax-tuning xcrg_unpatched=off gc_during_query=on. A switch not "
+        "named keeps the worker's setting",
     )
     query.add_argument(
         "--submitter", default="Max", help="ARA queries' submitter (default Max)"
