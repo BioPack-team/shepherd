@@ -818,6 +818,23 @@ Behavioral deviations:
       reads them, falling back to the response, and skips a finished child
       with no results without reading anything. The rankings are the same.
     - the query's `parameters` are read once per drain, not once per fold.
+    - premerge decodes the response once and skips the null-stripping walk
+      when the raw bytes contain no `null` token at all; the walk still runs
+      whenever they do.
+    - the blocklist removal cascade is skipped when no knowledge-graph node
+      is blocked and nothing is left dangling; logs and empty-aux-graph
+      handling run as before.
+    - a drain holds one pool child for all its folds, and the final version
+      is written durable from the blob just saved instead of read back.
+    - `mergeDicts` indexes a long merged `attributes` list by type id rather
+      than scanning it per incoming attribute, and serializes value keys
+      with orjson. One visible change: a list of hashables merged as
+      `mv + list(set(cv) - set(mv))`, so the appended values came out in
+      hash-seed order and could differ between runs of the same input. They
+      are now appended in the current list's order (deduped), so the merge
+      is deterministic. Membership is unchanged.
+    - `ars_notify` enqueues no event for a parent with no subscribers, and
+      reuses one HTTP client per worker.
 
 ## Deliberate divergences from upstream (upstream bugs NOT reproduced)
 
