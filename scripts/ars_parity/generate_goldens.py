@@ -252,6 +252,7 @@ def main():
         os.environ.pop(var, None)
     config = ranker_fusion.get_config()
     out["ranker_fusion_default_config"] = jsonable(config)
+
     def rrf(corpus):
         rrf_cases = []
         for case in load("ranker_fusion_cases.json", corpus):

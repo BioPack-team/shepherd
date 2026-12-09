@@ -660,7 +660,11 @@ def ranker_fusion_cases(trapi2=False):
                 r("E", "X:e", "Y:1"),
             ],
             "rankers": {
-                ARAGORN: [r("b", "X:b", "Y:1"), r("a", "X:a", "Y:1"), r("z", "X:z", "Y:1")],
+                ARAGORN: [
+                    r("b", "X:b", "Y:1"),
+                    r("a", "X:a", "Y:1"),
+                    r("z", "X:z", "Y:1"),
+                ],
                 ARAX: [r("c", "X:c", "Y:1"), r("b", "X:b", "Y:1")],
             },
             "weights": None,
