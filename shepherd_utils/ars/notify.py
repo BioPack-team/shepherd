@@ -87,9 +87,30 @@ async def notify_subscribers(
     client explicitly (a late subscriber to a finished query, see
     ``replay_completion``). If the subscriber lookup itself fails the task
     is still enqueued without a recipient list and the worker falls back to
-    looking them up."""
+    looking them up. When the lookup finds nobody subscribed, nothing is
+    enqueued: there would be no one to deliver to (upstream's task posts to
+    each subscriber, so to none), and most queries have no subscriber --
+    every merge emitted two such events, and every ARA response one."""
     fields = build_notification(message_row, additional_fields, data=data)
     try:
+        client_pks = None
+        if client_pk is not None:
+            client_pks = [str(client_pk)]
+        else:
+            try:
+                clients = await ars_db.get_subscribed_clients(message_row["id"])
+                client_pks = [str(c["id"]) for c in clients]
+            except Exception as e:
+                logger.warning(
+                    f"Could not resolve subscribers for {message_row['id']} at emit "
+                    f"time; the notify worker will look them up: {e}"
+                )
+        if client_pks == []:
+            logger.debug(
+                f"No subscribers for {message_row['id']}; "
+                f"{(fields or {}).get('event_type')} not sent"
+            )
+            return
         # rejoin the query's submit-time trace (the row is normally the
         # query parent; fall back through ref for a child row)
         query_pk = message_row.get("ref") or message_row["id"]
@@ -100,17 +121,8 @@ async def notify_subscribers(
             "fields": json.dumps(fields) if fields is not None else "null",
             "otel": await ars_db.load_otel_carrier(query_pk, logger),
         }
-        if client_pk is not None:
-            payload["client_pks"] = json.dumps([str(client_pk)])
-        else:
-            try:
-                clients = await ars_db.get_subscribed_clients(message_row["id"])
-                payload["client_pks"] = json.dumps([str(c["id"]) for c in clients])
-            except Exception as e:
-                logger.warning(
-                    f"Could not resolve subscribers for {message_row['id']} at emit "
-                    f"time; the notify worker will look them up: {e}"
-                )
+        if client_pks is not None:
+            payload["client_pks"] = json.dumps(client_pks)
         await add_task("ars.notify", payload, logger)
     except Exception as e:
         logger.error(f"Failed to enqueue notification for {message_row['id']}: {e}")

@@ -66,6 +66,32 @@ BACKOFF_CAP_SEC = 300.0
 _inflight: set = set()
 _delivery_slots: Optional[asyncio.Semaphore] = None
 
+# One HTTP client for every delivery, so connections (and their TLS
+# sessions) to a client's callback host are reused across attempts and
+# notifications instead of being set up for each POST. Bound to the loop it
+# was made on.
+_http: Optional[httpx.AsyncClient] = None
+_http_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _http_client() -> httpx.AsyncClient:
+    global _http, _http_loop
+    loop = asyncio.get_running_loop()
+    if _http is None or _http.is_closed or _http_loop is not loop:
+        _http = httpx.AsyncClient(timeout=10)
+        _http_loop = loop
+    return _http
+
+
+async def close_http_client() -> None:
+    global _http, _http_loop
+    client, _http, _http_loop = _http, None, None
+    if client is not None and not client.is_closed:
+        try:
+            await client.aclose()
+        except Exception:
+            pass
+
 
 def _slots() -> asyncio.Semaphore:
     """The in-flight delivery budget, created on the running loop."""
@@ -116,8 +142,7 @@ async def notify_one_client(client, notification, logger: logging.Logger):
     for attempt in range(MAX_RETRIES):
         try:
             logger.info(f"Notifying client {client['id']} at {callback}")
-            async with httpx.AsyncClient(timeout=10) as http_client:
-                r = await http_client.post(url=callback, content=body, headers=headers)
+            r = await _http_client().post(url=callback, content=body, headers=headers)
             if r.status_code == 200:
                 return
             logger.warning(
@@ -213,6 +238,7 @@ async def process_task(task, parent_ctx, logger: logging.Logger, limiter):
 
 async def _drain_on_shutdown() -> None:
     await drain_deliveries(timeout=settings.ars_notify_drain_sec)
+    await close_http_client()
 
 
 async def poll_for_tasks():
