@@ -1,0 +1,446 @@
+"""The report from a benchmark's results (``run.py``), as Markdown.
+
+    python report.py results/ > report.md
+    python report.py results/ --csv runs.csv      # also every run as a row
+
+Times are the median of a variant's runs. A saving is the baseline's median
+less the variant's; one smaller than the spread of the baseline's own runs
+or of the variant's is marked ``~`` (not distinguishable from run-to-run
+variation).
+"""
+
+import argparse
+import collections
+import csv
+import glob
+import gzip
+import json
+import os
+import statistics
+import sys
+import urllib.parse
+
+BASELINE = "baseline"
+ALL = "all"
+SIZE_ORDER = {"small": 0, "medium": 1, "large": 2}
+SCORE_TOLERANCE = 1e-9
+
+
+def load(directory: str):
+    """(meta, {query: {variant: [run, ...]}}), warm-ups and failed runs left
+    out."""
+    with open(os.path.join(directory, "meta.json")) as f:
+        meta = json.load(f)
+    names = {name.replace("/", "-"): name for name in meta["queries"]}
+    runs: dict = collections.defaultdict(lambda: collections.defaultdict(list))
+    for path in sorted(glob.glob(os.path.join(directory, "runs", "*.json.gz"))):
+        if path.endswith(".answer.json.gz"):
+            continue
+        query, variant, repeat = os.path.basename(path)[: -len(".json.gz")].split("__")
+        if repeat == "warmup" or query not in names:
+            continue
+        with gzip.open(path, "rt") as f:
+            run = json.load(f)
+        if run.get("error") or not run.get("usage"):
+            continue
+        runs[names[query]][variant].append(run)
+    return meta, runs
+
+
+# --- answers
+
+
+def compare(base: dict, other: dict) -> dict:
+    """How ``other``'s answer differs from ``base``'s (the answer summaries
+    of two runs). ``same`` is whether nothing compared differs."""
+    if base["message_sha"] == other["message_sha"]:
+        return {"same": True, "text": "identical"}
+    notes = []
+    if base["status"] != other["status"]:
+        notes.append(f"status {other['status']} (baseline {base['status']})")
+    base_scores, other_scores = dict(base["results"]), dict(other["results"])
+    lost = len(base_scores.keys() - other_scores.keys())
+    gained = len(other_scores.keys() - base_scores.keys())
+    if lost or gained:
+        notes.append(f"results −{lost} +{gained} of {len(base_scores)}")
+    differences = [
+        abs((base_scores[key] or 0) - (other_scores[key] or 0))
+        for key in base_scores.keys() & other_scores.keys()
+    ]
+    changed = [d for d in differences if d > SCORE_TOLERANCE]
+    if changed:
+        notes.append(f"{len(changed)} scores differ, by up to {max(changed):.3g}")
+    elif not (lost or gained) and [k for k, _ in base["results"]] != [
+        k for k, _ in other["results"]
+    ]:
+        notes.append("results in another order")
+    for label, key in (("KG nodes", "kg_nodes"), ("KG edges", "kg_edges")):
+        before = collections.Counter(base[key])
+        after = collections.Counter(other[key])
+        minus = sum((before - after).values())
+        plus = sum((after - before).values())
+        if minus or plus:
+            notes.append(f"{label} −{minus} +{plus} of {len(base[key])}")
+    if base["auxiliary_graphs"] != other["auxiliary_graphs"]:
+        notes.append(
+            f"auxiliary graphs {other['auxiliary_graphs']} "
+            f"(baseline {base['auxiliary_graphs']})"
+        )
+    if not notes:
+        # Same results, scores and graph; something else in the message
+        # (an attribute, a log-derived field) is not the same
+        return {"same": True, "text": "same results, scores and graph"}
+    return {"same": False, "text": "; ".join(notes)}
+
+
+def answer_check(runs: dict, variant: str) -> dict | None:
+    """The variant's answer against the baseline's. A difference the
+    baseline also has between its own runs is not the variant's."""
+    if not runs.get(BASELINE) or not runs.get(variant):
+        return None
+    base = runs[BASELINE][0]["answer"]
+    result = compare(base, runs[variant][0]["answer"])
+    if not result["same"]:
+        own = [compare(base, run["answer"]) for run in runs[BASELINE][1:]]
+        if any(not c["same"] for c in own):
+            result["text"] += " (the baseline's own runs differ too)"
+    return result
+
+
+# --- times
+
+
+def median(runs: list, key: str) -> float:
+    return statistics.median(run["usage"][key] for run in runs)
+
+
+def spread(runs: list, key: str) -> float:
+    values = [run["usage"][key] for run in runs]
+    return max(values) - min(values)
+
+
+def root_attributes(run: dict) -> dict:
+    for span in run["spans"]:
+        if span["depth"] == 0:
+            return span.get("attributes") or {}
+    return {}
+
+
+def phases(run: dict) -> dict[str, float]:
+    """Seconds per step of the query (the spans directly under it), and
+    what no step accounts for."""
+    out: dict[str, float] = collections.defaultdict(float)
+    for span in run["spans"]:
+        if span["depth"] == 1:
+            out[span["name"]] += span["ms"] / 1000
+    out["(other)"] = max(0.0, run["usage"]["wall_ms"] / 1000 - sum(out.values()))
+    return dict(out)
+
+
+def http_seconds(run: dict) -> dict[str, float]:
+    """Seconds during which at least one request to each host was open."""
+    intervals = collections.defaultdict(list)
+    for span in run["spans"]:
+        if span.get("url"):
+            host = urllib.parse.urlsplit(span["url"]).netloc or span["url"]
+            if host == run.get("retriever_host"):
+                host = "Retriever (replayed)"
+            intervals[host].append((span["start_ms"], span["start_ms"] + span["ms"]))
+    out = {}
+    for host, spans in intervals.items():
+        total, end = 0.0, float("-inf")
+        for start, stop in sorted(spans):
+            if stop > end:
+                total += stop - max(start, end)
+                end = stop
+        out[host] = total / 1000
+    return out
+
+
+def seconds(ms: float) -> str:
+    return f"{ms / 1000:.1f}"
+
+
+def saving(base: list, runs: list, key: str) -> str:
+    """'3.2 (15%)', with ~ when within the baseline's own spread."""
+    before, after = median(base, key), median(runs, key)
+    saved = before - after
+    noise = "~" if abs(saved) <= max(spread(base, key), spread(runs, key)) else ""
+    percent = f"{100 * saved / before:.0f}%" if before else "—"
+    return f"{noise}{saved / 1000:.1f} ({percent})"
+
+
+def table(header: list[str], rows: list[list]) -> str:
+    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    lines += ["| " + " | ".join(str(cell) for cell in row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def query_order(name: str):
+    query_type, _, size = name.partition("/")
+    return (query_type, SIZE_ORDER.get(size, 9), size)
+
+
+# --- the report
+
+
+def summary_rows(runs: dict) -> list[list]:
+    rows = []
+    for name in sorted(runs, key=query_order):
+        base, tuned = runs[name].get(BASELINE), runs[name].get(ALL)
+        if not base:
+            continue
+        answer = base[0]["answer"]
+        row = [
+            name,
+            len(answer["results"]),
+            len(answer["kg_edges"]),
+            seconds(median(base, "wall_ms")),
+            seconds(median(base, "cpu_ms")),
+            f"{median(base, 'max_rss_mb'):.0f}",
+        ]
+        if tuned:
+            check = answer_check(runs[name], ALL)
+            row += [
+                seconds(median(tuned, "wall_ms")),
+                seconds(median(tuned, "cpu_ms")),
+                f"{median(tuned, 'max_rss_mb'):.0f}",
+                saving(base, tuned, "wall_ms"),
+                saving(base, tuned, "cpu_ms"),
+                check["text"],
+            ]
+        else:
+            row += ["—"] * 6
+        rows.append(row)
+    return rows
+
+
+def change_rows(meta: dict, runs: dict) -> list[list]:
+    """Per variant: the time it saves over all queries of each size, and how
+    many answers it leaves the same."""
+    rows = []
+    sizes = sorted(
+        {n.partition("/")[2] for n in runs}, key=lambda s: SIZE_ORDER.get(s, 9)
+    )
+    for variant in meta["variants"]:
+        if variant == BASELINE:
+            continue
+        row = [f"`{variant}`"]
+        same = total = 0
+        for key in ("wall_ms", "cpu_ms"):
+            for size in sizes:
+                before = after = 0.0
+                for name, by_variant in runs.items():
+                    if name.partition("/")[2] != size:
+                        continue
+                    if by_variant.get(BASELINE) and by_variant.get(variant):
+                        before += median(by_variant[BASELINE], key)
+                        after += median(by_variant[variant], key)
+                if before:
+                    row.append(
+                        f"{(before - after) / 1000:.1f} ({100 * (before - after) / before:.0f}%)"
+                    )
+                else:
+                    row.append("—")
+        for by_variant in runs.values():
+            check = answer_check(by_variant, variant)
+            if check:
+                total += 1
+                same += check["same"]
+        row.append(f"{same} of {total}" if total else "—")
+        rows.append(row)
+    header = ["Change"]
+    header += [f"Wall saved, {size} (s)" for size in sizes]
+    header += [f"CPU saved, {size} (s)" for size in sizes]
+    header.append("Answers unchanged")
+    return [header] + rows
+
+
+def detail(meta: dict, name: str, by_variant: dict) -> str:
+    base = by_variant[BASELINE]
+    uses_xcrg = any(key.startswith("arax.xcrg.") for key in root_attributes(base[0]))
+    rows = []
+    for variant in meta["variants"]:
+        runs = by_variant.get(variant)
+        if not runs:
+            continue
+        row = [
+            f"`{variant}`",
+            len(runs),
+            seconds(median(runs, "wall_ms")),
+            seconds(median(runs, "cpu_ms")),
+            f"{median(runs, 'max_rss_mb'):.0f}",
+        ]
+        if variant == BASELINE:
+            row += [
+                f"spread {spread(base, 'wall_ms') / 1000:.1f}",
+                f"spread {spread(base, 'cpu_ms') / 1000:.1f}",
+                "",
+            ]
+        else:
+            check = answer_check(by_variant, variant)["text"]
+            if variant.startswith("xcrg_") and not uses_xcrg:
+                check += " (xCRG is not part of this query)"
+            row += [saving(base, runs, "wall_ms"), saving(base, runs, "cpu_ms"), check]
+        rows.append(row)
+    header = ["Variant", "Runs", "Wall (s)", "CPU (s)", "Peak memory (MB)"]
+    header += ["Wall saved (s)", "CPU saved (s)", "Answer against the baseline"]
+    out = [f"### {name}", "", table(header, rows)]
+
+    # The switches' own counters in the baseline: a second measurement
+    attributes = root_attributes(base[0])
+    counted = [
+        [f"`{switch}`", f"{attributes[f'arax.tuning.{switch}.cost_ms'] / 1000:.1f}"]
+        for switch in meta["switches"]
+        if attributes.get(f"arax.tuning.{switch}.cost_ms")
+    ]
+    if counted:
+        out += [
+            "",
+            "Time the baseline run itself counted inside what each switch "
+            "turns off (a second measurement, from the code's own timers):",
+            "",
+            table(["Switch", "Counted in the baseline (s)"], counted),
+        ]
+
+    steps = []
+    columns = [v for v in (BASELINE, ALL) if by_variant.get(v)]
+    by_column = {v: phases(by_variant[v][0]) for v in columns}
+    for step in sorted(
+        {s for p in by_column.values() for s in p},
+        key=lambda s: (s == "(other)", -by_column[BASELINE].get(s, 0)),
+    ):
+        steps.append([step] + [f"{by_column[v].get(step, 0):.1f}" for v in columns])
+    waits = {v: http_seconds(by_variant[v][0]) for v in columns}
+    for host in sorted({h for w in waits.values() for h in w}):
+        steps.append(
+            [f"*waiting on {host}*"] + [f"{waits[v].get(host, 0):.1f}" for v in columns]
+        )
+    out += [
+        "",
+        "Where the time went (seconds, first run of each; the waits are "
+        "inside the steps above them):",
+        "",
+        table(["Step"] + [f"`{v}`" for v in columns], steps),
+    ]
+    return "\n".join(out)
+
+
+def render(meta: dict, runs: dict) -> str:
+    environment = meta["environment"]
+    out = ["# ARAX in Shepherd: what each tuning change saves", ""]
+    out += [
+        f"Measured {environment['date']} at commit `{environment['commit']}` "
+        f"on {environment['cpus']} CPUs (Python {environment['python']}, "
+        f"catrax-xcrg {environment['catrax_xcrg']}).",
+        "",
+        "## How it was measured",
+        "",
+        "- Each query ran alone, one run per process, in a process set up as "
+        "the `arax` worker's prewarmed pool children are. The clock covers "
+        "what the worker does for a query except reading it from and writing "
+        "it to the database.",
+        "- **Baseline**: the ARAX port in Shepherd with every tuning switch "
+        "on (upstream ARAX's behaviour) and the Node Normalizer on. It is not "
+        "a measurement of the ARAX service itself.",
+        "- Every other variant changes one thing; `all` changes everything "
+        "(Node Normalizer in `query_nodes` mode), and "
+        "`all+node_normalization=off` also stops asking the Node Normalizer "
+        "anything.",
+    ]
+    if meta["retriever_answers"] == "taped":
+        out.append(
+            "- Retriever's answers were recorded once per query and replayed "
+            f"to every run (wait before each answer: {meta['retriever_latency']}), "
+            "so variants differ only in what they switch. Other services "
+            "(the Node Normalizer, SmartAPI) were called live."
+        )
+    else:
+        out.append("- Every run called Retriever live, so times vary with it.")
+    out += [
+        f"- Times are the median of up to {meta['repeats']} runs after one "
+        "discarded warm-up. `~` marks a saving no larger than the spread of "
+        "the baseline's or the variant's own runs: not distinguishable "
+        "from run-to-run variation.",
+        "- Savings overlap: the per-change savings do not add up to `all`.",
+        "- The answer check compares results (node bindings), scores, and "
+        "the knowledge graph's nodes and edges with the baseline's, "
+        "timestamps aside.",
+        "",
+        "## Summary",
+        "",
+        table(
+            [
+                "Query",
+                "Results",
+                "KG edges",
+                "Baseline wall (s)",
+                "Baseline CPU (s)",
+                "Baseline memory (MB)",
+                "All wall (s)",
+                "All CPU (s)",
+                "All memory (MB)",
+                "Wall saved (s)",
+                "CPU saved (s)",
+                "Answer",
+            ],
+            summary_rows(runs),
+        ),
+        "",
+        "## What each change saves",
+        "",
+        "Summed over the queries of each size.",
+        "",
+    ]
+    changes = change_rows(meta, runs)
+    out += [table(changes[0], changes[1:]), "", "What each switch keeps when on:", ""]
+    out += [f"- `{name}`: {keeps}." for name, keeps in meta["switches"].items()]
+    out += [
+        "- `node_normalization`: `on` asks the Node Normalizer for every "
+        "CURIE; `query_nodes` only for the query's own nodes; `off` for none.",
+        "",
+        "## Each query",
+        "",
+    ]
+    for name in sorted(runs, key=query_order):
+        if runs[name].get(BASELINE):
+            out += [detail(meta, name, runs[name]), ""]
+    return "\n".join(out)
+
+
+def write_csv(path: str, runs: dict) -> None:
+    with open(path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            ["query", "variant", "run", "wall_s", "cpu_s", "max_rss_mb", "results"]
+            + ["kg_edges", "status", "new_retriever_requests"]
+        )
+        for name in sorted(runs, key=query_order):
+            for variant, variant_runs in runs[name].items():
+                for index, run in enumerate(variant_runs):
+                    usage, answer = run["usage"], run["answer"]
+                    writer.writerow(
+                        [
+                            name,
+                            variant,
+                            index + 1,
+                            round(usage["wall_ms"] / 1000, 3),
+                            round(usage["cpu_ms"] / 1000, 3),
+                            round(usage["max_rss_mb"]),
+                            len(answer["results"]),
+                            len(answer["kg_edges"]),
+                            answer["status"],
+                            (run.get("tape") or {}).get("misses", ""),
+                        ]
+                    )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("results")
+    parser.add_argument("--csv")
+    args = parser.parse_args()
+    meta, runs = load(args.results)
+    if args.csv:
+        write_csv(args.csv, runs)
+    sys.stdout.write(render(meta, runs) + "\n")

@@ -1,0 +1,238 @@
+"""One query, one variant, in a process of its own: what an ``arax`` pool
+child does for a query, measured. Started by ``run.py``.
+
+    python child.py --query QUERY.json --variant '{"tuning": {...}, "node_normalization": "on"}' --out RUN.json.gz
+
+The process is set up as a prewarmed pool child is (the ARAX library imported
+and instrumented) before the clock starts. The query then runs as
+``workers/arax/worker.py:arax_query_task`` runs it, with the database read
+and write left out: the tuning switches, the garbage collector, the Node
+Normalizer mode, ARAX itself, and the preparation of the response for saving.
+
+Writes the run's times, its spans, the switches' own cost counters and a
+summary of the answer (for comparing variants).
+"""
+
+import argparse
+import gzip
+import hashlib
+import json
+import os
+import re
+import sys
+import urllib.parse
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BENCH = os.path.dirname(HERE)
+REPO = os.path.dirname(os.path.dirname(BENCH))
+
+TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\.\d+)?")
+
+
+def answer_summary(response: dict) -> dict:
+    """What of an answer is compared between variants."""
+    message = response.get("message") or {}
+    graph = message.get("knowledge_graph") or {}
+    results = []
+    for result in message.get("results") or []:
+        key = json.dumps(
+            sorted(
+                (qnode, sorted(binding.get("ids") or []))
+                for qnode, binding in (result.get("node_bindings") or {}).items()
+            )
+        )
+        analyses = result.get("analyses") or [{}]
+        results.append([key, analyses[0].get("score")])
+    edges = sorted(
+        "|".join(str(edge.get(k)) for k in ("subject", "predicate", "object"))
+        for edge in (graph.get("edges") or {}).values()
+    )
+    # Timestamps (NGD and FET stamp their edges) differ from run to run
+    canonical = TIMESTAMP.sub("T", json.dumps(message, sort_keys=True))
+    return {
+        "status": response.get("status"),
+        "description": response.get("description"),
+        "message_sha": hashlib.sha256(canonical.encode()).hexdigest()[:16],
+        "results": results,
+        "kg_nodes": sorted(graph.get("nodes") or {}),
+        "kg_edges": edges,
+        "auxiliary_graphs": len(message.get("auxiliary_graphs") or {}),
+    }
+
+
+def span_records(spans, root_name: str = "arax.query") -> list[dict]:
+    """The query's spans as plain records, times in ms from the root's start."""
+    root = next((s for s in spans if s.name == root_name), None)
+    if root is None:
+        return []
+    by_id = {s.context.span_id: s for s in spans}
+
+    def depth(span) -> int:
+        n = 0
+        while span.parent is not None and span.parent.span_id in by_id:
+            span = by_id[span.parent.span_id]
+            n += 1
+        return n
+
+    records = []
+    for span in sorted(spans, key=lambda s: s.start_time):
+        if span.context.trace_id != root.context.trace_id:
+            continue
+        attributes = dict(span.attributes or {})
+        record = {
+            "name": span.name,
+            "depth": depth(span),
+            "start_ms": (span.start_time - root.start_time) / 1e6,
+            "ms": (span.end_time - span.start_time) / 1e6,
+        }
+        url = attributes.get("http.url") or attributes.get("url.full")
+        if url:
+            record["url"] = str(url).split("?")[0]
+        if span is root:
+            record["attributes"] = {
+                key: value
+                for key, value in attributes.items()
+                if isinstance(value, (bool, int, float, str))
+            }
+        records.append(record)
+    return records
+
+
+def capture_spans() -> list:
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import (
+        SimpleSpanProcessor,
+        SpanExporter,
+        SpanExportResult,
+    )
+
+    kept: list = []
+
+    class Keep(SpanExporter):
+        def export(self, spans):
+            kept.extend(spans)
+            return SpanExportResult.SUCCESS
+
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(Keep()))
+    trace.set_tracer_provider(provider)
+    return kept
+
+
+def tape_stats(reset: bool = False) -> dict | None:
+    base = os.environ.get("SAVINGS_TAPE_URL")
+    if not base:
+        return None
+    url = base + "/__tape/stats" + ("?reset" if reset else "")
+    return json.loads(urllib.request.urlopen(url, timeout=30).read())
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--query", required=True)
+    parser.add_argument("--variant", required=True, type=json.loads)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--answer", help="also write the whole response here")
+    args = parser.parse_args()
+
+    # Spans are kept in this process, not exported
+    os.environ["OTEL_ENABLED"] = "false"
+    sys.path.insert(0, REPO)
+    if os.environ.get("SAVINGS_OFFLINE"):
+        # The synthetic data and mock services of benchmarks/arax (no network)
+        sys.path.insert(0, BENCH)
+        import harness
+
+        harness.write_data()
+    retriever = os.environ.get("SAVINGS_RETRIEVER_URL")
+    if retriever:  # the recording proxy
+        os.environ["SYNC_KG_RETRIEVAL_URL"] = retriever
+        os.environ["ARAX_XCRG_RETRIEVER_URL"] = retriever
+    spans = capture_spans()
+
+    import time
+
+    from opentelemetry import trace
+
+    from shepherd_utils import (
+        arax_normalization,
+        arax_tuning,
+        arax_xcrg_patches,
+        process_usage,
+    )
+    from shepherd_utils.arax_tracing import instrument_arax
+    from workers.arax import worker
+
+    setup_started = time.perf_counter()
+    instrument_arax(http_clients=True)
+    try:
+        from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+
+        HTTPXClientInstrumentor().instrument()
+    except Exception:
+        pass
+    if os.environ.get("SAVINGS_OFFLINE"):
+        harness.patch_all()
+    setup_seconds = time.perf_counter() - setup_started
+
+    with open(args.query) as f:
+        query = json.load(f)
+    parameters = query.setdefault("parameters", {})
+    parameters["arax_tuning"] = args.variant["tuning"]
+    parameters["arax_node_normalization"] = args.variant["node_normalization"]
+
+    tape_stats(reset=True)
+    tracer = trace.get_tracer("arax.savings")
+    serialized = None
+    error = None
+    with tracer.start_as_current_span("arax.query") as span:
+        with arax_tuning.query_tuning(query) as switches:
+            gc_stats: dict = {}
+            arax_xcrg_patches.reset()
+            usage = process_usage.snapshot()
+            response = prepared = None
+            try:
+                with arax_tuning.query_gc(own_process=True) as gc_stats:
+                    with arax_normalization.query_mode(query) as mode:
+                        span.set_attribute("arax.node_normalization", mode)
+                        response, _ = worker.run_arax(query, "savings")
+                        worker.add_normalization_report(
+                            span, response, arax_normalization.report()
+                        )
+                    # The worker's save, less the database write
+                    with tracer.start_as_current_span("arax.save_response"):
+                        serialized = json.dumps(response, allow_nan=False)
+                        prepared = json.loads(serialized)
+                        worker.arax_log_entries(prepared)
+                        prepared = worker.add_shepherd_arax_to_edge_sources(prepared)
+            except Exception as e:
+                error = f"{type(e).__name__}: {e}"
+            finally:
+                del response, prepared
+                worker._record_tuning(span, switches, gc_stats)
+                used = process_usage.since(usage)
+
+    answer = json.loads(serialized) if serialized else {}
+    run = {
+        "variant": args.variant,
+        "error": error,
+        "setup_seconds": setup_seconds,
+        "usage": used,
+        "tape": tape_stats(),
+        # The recording proxy's address, which the spans show as Retriever's
+        "retriever_host": urllib.parse.urlsplit(retriever or "").netloc,
+        "spans": span_records(spans),
+        "answer": answer_summary(answer),
+        "answer_bytes": len(serialized or ""),
+    }
+    with gzip.open(args.out, "wt") as f:
+        json.dump(run, f)
+    if args.answer and serialized:
+        with gzip.open(args.answer, "wt") as f:
+            f.write(serialized)
+
+
+if __name__ == "__main__":
+    main()

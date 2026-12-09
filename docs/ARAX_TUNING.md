@@ -129,6 +129,13 @@ adjacency lists' length is a guess here, so the real saving is to be read from
 traces: run the same xCRG query with the switch on and off and compare
 `cost_ms` with `remaining_ms`, and the answers.
 
+## Measuring the savings
+
+`benchmarks/arax/savings` runs a set of real queries with each switch off on
+its own and all together, and reports the time, CPU and memory each saves and
+whether the answer is still the baseline's (`benchmarks/arax/savings/README.md`).
+A switch added to `SWITCHES` is included without further work.
+
 ## Adding a switch
 
 1. A `Switch` in `SWITCHES` (`shepherd_utils/arax_tuning.py`) and its boolean

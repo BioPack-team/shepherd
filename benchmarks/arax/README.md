@@ -345,6 +345,13 @@ real data, but that is not measured. The NGD share depends on the real
 adjacency lists' length, which this benchmark guesses (2,000 neighbors on
 average).
 
+## Savings report on real queries
+
+`savings/` runs real queries (lookup, MVP1, MVP2 in each direction; small,
+medium and large) through every tuning change on its own and all together, and
+writes the table of what each one saves and whether the answer changes. See
+`savings/README.md`.
+
 ## Suggested order
 
 1. **Done** (DEC-35, `docs/ARAX_TUNING.md`): the collector is off during a
