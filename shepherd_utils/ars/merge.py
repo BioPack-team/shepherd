@@ -328,6 +328,11 @@ def _hashable(value):
     return type(value) in _HASHABLE_SCALARS or isinstance(value, typing.Hashable)
 
 
+#: Below this many (merged x incoming) attribute pairs the attributes branch
+#: just scans; above it, it indexes the merged list by type id first.
+_ATTRIBUTE_INDEX_MIN_WORK = 64
+
+
 def _attribute_type_index(attributes):
     """``{attribute_type_id: [attributes]}`` over the attributes that carry
     a hashable type id, in list order; the attributes branch's lookups go
@@ -493,22 +498,33 @@ def mergeDicts(dcurrent, dmerged):
             # attributes are another special case. We largely want to append,
             # but combine values of matching attributes whose value are lists.
             elif key == "attributes":
-                # merged attributes by type id, kept up to date as current
+                # Merged attributes by type id, kept up to date as current
                 # ones are appended (a later current attribute of the same
-                # type then sees them, as the scan this replaces did)
-                type_index = _attribute_type_index(mv)
+                # type then sees them, as the scan did). Only worth building
+                # when the scans it saves add up: most nodes and edges carry
+                # a handful of attributes, and scanning those is cheaper.
+                type_index = (
+                    _attribute_type_index(mv)
+                    if len(mv) * len(cv) >= _ATTRIBUTE_INDEX_MIN_WORK
+                    else None
+                )
                 for current_attribute in cv:
                     if (
                         "attribute_type_id" in current_attribute.keys()
                         and "value" in current_attribute.keys()
                     ):
                         current_type_id = current_attribute["attribute_type_id"]
-                        if current_type_id is not None and _hashable(current_type_id):
+                        indexed = (
+                            type_index is not None
+                            and current_type_id is not None
+                            and _hashable(current_type_id)
+                        )
+                        if indexed:
                             occurence_count = min(
                                 len(type_index.get(current_type_id, ())), 2
                             )
                         else:
-                            # None / unhashable type ids: the plain scan
+                            # short lists, and None / unhashable type ids
                             occurence_count = 0
                             for merged_attribute in mv:
                                 if (
@@ -526,13 +542,12 @@ def mergeDicts(dcurrent, dmerged):
                             or not isinstance(current_attribute["value"], list)
                         ):
                             mv.append(current_attribute)
-                            _index_attribute(type_index, current_attribute)
+                            if type_index is not None:
+                                _index_attribute(type_index, current_attribute)
                         else:
                             folded = False
                             try:
-                                if current_type_id is not None and _hashable(
-                                    current_type_id
-                                ):
+                                if indexed:
                                     # exactly one merged attribute has it
                                     candidates = type_index[current_type_id]
                                 else:
@@ -554,7 +569,8 @@ def mergeDicts(dcurrent, dmerged):
                                 # never silently drop a contribution: if the
                                 # fold did not happen, keep the attribute
                                 mv.append(current_attribute)
-                                _index_attribute(type_index, current_attribute)
+                                if type_index is not None:
+                                    _index_attribute(type_index, current_attribute)
 
                 # upstream returned here until Relay PR #922, abandoning
                 # every key it had not reached yet

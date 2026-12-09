@@ -3,7 +3,10 @@ fast must give the same answers as the full passes they stand in for."""
 
 import copy
 
+import pytest
+
 from shepherd_utils.ars import blocklist
+from shepherd_utils.ars import merge as merge_mod
 from shepherd_utils.ars.merge import mergeDicts
 
 
@@ -15,7 +18,18 @@ def test_list_union_keeps_the_current_lists_order():
     assert merged["ids"] == ["b", "d", "c", "a"]
 
 
-def test_attributes_appended_in_one_merge_are_seen_by_later_ones():
+@pytest.fixture(params=["scan", "index"])
+def attribute_lookup(request, monkeypatch):
+    """Run an attributes test both ways: scanning (short lists) and through
+    the type-id index (long ones)."""
+    if request.param == "index":
+        monkeypatch.setattr(merge_mod, "_ATTRIBUTE_INDEX_MIN_WORK", 0)
+    else:
+        monkeypatch.setattr(merge_mod, "_ATTRIBUTE_INDEX_MIN_WORK", 10**9)
+    return request.param
+
+
+def test_attributes_appended_in_one_merge_are_seen_by_later_ones(attribute_lookup):
     """The type-id index is kept up to date as attributes are appended: the
     second incoming attribute of a type folds into the first, exactly as
     when the merged list was rescanned for every attribute."""
@@ -40,7 +54,7 @@ def test_attributes_appended_in_one_merge_are_seen_by_later_ones():
     ]
 
 
-def test_attribute_values_of_objects_dedupe():
+def test_attribute_values_of_objects_dedupe(attribute_lookup):
     merged = {"attributes": [{"attribute_type_id": "p", "value": [{"b": 1, "a": 2}]}]}
     mergeDicts(
         {"attributes": [{"attribute_type_id": "p", "value": [{"a": 2, "b": 1}, {}]}]},
