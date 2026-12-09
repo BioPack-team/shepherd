@@ -43,7 +43,7 @@ import httpx
 from opentelemetry.propagate import extract, inject
 from opentelemetry.trace import Status, StatusCode, get_current_span
 
-from shepherd_utils import arax_normalization, arax_tuning
+from shepherd_utils import arax_normalization, arax_tuning, arax_xcrg_patches
 from shepherd_utils.arax_progress import finish_progress, push_progress
 from shepherd_utils.arax_tracing import instrument_arax
 from shepherd_utils.config import settings
@@ -584,6 +584,7 @@ def arax_query_task(
         response = None
         with arax_tuning.query_tuning(query) as switches:
             gc_stats = {}
+            arax_xcrg_patches.reset()
             try:
                 with arax_tuning.query_gc(own_process=in_pool_child) as gc_stats:
                     with arax_normalization.query_mode(query) as normalization:
@@ -628,6 +629,8 @@ def _record_tuning(span, switches: dict, gc_stats: dict) -> None:
         arax_tuning.add_remaining("gc_during_query", collect_ms / 1000)
         span.set_attribute("arax.gc.deferred_collect_ms", collect_ms)
     arax_tuning.set_span_attributes(span, {**switches, "gc_during_query": gc_on})
+    for key, value in arax_xcrg_patches.stats().items():
+        span.set_attribute(key, value)
     span.set_attribute("arax.gc.collections", gc_stats.get("collections", 0))
     span.set_attribute("arax.gc.pause_ms", gc_stats.get("pause_ms", 0.0))
 

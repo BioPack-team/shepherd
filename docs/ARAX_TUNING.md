@@ -51,6 +51,8 @@ On every in-process query's `arax.query` span:
 | `arax.tuning.<switch>` | Whether the switch was on for this query. |
 | `arax.tuning.<switch>.cost_ms` | Time the behaviour took in this query. 0 when off, and 0 when on but idle (a cached KP list). |
 | `arax.tuning.<switch>.remaining_ms` | With the switch off, time its replacement took: the catch-up collection for `gc_during_query`, the patched functions for `xcrg_unpatched`. 0 otherwise. |
+| `arax.xcrg.<function>.calls`, `.ms` | For an xCRG query, in either mode: calls of and time in each of the five functions (`filter`, `merge`, `copy_edge`, `edge_bindings`, `ngd_score`). They add up to the switch's `cost_ms` or `remaining_ms`. |
+| `arax.xcrg.ngd.*` | With `xcrg_unpatched` off: what the NGD lookups met. `rows` and `row_chars` read; how each lookup was answered (`from_text`, `not_named`, `no_row`, `from_cache`, `package_parse`), and `reverse` lookups of the pinned node's row; time in SQLite (`sql_ms`), in the package's parse of an unexpected row (`package_parse_ms`) and in reverse lookups (`reverse_ms`). |
 | `arax.gc.collections`, `arax.gc.pause_ms` | Collector passes during the query and their total time (`pause_ms` is `gc_during_query`'s cost). |
 | `arax.gc.deferred_collect_ms` | With the collector off: the one collection after the response is saved. Inside the span, so it is part of the query's recorded time. |
 

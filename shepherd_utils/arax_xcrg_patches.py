@@ -61,6 +61,10 @@ logger = logging.getLogger(__name__)
 
 _installed = False
 _depth = 0
+# This query's calls and seconds per replaced function (in either mode), and
+# what the NGD reader met: for the query's span (``stats``)
+_stats: dict[str, list] = {}
+_ngd: dict[str, float] = {}
 
 _NUMBER = r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
 
@@ -89,31 +93,65 @@ def install() -> bool:
 
     for name in ("_filter_inferred_response", "_filter_direct_response"):
         original = getattr(retriever, name)
-        setattr(retriever, name, _switched(original, _shallow(retriever, original)))
+        setattr(
+            retriever,
+            name,
+            _switched("filter", original, _shallow(retriever, original)),
+        )
 
     for name in ("merge_retriever_nodes", "merge_retriever_edges"):
         original = getattr(runner, name)
-        setattr(runner, name, _switched(original, _merge_by_reference(runner)))
+        setattr(runner, name, _switched("merge", original, _merge_by_reference(runner)))
 
     original = runner.copy_retriever_edge_and_nodes
     runner.copy_retriever_edge_and_nodes = _switched(
-        original, _shallow(runner, original)
+        "copy_edge", original, _shallow(runner, original)
     )
 
     original = trapi.get_edge_bindings
-    trapi.get_edge_bindings = _switched(original, _shallow(trapi, original))
+    trapi.get_edge_bindings = _switched(
+        "edge_bindings", original, _shallow(trapi, original)
+    )
 
     original = ngd.get_ngd_score
-    switched = _switched(original, _ngd_score_from_text(ngd, original))
+    switched = _switched("ngd_score", original, _ngd_score_from_text(ngd, original))
     ngd.get_ngd_score = switched
     ranking.get_ngd_score = switched  # imported by name there
     _installed = True
     return True
 
 
-def _switched(original, replacement):
+def reset() -> None:
+    """Start a query's counts from zero."""
+    _stats.clear()
+    _ngd.clear()
+
+
+def stats() -> dict[str, float]:
+    """Where the time in the replaced functions went in this query, as span
+    attributes: per function ``arax.xcrg.<function>.calls`` / ``.ms`` (in
+    either mode), and with the replacements running, ``arax.xcrg.ngd.*``:
+    rows read and their size, how each lookup was answered (``from_text``,
+    ``not_named``, ``no_row``, ``from_cache``, ``package_parse``,
+    ``reverse``) and the time in SQLite (``sql_ms``) and in the package's own
+    parse (``package_parse_ms``, ``reverse_ms``)."""
+    out: dict[str, float] = {}
+    for label, (calls, seconds) in _stats.items():
+        out[f"arax.xcrg.{label}.calls"] = calls
+        out[f"arax.xcrg.{label}.ms"] = seconds * 1000
+    for key, value in _ngd.items():
+        out[f"arax.xcrg.ngd.{key}"] = value * 1000 if key.endswith("_ms") else value
+    return out
+
+
+def _count(key: str, amount: float = 1) -> None:
+    _ngd[key] = _ngd.get(key, 0) + amount
+
+
+def _switched(label: str, original, replacement):
     """The package's function while the switch is on, the replacement while
-    it is off; the outermost call's time goes to the switch either way."""
+    it is off; the outermost call's time goes to the switch either way, and
+    to the function's own count (``stats``)."""
 
     def function(*args, **kwargs):
         global _depth
@@ -127,6 +165,9 @@ def _switched(original, replacement):
         finally:
             _depth -= 1
             elapsed = time.perf_counter() - started
+            entry = _stats.setdefault(label, [0, 0.0])
+            entry[0] += 1
+            entry[1] += elapsed
             if on:
                 arax_tuning.add_cost(SWITCH, elapsed)
             else:
@@ -175,25 +216,33 @@ def _ngd_score_from_text(ngd, original):
         """``curie``'s NGD to ``other``, read from its row's text: (True,
         score or None), or (False, None) when the package has to parse it."""
         if curie in ngd._NGD_NEIGHBOR_CACHE:
+            _count("from_cache")
             return True, ngd._NGD_NEIGHBOR_CACHE[curie].get(other)
         if not other.isascii() or '"' in other or "\\" in other:
             return False, None
         connection = ngd.get_ngd_connection(ctx.ngd_db_file, ctx.reporter)
         if connection is None:
             return False, None
+        started = time.perf_counter()
         try:
             row = connection.execute(
                 "SELECT ngd FROM curie_ngd WHERE curie = ?", (curie,)
             ).fetchone()
         except Exception:
             return False, None
+        finally:
+            _count("sql_ms", time.perf_counter() - started)
         if row is None:
+            _count("no_row")
             return True, None
         text = row[0]
         if not isinstance(text, str):
             return False, None
+        _count("rows")
+        _count("row_chars", len(text))
         named = text.count(f'"{other}"')
         if not named:
+            _count("not_named")
             return True, None
         # ["<neighbor>", <score>, ...], in either JSON spacing
         scores = re.findall(
@@ -206,6 +255,7 @@ def _ngd_score_from_text(ngd, original):
             # The package keeps the last valid entry for a neighbor
             if math.isfinite(value) and value > 0.0:
                 found = value
+        _count("from_text")
         return True, found
 
     def get_ngd_score(ctx, curie_a, curie_b):
@@ -213,12 +263,22 @@ def _ngd_score_from_text(ngd, original):
             return None
         known, score = score_in_row(ctx, curie_a, curie_b)
         if not known:
-            return original(ctx, curie_a, curie_b)
+            _count("package_parse")
+            started = time.perf_counter()
+            try:
+                return original(ctx, curie_a, curie_b)
+            finally:
+                _count("package_parse_ms", time.perf_counter() - started)
         if score is not None:
             return score
         # The other way round. For the query's pinned node this is one row for
         # every answer: the package parses it once and keeps it in its cache
-        reverse = ngd.get_ngd_neighbors(ctx.ngd_db_file, ctx.reporter, curie_b)
+        _count("reverse")
+        started = time.perf_counter()
+        try:
+            reverse = ngd.get_ngd_neighbors(ctx.ngd_db_file, ctx.reporter, curie_b)
+        finally:
+            _count("reverse_ms", time.perf_counter() - started)
         if reverse:
             return reverse.get(curie_a)
         return None

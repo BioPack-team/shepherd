@@ -266,6 +266,31 @@ def test_the_patched_answer_is_the_packages(mocker, databases):
     assert patched == unpatched
 
 
+def test_a_run_records_where_the_replaced_functions_time_went(mocker, databases):
+    arax_xcrg_patches.reset()
+    _run(mocker, databases, ON)
+    unpatched = arax_xcrg_patches.stats()
+    arax_xcrg_patches.reset()
+    _run(mocker, databases, OFF)
+    patched = arax_xcrg_patches.stats()
+
+    for label in ("filter", "merge", "copy_edge", "edge_bindings", "ngd_score"):
+        assert patched[f"arax.xcrg.{label}.calls"] > 0
+        assert (
+            patched[f"arax.xcrg.{label}.calls"] == unpatched[f"arax.xcrg.{label}.calls"]
+        )
+        assert patched[f"arax.xcrg.{label}.ms"] >= 0
+    # only the replacement looks inside the NGD lookups
+    assert not any(key.startswith("arax.xcrg.ngd.") for key in unpatched)
+    answered = sum(
+        patched.get(f"arax.xcrg.ngd.{how}", 0)
+        for how in ("from_text", "not_named", "no_row", "from_cache", "package_parse")
+    )
+    assert answered == patched["arax.xcrg.ngd_score.calls"]
+    assert patched["arax.xcrg.ngd.from_text"] > 0
+    assert patched["arax.xcrg.ngd.sql_ms"] >= 0
+
+
 def test_a_patched_run_leaves_the_retriever_answers_as_they_came(mocker, databases):
     """Shallow copies share objects with the Retriever answers; nothing the
     package does afterwards may change one in place."""

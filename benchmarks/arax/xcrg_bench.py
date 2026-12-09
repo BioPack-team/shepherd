@@ -417,6 +417,7 @@ def main():
             if a.gc == "off":
                 gc.disable()
             cpu0, wall0 = time.process_time(), time.perf_counter()
+            arax_xcrg_patches.reset()
             with arax_tuning.query_tuning(tuning):
                 answer = xcrg.run_query(
                     query=json.loads(json.dumps(QUERY)),
@@ -452,6 +453,13 @@ def main():
                 f"rss={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024}MB sha={d['message_sha']}"
             )
             print("  xcrg_unpatched cost_ms=%.0f remaining_ms=%.0f" % switch_ms)
+            print(
+                "  "
+                + "  ".join(
+                    f"{k.removeprefix('arax.xcrg.')}={v:.0f}"
+                    for k, v in arax_xcrg_patches.stats().items()
+                )
+            )
             if a.dump:
                 with open(a.dump, "w") as f:
                     json.dump(answer, f, sort_keys=True)
