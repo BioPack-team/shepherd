@@ -70,7 +70,9 @@ def env(mocker, redis_mock):
         "agent": "ara-shepherd-aragorn",
         "ref": parent_pk,
         "result_count": 2,
-        "params": {"query_type": "standard"},
+        # most of these tests exercise the validating path, which a query
+        # now has to ask for (ars_validate_responses is off by default)
+        "params": {"query_type": "standard", "validate": True},
     }
     parent_row = {
         "id": parent_pk,
@@ -247,6 +249,42 @@ async def test_premerge_validate_false_skips_validation(env, redis_mock):
     await pm.ars_premerge(_task(env), LOGGER)
     assert _final_status_update(env)["status"] == "D"
     assert len(await _merge_tasks()) == 1
+
+
+async def test_premerge_skips_validation_by_default(env, redis_mock, mocker):
+    """A query that sends no ``validate`` flag is not validated while
+    ars_validate_responses is off (the default): an invalid response is
+    merged as sent, as upstream now does."""
+    mocker.patch.object(pm.settings, "ars_validate_responses", False)
+    env["child_row"]["params"] = {"query_type": "standard"}
+    del env["data"]["message"]["results"][0]["node_bindings"]  # would fail
+
+    await pm.ars_premerge(_task(env), LOGGER)
+    assert _final_status_update(env)["status"] == "D"
+    assert len(await _merge_tasks()) == 1
+
+
+async def test_premerge_setting_validates_queries_without_a_flag(
+    env, redis_mock, mocker
+):
+    """With ars_validate_responses on, a query that sends no flag is
+    validated, so an invalid response ends E/422."""
+    mocker.patch.object(pm.settings, "ars_validate_responses", True)
+    env["child_row"]["params"] = {"query_type": "standard"}
+    del env["data"]["message"]["results"][0]["node_bindings"]
+
+    await pm.ars_premerge(_task(env), LOGGER)
+    assert _final_status_update(env)["code"] == 422
+    assert await _merge_tasks() == []
+
+
+@pytest.mark.parametrize("setting", [True, False])
+def test_query_flag_wins_over_the_setting(mocker, setting):
+    mocker.patch.object(pm.settings, "ars_validate_responses", setting)
+    assert pm._do_validate({"params": {"validate": True}}) is True
+    assert pm._do_validate({"params": {"validate": False}}) is False
+    assert pm._do_validate({"params": {}}) is setting
+    assert pm._do_validate({}) is setting
 
 
 def _has_null(obj):

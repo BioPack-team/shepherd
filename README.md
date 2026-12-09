@@ -29,7 +29,8 @@ use, rather than being re-derived here:
   `logs`) and with nulls and forbidden empties already pruned. When the
   response is delivered the envelope is added -- by `finish_query` directly
   on the stored bytes, without decoding the response.
-- **The ARS port** validates ARA responses with TOM's 2.0 models.
+- **The ARS port** validates ARA responses with TOM's 2.0 models, when a
+  query asks (or `ARS_VALIDATE_RESPONSES` is set).
 
 What changed for clients coming from TRAPI 1.x:
 
@@ -315,8 +316,13 @@ Shepherd also hosts a port of the NCATS Translator ARS
 `get_status` surface the Translator UI uses, backed by five workers
 (`ars_fanout`, `ars_premerge`, `ars_merge`, `ars_watchdog`, `ars_notify`)
 on the shared Redis Streams fabric instead of Celery/RabbitMQ, and `ars_*`
-Postgres tables instead of MySQL. `ars_premerge` validates each ARA response
-in a process pool; `ars_merge` folds each validated response into the
+Postgres tables instead of MySQL. `ars_premerge` prepares each ARA response
+in a process pool and validates it against TRAPI 2.0 only when asked: a
+submit's top-level `"validate": true` (or `false`) decides for that query,
+and `ARS_VALIDATE_RESPONSES` (default `false`; set it on the server and on
+`ars_premerge` alike) is the default for queries that send neither. An
+invalid response to a validated query ends its child E/422; otherwise
+responses merge as sent, as upstream now does. `ars_merge` folds each response into the
 query's merged message and post-processes the new version in the same
 pool child, draining every response that is ready for a query under one
 lock (the merge_message worker's pattern). Node annotation runs the

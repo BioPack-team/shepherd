@@ -14,7 +14,9 @@ The premerge stages, in order (``_premerge_stages``):
   - explicit nulls are stripped (TRAPI 2.0 has none) and, when there were
     any, reported as a WARNING on the query -- the first step of removing
     the stage (see ``_strip_and_report_nulls``)
-  - when validating: the response is validated, as sent. Upstream no
+  - when validating (the query's ``validate`` flag, else the
+    ``ars_validate_responses`` setting, off by default): the response is
+    validated, as sent. Upstream no
     longer runs pre_merge_process (score normalization) or
     remove_phantom_support_graphs here (Relay PR #898), and neither does
     the port
@@ -97,6 +99,7 @@ from shepherd_utils.ars.premerge import (
 )
 from shepherd_utils.ars.statuses import coerce_status
 from shepherd_utils.ars.trapi import count_stripped_nulls, validate
+from shepherd_utils.ars.validation import validation_requested
 from shepherd_utils.broker import add_task, mark_task_as_complete
 from shepherd_utils.config import settings
 from shepherd_utils.query_errors import (
@@ -289,9 +292,9 @@ def _annotate_for(agent_name) -> bool:
 
 
 def _do_validate(mesg) -> bool:
-    """upstream's ``params.validate`` switch: validate unless it is falsy."""
-    params = mesg.get("params") or {}
-    return not ("validate" in params.keys() and not params["validate"])
+    """upstream's ``params.validate`` switch when the query sent one, else
+    the ``ars_validate_responses`` setting (off by default)."""
+    return validation_requested(mesg.get("params") or {})
 
 
 async def _run_premerge_in_pool(
