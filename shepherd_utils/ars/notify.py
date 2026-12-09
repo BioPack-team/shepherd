@@ -1,11 +1,12 @@
 """Subscriber notifications.
 
-Ported from NCATSTranslator/Relay @ 84a66c1:
+Ported from NCATSTranslator/Relay @ 4d38cd2:
   - models.py Message.notify_subscribers: 'D'/'E' parents override any custom
     event fields with admin/ars_error, and stats attach when the message has
     a result_count.
   - signals.py message_post_save: last_merged_completed carries the final
-    merged version's ``results_stat`` (``merged_result_stat``).
+    merged version's ``results_count`` and ``aux_graph_count``
+    (``merged_counts``, Relay PR #904; before it, ``results_stat``).
   - tasks.py notify_subscribers_task / notify_one_client_task: the payload
     base {pk, timestamp, code}, the last_merged_completed code forcing, and
     the per-client HMAC-signed delivery happen in the ars_notify worker; this
@@ -115,22 +116,38 @@ async def notify_subscribers(
         logger.error(f"Failed to enqueue notification for {message_row['id']}: {e}")
 
 
-async def merged_result_stat(
+async def merged_counts(
     parent_row: Dict[str, Any], logger: logging.Logger
-) -> Optional[Dict[str, Any]]:
-    """The ``result_stat`` of the parent's final merged version, for
-    ``last_merged_completed``'s ``results_stat`` (Relay PR #899): the
-    summary statistics of its results' confidences. None when the version
-    or its row can't be read."""
+) -> Dict[str, Optional[int]]:
+    """``last_merged_completed``'s ``results_count`` and ``aux_graph_count``
+    (Relay PR #904): how many results and auxiliary graphs the parent's
+    final merged version holds, read from its payload as upstream does (a
+    component that is absent or of the wrong type counts 0). Both are None
+    when the version or its payload can't be read, where upstream would
+    have raised out of its completion handler."""
+    unread = {"results_count": None, "aux_graph_count": None}
     merged_pk = parent_row.get("merged_version")
     if merged_pk is None:
-        return None
+        return unread
     try:
-        merged = await ars_db.get_message_row(merged_pk)
+        data = await ars_db.load_message_data(merged_pk, logger)
     except Exception as e:
         logger.warning(f"Could not read merged version {merged_pk}: {e}")
-        return None
-    return merged.get("result_stat") if merged is not None else None
+        return unread
+    if not isinstance(data, dict):
+        logger.warning(f"Merged version {merged_pk} has no payload to count")
+        return unread
+    message = data.get("message")
+    if not isinstance(message, dict):
+        message = {}
+    results = message.get("results")
+    auxiliary_graphs = message.get("auxiliary_graphs")
+    return {
+        "results_count": len(results) if isinstance(results, list) else 0,
+        "aux_graph_count": (
+            len(auxiliary_graphs) if isinstance(auxiliary_graphs, dict) else 0
+        ),
+    }
 
 
 def _has_real_merge(message_row: Dict[str, Any]) -> bool:
@@ -176,7 +193,7 @@ async def replay_completion(
                 "event_type": "last_merged_completed",
                 "complete": True,
                 "merged_versions_list": message_row.get("merged_versions_list") or [],
-                "results_stat": await merged_result_stat(message_row, logger),
+                **await merged_counts(message_row, logger),
             },
             logger,
             client_pk=client_pk,

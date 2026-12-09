@@ -6,23 +6,19 @@
       "decorate/no_primary": "deviation 21: the ARS no longer stamps its ARA's infores on edge sources (upstream's decorate_edges_with_infores); the edge is left as sent and reported (edges_missing_infores, recorded as missing_infores); upstream raised UnboundLocalError here (has_primary was only ever assigned inside the loop), and the port used to append a primary_knowledge_source for itself instead",
       "decorate/no_sources_key": "deviation 21: the ARS no longer stamps its ARA's infores on edge sources (upstream's decorate_edges_with_infores); the edge is left as sent and reported (edges_missing_infores, recorded as missing_infores)",
       "decorate/none_inforesid": "deviation 21: the ARS no longer stamps its ARA's infores on edge sources (upstream's decorate_edges_with_infores); the edge is left as sent and reported (edges_missing_infores, recorded as missing_infores)",
-      "merge_ba.message.knowledge_graph.edges.e1.qualifiers": "upstream returned out of mergeDicts' attributes branch, abandoning every key it had not reached yet -- here, qualifiers",
       "merge_pipeline_ab.message.knowledge_graph.edges.e3.sources": "deviation 21: upstream's pre_merge_process stamped infores:aragorn on e3 (its sources named only infores:ctd); the port leaves the edge as sent and reports it",
-      "merge_pipeline_ab.message.results.1.analyses.0": "as premerged_inputs.arax.message.results.1.analyses.0, carried through the merge",
       "mergedicts/attributes_unhashable_dict_values": "upstream deduped the merged value list with set(), which raises on a list of objects; the generic except swallowed it, the break never ran, and the current agent's values were dropped from the attribute entirely",
-      "mergedicts/node_bindings": "upstream's else hung off the for, so current-only bindings were dropped (all but the last, into a map it never wrote back); the port unions them per query-graph node",
       "mergedicts/qualifier_lists_conflicting_values": "TRAPI 2.0 port: a conflict on a single-valued TRAPI member (Qualifier.qualifier_value, Edge.knowledge_level / agent_type / predicate, ...) keeps the first value (dcurrent: in the ARS fold, the one earlier merged versions already served), except that a provided knowledge_level / agent_type beats not_provided -- instead of upstream's [merged, current] list, which is not a valid 2.0 string (merge._resolve_scalar_conflict)",
       "mergedicts/qualifier_lists_disjoint_types": "TRAPI 2.0 port: as mergedicts/qualifier_lists_conflicting_values (the object_direction_qualifier values conflict)",
       "mergedicts/unhashable_lists_concat": "upstream keyed a list of objects on resource_id / qualifier_type_id and dropped every object carrying neither -- from both sides, since it replaced the merged list with the keyed map's values -- so such a list merged to []",
       "premerged_inputs.aragorn.message.knowledge_graph.edges.e3.sources": "deviation 21: upstream's pre_merge_process stamped infores:aragorn on e3 (its sources named only infores:ctd); the port leaves the edge as sent and reports it",
-      "premerged_inputs.arax.message.results.1.analyses.0": "TRAPI 2.0 has no null score: the 1.5 corpus's `score: null` translates to an absent score (and premerge strips any null an ARA sends), so normalizeScores has no null to coerce to 0 and the analysis stays unscored (upstream wrote `score: 0`)",
       "scores/empty_analyses_list": "TRAPI 2.0 port: as scores/missing_analyses_key -- a result with no analyses is skipped, not a reason to abandon the batch",
       "scores/missing_analyses_key": "TRAPI 2.0 port: Result.analyses is optional in 2.0, so a result without analyses is skipped by normalizeScores / ScoreStatCalc rather than aborting the whole batch (upstream, 1.5: analyses required, batch abandoned with 'Results dont have the required fields')",
       "scores/mixed": "upstream popped one rank per result while ranking only the score-bearing ones, so a mixed corpus raised IndexError after misassigning the ranks it did hand out; the port assigns each rank to the result it was computed from"
     },
-    "note": "Relay @ 84a66c183a8ac97556b7d9030d610b4d107269ac ran on the TRAPI 1.5 corpus (goldens_trapi15.json); this file is its TRAPI 2.0 translation (upconvert_goldens.py). The entries below are recorded from the Shepherd port instead, each for the reason given."
+    "note": "Relay @ 4d38cd2e9b3e1903b2e651aba0ed611cb8371016 ran on the TRAPI 2.0 corpus (generate_goldens.py; Relay speaks TRAPI 2.0 since PR #922). validate and _trapi2_verdicts are carried forward from the TRAPI 1.5 era (goldens_trapi15.json, Relay @ 84a66c183a8ac97556b7d9030d610b4d107269ac), as Relay no longer validates. The entries below are recorded from the Shepherd port instead, each for the reason given."
   },
-  "_relay_commit": "84a66c183a8ac97556b7d9030d610b4d107269ac",
+  "_relay_commit": "4d38cd2e9b3e1903b2e651aba0ed611cb8371016",
   "_trapi2_verdicts": {
     "kg_missing_edges": "KnowledgeGraph.edges is optional in TRAPI 2.0 (TOM's KnowledgeGraph); 1.5 required it",
     "pathfinder_qg_with_edges": "QueryGraph.edges has minProperties 1 in TRAPI 2.0, so the empty edges object beside the paths is invalid; 1.5's PathfinderQueryGraph arm ignored it"
@@ -1381,7 +1377,7 @@
     {
       "name": "none_merged",
       "output": {
-        "a": null
+        "a": 5
       }
     },
     {
@@ -2235,12 +2231,12 @@
         {
           "level": "DEBUG",
           "message": "Removed the following bad nodes: ['blocked two', 'blocked one']",
-          "timestamp": "11:26:24"
+          "timestamp": "2026-12-08T13:59:23.131Z"
         },
         {
           "level": "DEBUG",
-          "message": "Removed the following counts: {'nodes': 2, 'edges': 3, 'results': 2, 'auxiliary_graphs': 1, 'analyses': 4}",
-          "timestamp": "11:26:24"
+          "message": "Removed the following counts: {'nodes': 2, 'edges': 3, 'results': 2, 'auxiliary_graphs': 1, 'analyses': 3}",
+          "timestamp": "2026-12-08T13:59:23.131Z"
         }
       ],
       "message": {
@@ -2858,7 +2854,14 @@
           ]
         }
       ],
-      "stat": {}
+      "stat": {},
+      "stat_child": {
+        "maximum": 0.9,
+        "mean": 0.625,
+        "median": 0.7,
+        "minimum": 0.2,
+        "stdev": 0.3403429642777023
+      }
     },
     {
       "name": "missing_analyses_key",
@@ -2875,12 +2878,14 @@
           "node_bindings": {}
         }
       ],
-      "stat": {}
+      "stat": {},
+      "stat_child": {}
     },
     {
       "name": "empty",
       "normalized": [],
-      "stat": {}
+      "stat": {},
+      "stat_child": {}
     },
     {
       "name": "single",
@@ -2894,7 +2899,8 @@
           "normalized_score": 100.0
         }
       ],
-      "stat": {}
+      "stat": {},
+      "stat_child": {}
     },
     {
       "name": "empty_analyses_list",
@@ -2911,7 +2917,8 @@
           "analyses": []
         }
       ],
-      "stat": {}
+      "stat": {},
+      "stat_child": {}
     },
     {
       "name": "with_confidence",
@@ -2985,6 +2992,13 @@
         "median": 0.5,
         "minimum": 0.2,
         "stdev": 0.30000000000000004
+      },
+      "stat_child": {
+        "maximum": 0.8,
+        "mean": 0.5333333333333333,
+        "median": 0.55,
+        "minimum": 0.2,
+        "stdev": 0.21602468994692867
       }
     }
   ],
@@ -3295,7 +3309,7 @@
       "summary": {
         "applied": true,
         "c_value": 40,
-        "matched_results": 2,
+        "matched_results": 1,
         "ranker_sources": [
           "infores:shepherd-aragorn"
         ],
@@ -3334,30 +3348,6 @@
               "node_bindings": {
                 "n0": {
                   "ids": [
-                    "X:b"
-                  ]
-                },
-                "n1": {
-                  "ids": [
-                    "Y:1",
-                    "Y:2"
-                  ]
-                }
-              },
-              "tag": "B",
-              "rrf_score": 0.020930232558139535,
-              "rrf_rank": 2,
-              "rrf_ranker_ranks": {
-                "infores:shepherd-aragorn": 3
-              },
-              "rrf_ranker_contributions": {
-                "infores:shepherd-aragorn": 0.020930232558139535
-              }
-            },
-            {
-              "node_bindings": {
-                "n0": {
-                  "ids": [
                     "X:a"
                   ]
                 },
@@ -3369,7 +3359,27 @@
               },
               "tag": "A",
               "rrf_score": 0.0,
-              "rrf_rank": 3,
+              "rrf_rank": 2,
+              "rrf_ranker_ranks": {},
+              "rrf_ranker_contributions": {}
+            },
+            {
+              "node_bindings": {
+                "n0": {
+                  "ids": [
+                    "X:b"
+                  ]
+                },
+                "n1": {
+                  "ids": [
+                    "Y:1",
+                    "Y:2"
+                  ]
+                }
+              },
+              "tag": "B",
+              "rrf_score": 0.0,
+              "rrf_rank": 2,
               "rrf_ranker_ranks": {},
               "rrf_ranker_contributions": {}
             }
@@ -3625,6 +3635,508 @@
         "message": {
           "results": []
         }
+      }
+    }
+  ],
+  "ranker_fusion_trapi15": [
+    {
+      "name": "basic",
+      "output": {
+        "message": {
+          "results": [
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:b"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "rrf_rank": 1,
+              "rrf_ranker_contributions": {
+                "infores:shepherd-aragorn": 0.021951219512195124,
+                "infores:shepherd-arax": 0.002380952380952381
+              },
+              "rrf_ranker_ranks": {
+                "infores:shepherd-aragorn": 1,
+                "infores:shepherd-arax": 2
+              },
+              "rrf_score": 0.024332171893147507,
+              "tag": "B"
+            },
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:a"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "rrf_rank": 2,
+              "rrf_ranker_contributions": {
+                "infores:shepherd-aragorn": 0.02142857142857143
+              },
+              "rrf_ranker_ranks": {
+                "infores:shepherd-aragorn": 2
+              },
+              "rrf_score": 0.02142857142857143,
+              "tag": "A"
+            },
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:c"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "rrf_rank": 3,
+              "rrf_ranker_contributions": {
+                "infores:shepherd-arax": 0.0024390243902439024
+              },
+              "rrf_ranker_ranks": {
+                "infores:shepherd-arax": 1
+              },
+              "rrf_score": 0.0024390243902439024,
+              "tag": "C"
+            },
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:d"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "rrf_rank": 4,
+              "rrf_ranker_contributions": {},
+              "rrf_ranker_ranks": {},
+              "rrf_score": 0.0,
+              "tag": "D"
+            },
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:e"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "rrf_rank": 4,
+              "rrf_ranker_contributions": {},
+              "rrf_ranker_ranks": {},
+              "rrf_score": 0.0,
+              "tag": "E"
+            }
+          ]
+        }
+      },
+      "summary": {
+        "applied": true,
+        "c_value": 40,
+        "matched_results": 3,
+        "ranker_sources": [
+          "infores:shepherd-aragorn",
+          "infores:shepherd-arax"
+        ],
+        "result_count": 5,
+        "weights": {
+          "infores:shepherd-aragorn": 0.9,
+          "infores:shepherd-arax": 0.1
+        }
+      }
+    },
+    {
+      "name": "duplicates_and_set_keys",
+      "output": {
+        "message": {
+          "results": [
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:c"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "rrf_rank": 1,
+              "rrf_ranker_contributions": {
+                "infores:shepherd-aragorn": 0.021951219512195124
+              },
+              "rrf_ranker_ranks": {
+                "infores:shepherd-aragorn": 1
+              },
+              "rrf_score": 0.021951219512195124,
+              "tag": "C"
+            },
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:a"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "rrf_rank": 2,
+              "rrf_ranker_contributions": {},
+              "rrf_ranker_ranks": {},
+              "rrf_score": 0.0,
+              "tag": "A"
+            },
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:b"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  },
+                  {
+                    "attributes": [],
+                    "id": "Y:2"
+                  }
+                ]
+              },
+              "rrf_rank": 2,
+              "rrf_ranker_contributions": {},
+              "rrf_ranker_ranks": {},
+              "rrf_score": 0.0,
+              "tag": "B"
+            }
+          ]
+        }
+      },
+      "summary": {
+        "applied": true,
+        "c_value": 40,
+        "matched_results": 1,
+        "ranker_sources": [
+          "infores:shepherd-aragorn"
+        ],
+        "result_count": 3,
+        "weights": {
+          "infores:shepherd-aragorn": 0.9
+        }
+      }
+    },
+    {
+      "name": "equal_weights_ties",
+      "output": {
+        "message": {
+          "results": [
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:a"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "rrf_rank": 1,
+              "rrf_ranker_contributions": {
+                "infores:shepherd-aragorn": 0.25,
+                "infores:shepherd-arax": 0.5
+              },
+              "rrf_ranker_ranks": {
+                "infores:shepherd-aragorn": 2,
+                "infores:shepherd-arax": 1
+              },
+              "rrf_score": 0.75,
+              "tag": "A"
+            },
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:b"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "rrf_rank": 1,
+              "rrf_ranker_contributions": {
+                "infores:shepherd-aragorn": 0.5,
+                "infores:shepherd-arax": 0.25
+              },
+              "rrf_ranker_ranks": {
+                "infores:shepherd-aragorn": 1,
+                "infores:shepherd-arax": 2
+              },
+              "rrf_score": 0.75,
+              "tag": "B"
+            },
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:c"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "rrf_rank": 3,
+              "rrf_ranker_contributions": {},
+              "rrf_ranker_ranks": {},
+              "rrf_score": 0.0,
+              "tag": "C"
+            },
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:d"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "rrf_rank": 3,
+              "rrf_ranker_contributions": {},
+              "rrf_ranker_ranks": {},
+              "rrf_score": 0.0,
+              "tag": "D"
+            }
+          ]
+        }
+      },
+      "summary": {
+        "applied": true,
+        "c_value": 0,
+        "matched_results": 2,
+        "ranker_sources": [
+          "infores:shepherd-aragorn",
+          "infores:shepherd-arax"
+        ],
+        "result_count": 4,
+        "weights": {
+          "infores:shepherd-aragorn": 0.5,
+          "infores:shepherd-arax": 0.5
+        }
+      }
+    },
+    {
+      "name": "unweighted_source_and_empty_bindings",
+      "output": {
+        "message": {
+          "results": [
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:b"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "rrf_rank": 1,
+              "rrf_ranker_contributions": {
+                "infores:shepherd-arax": 0.0024390243902439024
+              },
+              "rrf_ranker_ranks": {
+                "infores:shepherd-arax": 1
+              },
+              "rrf_score": 0.0024390243902439024,
+              "tag": "B"
+            },
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:a"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "rrf_rank": 2,
+              "rrf_ranker_contributions": {},
+              "rrf_ranker_ranks": {},
+              "rrf_score": 0.0,
+              "tag": "A"
+            },
+            {
+              "node_bindings": {},
+              "rrf_rank": 2,
+              "rrf_ranker_contributions": {},
+              "rrf_ranker_ranks": {},
+              "rrf_score": 0.0,
+              "tag": "empty"
+            }
+          ]
+        }
+      },
+      "summary": {
+        "applied": true,
+        "c_value": 40,
+        "matched_results": 1,
+        "ranker_sources": [
+          "infores:shepherd-arax"
+        ],
+        "result_count": 3,
+        "weights": {
+          "infores:shepherd-arax": 0.1
+        }
+      }
+    },
+    {
+      "name": "no_matching_results",
+      "output": {
+        "message": {
+          "results": [
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:a"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "tag": "A"
+            }
+          ]
+        }
+      },
+      "summary": {
+        "applied": false,
+        "reason": "no_matching_results"
+      }
+    },
+    {
+      "name": "only_unweighted_sources",
+      "output": {
+        "message": {
+          "results": [
+            {
+              "node_bindings": {
+                "n0": [
+                  {
+                    "attributes": [],
+                    "id": "X:a"
+                  }
+                ],
+                "n1": [
+                  {
+                    "attributes": [],
+                    "id": "Y:1"
+                  }
+                ]
+              },
+              "tag": "A"
+            }
+          ]
+        }
+      },
+      "summary": {
+        "applied": false,
+        "reason": "missing_ranker_results"
+      }
+    },
+    {
+      "name": "no_results",
+      "output": {
+        "message": {
+          "results": []
+        }
+      },
+      "summary": {
+        "applied": false,
+        "reason": "missing_results"
       }
     }
   ]

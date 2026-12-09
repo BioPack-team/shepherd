@@ -12,9 +12,19 @@ biothings_annotator package, shared by the two places it can run:
 Nodes that already carry a ``biothings_annotations`` attribute are skipped
 either way -- which is also what makes annotations shipped in the graph
 itself (e.g. from tier0) free at run time.
+
+Both run the annotator from synchronous pool-child code, on
+``run_on_annotator_loop``: one event loop kept for the life of the process
+(per thread), as upstream since Relay PR #924. The annotator caches its HTTP
+clients between calls -- the Elasticsearch backend's ``httpx.AsyncClient``
+is not keyed by loop -- and their pooled connections belong to the loop that
+opened them, so a fresh loop per call (``asyncio.run``) broke every call
+after a process's first.
 """
 
+import asyncio
 import re
+import threading
 
 from biothings_annotator import annotator
 from opentelemetry import trace
@@ -26,6 +36,21 @@ ANNOTATION_MODES = ("merge", "premerge", "off")
 CURIE_PATTERN = re.compile(r"[\w\.]+:[\w\.]+")
 
 tracer = trace.get_tracer(__name__)
+
+_annotator_loops = threading.local()
+
+
+def run_on_annotator_loop(coroutine):
+    """Run ``coroutine`` to completion on this thread's long-lived event
+    loop, creating it on first use (or if it was closed). Upstream keeps one
+    loop per process; one per thread is the same in a pool child, which has
+    one thread, and keeps tests that run pool work on several threads from
+    sharing a loop."""
+    loop = getattr(_annotator_loops, "loop", None)
+    if loop is None or loop.is_closed():
+        loop = asyncio.new_event_loop()
+        _annotator_loops.loop = loop
+    return loop.run_until_complete(coroutine)
 
 
 def _separate_annotated_nodes(nodes, logger):

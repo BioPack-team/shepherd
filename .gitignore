@@ -11,12 +11,15 @@ arax_pathfinder_dbs/
 arax_dbs/
 
 # Project specific
-scripts/
+# scripts/ holds local output; the ARS parity tooling in it is tracked, and
+# a new file there must not be silently left out of a commit again (the
+# corpus translator trapi2.py once was)
+scripts/*
+!scripts/ars_parity/
 # Local docker compose override (auto-merged by `docker compose up`); keep it
 # per-developer, e.g. to lift the resource limits in compose.yml.
 compose.override.yml
 pgdata/
-scripts/
 data/
 *.xml
 

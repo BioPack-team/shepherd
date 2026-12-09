@@ -17,7 +17,7 @@ from . import aras
 from . import cache
 from . import db as ars_db
 from .completion import evaluate_completion
-from .notify import merged_result_stat, notify_subscribers
+from .notify import merged_counts, notify_subscribers
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +119,14 @@ async def check_parent_completion(parent_pk, task_logger: logging.Logger) -> Non
         f"merge_count={decision.merge_count} orig_count={decision.orig_count}"
     )
     if decision.complete:
-        if decision.empty:
+        # Relay PR #920: a parent that completes with no merged version
+        # recorded gets the empty merged message too, whatever the counts.
+        # Re-read after the children: a merge that finished between the
+        # first read and the children's has set merged_version (ars_merge
+        # sets it before it marks its merge child terminal).
+        recorded = await ars_db.get_message_row(parent_pk)
+        unmerged = recorded is not None and recorded.get("merged_version") is None
+        if decision.empty or unmerged:
             # Synthesize the empty merged message from the parent's query
             # (signals.py lines 82-104; a TRAPI 2.0 Response here, see
             # empty_merged_response). Built
@@ -180,7 +187,7 @@ async def check_parent_completion(parent_pk, task_logger: logging.Logger) -> Non
                         if claimed.get("merged_versions_list") is not None
                         else []
                     ),
-                    "results_stat": await merged_result_stat(claimed, task_logger),
+                    **await merged_counts(claimed, task_logger),
                 },
                 task_logger,
             )

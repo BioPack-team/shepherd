@@ -87,7 +87,7 @@ import shepherd_utils.ars.db as ars_db
 import shepherd_utils.ars.lifecycle as lifecycle
 from shepherd_utils.ars import aras
 from shepherd_utils.ars.ranker_fusion import ranking_snapshot
-from shepherd_utils.ars.annotate import annotate_nodes
+from shepherd_utils.ars.annotate import annotate_nodes, run_on_annotator_loop
 from shepherd_utils.ars.notify import notify_subscribers
 from shepherd_utils.ars.premerge import (
     ScoreStatCalc,
@@ -117,7 +117,7 @@ from shepherd_utils.logger import (
     transient_logger,
 )
 from shepherd_utils.otel import setup_pool_child_tracer, setup_tracer
-from shepherd_utils.process_pool import ProcessPoolManager
+from shepherd_utils.process_pool import ProcessPoolManager, with_gc_paused
 from shepherd_utils.shared import record_task_duration, run_poll_loop
 
 STREAM = "ars.premerge"
@@ -146,7 +146,7 @@ def _annotate_in_child(data, agent_name, child_pk) -> None:
         f"shepherd.ars.premerge.child.{child_pk}", logging.getLogger("shepherd")
     )
     try:
-        asyncio.run(annotate_nodes(data, agent_name, logger))
+        run_on_annotator_loop(annotate_nodes(data, agent_name, logger))
     except Exception as e:
         logger.exception(f"node annotation failed for {agent_name} pk {child_pk}")
         add_log_entry(
@@ -551,6 +551,7 @@ async def _intake_plan(mesg, parent) -> str:
     return "store"
 
 
+@with_gc_paused
 def intake_in_child(
     response_id,
     child_pk,
@@ -583,7 +584,13 @@ def intake_in_child(
     data = get_message_sync(str(response_id))
     res = response_results(data)
     result_length = len(res) if res is not None else None
-    result_stat = ScoreStatCalc(res) if save and score and result_length else None
+    # an ARA's answer has no ordering components: its stats are over its
+    # analyses' scores (Relay PR #922)
+    result_stat = (
+        ScoreStatCalc(res, use_analysis_scores=True)
+        if save and score and result_length
+        else None
+    )
     outcome = {
         "result_count": result_length,
         "result_stat": result_stat,

@@ -124,17 +124,17 @@ def test_add_attribute_emits_no_nulls():
 
 
 def test_log_timestamp_is_rfc3339():
-    """Upstream stamped log entries %H:%M:%S; 2.0 requires a zoned
-    date-time."""
+    """2.0 requires a zoned date-time; upstream's format_log_timestamp
+    (Relay PR #914) gives UTC to the millisecond with a Z suffix."""
     stamp = ars_premerge.log_timestamp()
     LogEntry.from_dict({"timestamp": stamp, "message": "m"})
     assert stamp.endswith("Z")
     naive = datetime.datetime(2026, 9, 1, 12, 0, 0)
-    assert ars_premerge.log_timestamp(naive) == "2026-09-01T12:00:00Z"
+    assert ars_premerge.log_timestamp(naive) == "2026-09-01T12:00:00.000Z"
     aware = datetime.datetime(
         2026, 9, 1, 8, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=-4))
     )
-    assert ars_premerge.log_timestamp(aware) == "2026-09-01T12:00:00Z"
+    assert ars_premerge.log_timestamp(aware) == "2026-09-01T12:00:00.000Z"
 
 
 def test_score_passes_skip_results_without_analyses():
@@ -221,18 +221,62 @@ def test_merged_conflicting_edges_are_valid_trapi2():
     Response.from_dict(finalize_response(out))
 
 
-def test_result_map_keys_on_single_id_bindings():
-    """2.0: a node binding is one {"ids"} object; a query node bound to
-    several ids stays out of the key, as upstream's multi-binding rule."""
+def test_result_map_keys_on_each_query_nodes_ids():
+    """Relay PR #922: a result's key is the set of ids bound to each query
+    node, per query node -- several ids on one node are part of the key."""
     tm = ars_merge.TranslatorMessage(
         {
             "results": [
                 {"node_bindings": {"n0": {"ids": ["A"]}, "n1": {"ids": ["B"]}}},
-                {"node_bindings": {"n0": {"ids": ["A"]}, "n1": {"ids": ["C", "D"]}}},
+                {"node_bindings": {"n0": {"ids": ["A"]}, "n1": {"ids": ["D", "C"]}}},
             ]
         }
     )
-    assert set(tm.getResultMap()) == {frozenset({"A", "B"}), frozenset({"A"})}
+    assert set(tm.getResultMap()) == {
+        (("n0", frozenset({"A"})), ("n1", frozenset({"B"}))),
+        (("n0", frozenset({"A"})), ("n1", frozenset({"C", "D"}))),
+    }
+
+
+def test_result_map_combines_duplicates_and_keeps_unkeyed_results_apart():
+    """Two results of one message with the same key are combined; a result
+    with a binding that names no id is never combined with anything."""
+    a = {
+        "node_bindings": {"n0": {"ids": ["A"]}},
+        "analyses": [
+            {"resource_id": "infores:a", "edge_bindings": {"e": {"ids": ["x"]}}}
+        ],
+    }
+    b = {
+        "node_bindings": {"n0": {"ids": ["A"]}},
+        "analyses": [
+            {"resource_id": "infores:b", "edge_bindings": {"e": {"ids": ["y"]}}}
+        ],
+    }
+    unkeyed = {"node_bindings": {"n0": {"ids": []}}}
+    result_map = ars_merge.getResultMap([a, b, unkeyed, dict(unkeyed)])
+    assert len(result_map) == 3
+    combined = result_map[(("n0", frozenset({"A"})),)]
+    assert [x["resource_id"] for x in combined["analyses"]] == [
+        "infores:a",
+        "infores:b",
+    ]
+
+
+def test_merge_fills_values_that_say_nothing():
+    """Relay PR #918: a merged None / "" / "none" / "null" (any case) takes
+    the current value; a current value that says nothing changes nothing."""
+    assert ars_merge.mergeDicts({"name": "aspirin"}, {"name": "None"}) == {
+        "name": "aspirin"
+    }
+    assert ars_merge.mergeDicts({"name": "aspirin"}, {"name": " NULL "}) == {
+        "name": "aspirin"
+    }
+    assert ars_merge.mergeDicts({"a": 5}, {"a": None}) == {"a": 5}
+    assert ars_merge.mergeDicts({"name": ""}, {"name": "aspirin"}) == {
+        "name": "aspirin"
+    }
+    assert ars_merge.mergeDicts({"x": "null"}, {"x": "kept"}) == {"x": "kept"}
 
 
 def test_messages_without_a_knowledge_graph_or_results_merge():
