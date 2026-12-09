@@ -282,6 +282,58 @@ Waiting is 35-47% of all three queries, which supports a pool larger than the
 CPU count. The traces cannot show garbage-collection time; a `gc.callbacks`
 timer reported as a span attribute on `arax.query` would.
 
+## xCRG
+
+`connect(action=xcrg)` runs the `catrax-xcrg` package (1.0.1.dev2, DEC-25). A
+real inferred MVP2 query under load spent 112 s in it after its seven
+Retriever calls had returned (6 s), all CPU. `xcrg_bench.py` reproduces the
+shape: 487 TFs in 6 batches, about 68,000 two-hop results in, 500 answers over
+21,000 edges out (39 MB). The Retriever answers and the NGD / PMID databases
+are synthetic.
+
+```bash
+python xcrg_bench.py --profile profiles                 # baseline, with a call tree
+python xcrg_bench.py --fixes filter,merge,copy,ngd,bindings --digest fixed.json
+```
+
+Where the 42 CPU-seconds go, by what removing each cost alone saves (the
+profiler inflates deep copies, so these are from unprofiled runs):
+
+| Saved alone | What | Why |
+|---|---|---|
+| 12-13 s | `get_ngd_score` | Parses a chemical's whole NGD adjacency list into a dict of floats to read one entry, for every candidate answer (9,000 here). |
+| 8-13 s | `_filter_inferred_response` | Deep-copies a whole Retriever message to drop a few results from it. |
+| 5-7 s | `merge_filtered_responses` | Deep-copies every node and edge of every answer, twice: once merging the TF batches, again merging that with the direct answer. |
+| 0-1 s | `copy_retriever_edge_and_nodes` | Deep-copies each supporting edge every time a result references it. |
+| none measurable | `get_edge_bindings` | Deep-copies each edge binding it reads. |
+
+Together they save 32 s. What is left (10 s) is parsing the answers
+(pydantic), de-duplicating results by their JSON text, and scoring.
+
+`xcrg_fixes.py` holds five prototype fixes as monkeypatches on the package.
+The answer is byte-identical with all five (apart from the NGD edges'
+creation timestamp, which differs between any two runs):
+
+| Fixes | CPU | Wall | Peak RSS |
+|---|---|---|---|
+| none | 42 s | 45 s | 2.5 GB |
+| `filter` | 29-34 s | | |
+| `merge` | 35-37 s | | |
+| `ngd` | 29-30 s | | |
+| `copy` | 41-42 s | | |
+| `bindings` | no measurable change alone | | |
+| all five | 10 s | 13-14 s | 1.4-1.5 GB |
+
+About 3.5 s of each wall time is the mock Retriever building its answers.
+The collector is off in these runs, as in the worker.
+
+Limits: the real query took 112 s on 37,000 results, the benchmark 42 s on
+68,000, so real edges are several times heavier than the synthetic ones. Deep
+copies scale with edge size, so the copy fixes should gain at least as much on
+real data, but that is not measured. The NGD share depends on the real
+adjacency lists' length, which this benchmark guesses (2,000 neighbors on
+average).
+
 ## Suggested order
 
 1. **Done** (DEC-35, `docs/ARAX_TUNING.md`): the collector is off during a
@@ -312,6 +364,6 @@ timer reported as a span attribute on `arax.query` would.
 - Retriever's and the Node Normalizer's real latencies are not measured;
   Retriever is fixed at 1 s for the pool runs. The real traces above show
   both taking longer on large answers.
-- Connect / xCRG and pathfinder queries are not covered.
+- Pathfinder queries are not covered; xCRG has its own benchmark (above).
 - Throughput runs are a saturating burst of 40 queries, one run each;
   expect a few percent of noise.
