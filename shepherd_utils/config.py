@@ -266,9 +266,9 @@ class Settings(BaseSettings):
     arax_xcrg_unpatched: bool = True
     # xcrg_ngd_reverse_lookup: when one node's NGD row doesn't name the
     # other, xCRG reads the other node's row too (off: one row per pair, the
-    # pinned node's where it can tell; the same answer while the database is
-    # symmetric). On by default until real queries show the second row never
-    # finds a score (arax.xcrg.ngd.reverse_found).
+    # pinned node's where it can tell). The database is not fully symmetric:
+    # off misses a score that only the other node's row has. On by default;
+    # the savings benchmark found the same answers in 12 MVP2 queries.
     arax_xcrg_ngd_reverse_lookup: bool = True
     # Read the xCRG NGD database through once at worker start, so its rows
     # come from the page cache and not the disk during a query

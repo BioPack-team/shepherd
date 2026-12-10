@@ -69,8 +69,8 @@ SWITCHES = {
             "xcrg_ngd_reverse_lookup",
             "arax_xcrg_ngd_reverse_lookup",
             "xCRG looks for a pair's NGD in the second node's row when the "
-            "first node's row doesn't have it (the database is symmetric, "
-            "so it isn't there either)",
+            "first node's row doesn't have it (off: only one row is read, the "
+            "pinned node's where it can be told)",
         ),
     )
 }
