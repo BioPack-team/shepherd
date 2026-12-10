@@ -179,6 +179,10 @@ class Profile:
             self.profiler.stop()
             with open(self.prefix + ".txt", "w") as f:
                 f.write(self.profiler.output_text(unicode=True, show_all=False))
+            # The same tree with library frames kept (xcrg, pydantic, sqlite):
+            # the short one folds them into "[N frames hidden]".
+            with open(self.prefix + ".full.txt", "w") as f:
+                f.write(self.profiler.output_text(unicode=True, show_all=True))
             with open(self.prefix + ".html", "w") as f:
                 f.write(self.profiler.output_html())
         else:
