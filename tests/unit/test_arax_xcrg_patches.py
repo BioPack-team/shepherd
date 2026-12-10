@@ -19,7 +19,7 @@ from shepherd_utils import arax_xcrg_patches
 
 GENE = "NCBIGene:999999"
 # What stats() counts
-LABELS = ("filter",)
+LABELS = ("filter", "merge")
 
 
 @pytest.fixture(autouse=True)

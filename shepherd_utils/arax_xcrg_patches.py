@@ -8,6 +8,10 @@ answer:
 - ``retriever._filter_inferred_response`` / ``_filter_direct_response``: the
   package deep-copies a whole Retriever message to give it a shorter result
   list. Here the message is copied shallowly.
+- ``runner.merge_retriever_nodes`` / ``merge_retriever_edges``: the package
+  deep-copies every node and edge into the merged graph (twice over: the TF
+  batches, then those with the direct answer). The merged graph is only read,
+  so here it holds the same objects.
 
 The replacements wrap the package's own functions where they can (running
 them with ``copy.copy`` in place of ``deepcopy``), so the package's logic
@@ -56,10 +60,12 @@ def install() -> bool:
             version,
         )
         return False
-    from xcrg import retriever
+    from xcrg import retriever, runner
 
     for name in ("_filter_inferred_response", "_filter_direct_response"):
         _replace(retriever, name, "filter", _shallow(retriever, name))
+    for name in ("merge_retriever_nodes", "merge_retriever_edges"):
+        _replace(runner, name, "merge", _merge_by_reference(runner))
     _installed = True
     return True
 
@@ -123,3 +129,18 @@ def _shallow(module, name: str):
             module.deepcopy = deep
 
     return function
+
+
+def _merge_by_reference(runner):
+    """The package's merge, keeping the incoming object instead of a deep
+    copy of it."""
+
+    def merge(merged: dict, incoming: dict) -> None:
+        for key, item in incoming.items():
+            existing = merged.get(key)
+            if existing is None or runner.metadata_weight(
+                item
+            ) > runner.metadata_weight(existing):
+                merged[key] = item
+
+    return merge
