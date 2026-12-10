@@ -862,3 +862,18 @@ def test_a_query_records_its_time_in_xcrgs_replaced_functions(db, child_spans, m
     (span,) = _query_spans(child_spans)["arax.query"]
     assert span.attributes["arax.xcrg.filter.calls"] == 3
     assert span.attributes["arax.xcrg.filter.ms"] == 250
+
+
+def test_a_query_records_what_it_cost_the_process(db, child_spans, mocker):
+    mocker.patch(
+        "workers.arax.worker.run_arax",
+        return_value=({"status": "Success", "message": {}, "logs": []}, 200),
+    )
+    db(OPERATIONS_QUERY)
+    worker.arax_query_task("query_id", "r1")
+
+    (span,) = _query_spans(child_spans)["arax.query"]
+    assert span.attributes["arax.process.wall_ms"] > 0
+    assert span.attributes["arax.process.cpu_ms"] >= 0
+    assert "arax.process.involuntary_switches" in span.attributes
+    assert "arax.process.max_rss_mb" in span.attributes
