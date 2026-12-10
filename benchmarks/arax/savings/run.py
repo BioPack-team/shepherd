@@ -176,12 +176,21 @@ class Tape:
         self.process.terminate()
 
 
-def run_once(query_file: str, variant: dict, path: str, env: dict, timeout: float):
+def run_once(
+    query_file: str,
+    variant: dict,
+    path: str,
+    env: dict,
+    timeout: float,
+    profile: str | None = None,
+):
     """One run in a new process. Returns the run, or None if it produced
     nothing (it crashed or ran out of time)."""
     command = [sys.executable, os.path.join(HERE, "child.py")]
     command += ["--query", query_file, "--variant", json.dumps(variant)]
     command += ["--out", path + ".tmp"]
+    if profile:
+        command += ["--profile", profile]
     if env.get("SAVINGS_KEEP_ANSWERS"):
         command += ["--answer", path.replace(".json.gz", ".answer.json.gz")]
     try:
@@ -264,6 +273,12 @@ def main() -> None:
         help="wait before a taped answer: 'recorded' (as it took) or seconds",
     )
     parser.add_argument("--timeout", type=float, default=1800, help="seconds per run")
+    parser.add_argument(
+        "--profile",
+        action="store_true",
+        help="after the counted runs, one profiled run of the baseline and of "
+        "'all' per query (function-level; written to profiles/)",
+    )
     parser.add_argument(
         "--keep-answers", action="store_true", help="keep each run's whole response"
     )
@@ -363,6 +378,25 @@ def main() -> None:
                         run = run_once(query_file, variant, path, env, args.timeout)
                     if run:
                         print("    " + describe(run))
+            for variant_name in (BASELINE, ALL) if args.profile else ():
+                path = run_path(args.out, name, variant_name, "profile")
+                if variant_name not in plan or os.path.exists(path):
+                    continue
+                print(f"  {variant_name}, profiled (not counted)")
+                os.makedirs(os.path.join(args.out, "profiles"), exist_ok=True)
+                prefix = os.path.join(
+                    args.out, "profiles", f"{name}__{variant_name}".replace("/", "-")
+                )
+                run = run_once(
+                    query_file,
+                    variant := plan[variant_name],
+                    path,
+                    env,
+                    args.timeout,
+                    prefix,
+                )
+                if run:
+                    print("    " + describe(run))
     finally:
         if tape:
             tape.stop()

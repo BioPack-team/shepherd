@@ -61,8 +61,11 @@ def answer_summary(response: dict) -> dict:
     }
 
 
-def span_records(spans, root_name: str = "arax.query") -> list[dict]:
-    """The query's spans as plain records, times in ms from the root's start."""
+def span_records(spans, cpu=None, root_name: str = "arax.query") -> list[dict]:
+    """The query's spans as plain records, times in ms from the root's start.
+    ``parent`` is the index of a span's parent in the list; ``cpu_ms`` the
+    CPU time the process used while the span was open."""
+    cpu = cpu or {}
     root = next((s for s in spans if s.name == root_name), None)
     if root is None:
         return []
@@ -76,16 +79,21 @@ def span_records(spans, root_name: str = "arax.query") -> list[dict]:
         return n
 
     records = []
+    index: dict = {}
     for span in sorted(spans, key=lambda s: s.start_time):
         if span.context.trace_id != root.context.trace_id:
             continue
         attributes = dict(span.attributes or {})
+        index[span.context.span_id] = len(records)
         record = {
             "name": span.name,
             "depth": depth(span),
+            "parent": index.get(span.parent.span_id) if span.parent else None,
             "start_ms": (span.start_time - root.start_time) / 1e6,
             "ms": (span.end_time - span.start_time) / 1e6,
         }
+        if span.context.span_id in cpu:
+            record["cpu_ms"] = cpu[span.context.span_id] * 1000
         url = attributes.get("http.url") or attributes.get("url.full")
         if url:
             record["url"] = str(url).split("?")[0]
@@ -99,9 +107,12 @@ def span_records(spans, root_name: str = "arax.query") -> list[dict]:
     return records
 
 
-def capture_spans() -> list:
+def capture_spans() -> tuple[list, dict]:
+    """(the spans that end in this process, CPU seconds per span id)."""
+    import time
+
     from opentelemetry import trace
-    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
     from opentelemetry.sdk.trace.export import (
         SimpleSpanProcessor,
         SpanExporter,
@@ -115,10 +126,72 @@ def capture_spans() -> list:
             kept.extend(spans)
             return SpanExportResult.SUCCESS
 
+    cpu: dict = {}
+
+    class Cpu(SpanProcessor):
+        """The process's CPU time between a span's start and its end. It is
+        the whole process's: for spans open at the same time (concurrent
+        requests), each one's includes the others' work."""
+
+        def on_start(self, span, parent_context=None):
+            cpu[span.context.span_id] = -time.process_time()
+
+        def on_end(self, span):
+            if span.context.span_id in cpu:
+                cpu[span.context.span_id] += time.process_time()
+
     provider = TracerProvider()
+    provider.add_span_processor(Cpu())
     provider.add_span_processor(SimpleSpanProcessor(Keep()))
     trace.set_tracer_provider(provider)
-    return kept
+    return kept, cpu
+
+
+class Profile:
+    """A function-level profile of the query: pyinstrument's call tree where
+    it is installed, else cProfile's table. A profiled run is slower, so it
+    is never one of the counted runs."""
+
+    def __init__(self, prefix: str | None):
+        self.prefix = prefix
+        self.profiler = None
+
+    def __enter__(self):
+        if not self.prefix:
+            return self
+        try:
+            from pyinstrument import Profiler
+
+            self.profiler = Profiler(interval=0.002, async_mode="disabled")
+            self.profiler.start()
+        except ImportError:
+            import cProfile
+
+            self.profiler = cProfile.Profile()
+            self.profiler.enable()
+        return self
+
+    def __exit__(self, *exc):
+        if self.profiler is None:
+            return
+        if hasattr(self.profiler, "output_html"):
+            self.profiler.stop()
+            with open(self.prefix + ".txt", "w") as f:
+                f.write(self.profiler.output_text(unicode=True, show_all=False))
+            with open(self.prefix + ".html", "w") as f:
+                f.write(self.profiler.output_html())
+        else:
+            import io
+            import pstats
+
+            self.profiler.disable()
+            text = io.StringIO()
+            for order in ("cumulative", "tottime"):
+                pstats.Stats(self.profiler, stream=text).sort_stats(order).print_stats(
+                    60
+                )
+            with open(self.prefix + ".txt", "w") as f:
+                f.write(text.getvalue())
 
 
 def tape_stats(reset: bool = False) -> dict | None:
@@ -135,6 +208,7 @@ def main() -> None:
     parser.add_argument("--variant", required=True, type=json.loads)
     parser.add_argument("--out", required=True)
     parser.add_argument("--answer", help="also write the whole response here")
+    parser.add_argument("--profile", help="profile the query; output file prefix")
     args = parser.parse_args()
 
     # Spans are kept in this process, not exported
@@ -150,7 +224,7 @@ def main() -> None:
     if retriever:  # the recording proxy
         os.environ["SYNC_KG_RETRIEVAL_URL"] = retriever
         os.environ["ARAX_XCRG_RETRIEVER_URL"] = retriever
-    spans = capture_spans()
+    spans, span_cpu = capture_spans()
 
     import time
 
@@ -194,7 +268,10 @@ def main() -> None:
             usage = process_usage.snapshot()
             response = prepared = None
             try:
-                with arax_tuning.query_gc(own_process=True) as gc_stats:
+                with (
+                    Profile(args.profile),
+                    arax_tuning.query_gc(own_process=True) as gc_stats,
+                ):
                     with arax_normalization.query_mode(query) as mode:
                         span.set_attribute("arax.node_normalization", mode)
                         response, _ = worker.run_arax(query, "savings")
@@ -223,7 +300,7 @@ def main() -> None:
         "tape": tape_stats(),
         # The recording proxy's address, which the spans show as Retriever's
         "retriever_host": urllib.parse.urlsplit(retriever or "").netloc,
-        "spans": span_records(spans),
+        "spans": span_records(spans, span_cpu),
         "answer": answer_summary(answer),
         "answer_bytes": len(serialized or ""),
     }

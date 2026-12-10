@@ -176,20 +176,28 @@ def test_answers_are_compared_by_results_scores_and_graph():
 
 
 def _run(wall, cpu, answer, cost=None):
-    attributes = {"arax.tuning.gc_during_query.cost_ms": cost} if cost else {}
+    attributes = {"arax.gc.pause_ms": 1000.0, "arax.xcrg.merge.calls": 16}
+    attributes["arax.xcrg.merge.ms"] = wall / 10
+    if cost:
+        attributes["arax.tuning.gc_during_query.cost_ms"] = cost
+    request = {"name": "POST", "depth": 3, "parent": 2, "ms": 100, "cpu_ms": 0}
+    request["url"] = "http://127.0.0.1:1/query"
     return {
         "usage": {"wall_ms": wall, "cpu_ms": cpu, "max_rss_mb": 500.0},
         "answer": answer,
         "tape": {"misses": 0},
         "retriever_host": "127.0.0.1:1",
         "spans": [
-            {"name": "arax.query", "depth": 0, "start_ms": 0, "ms": wall}
-            | {"attributes": attributes},
-            {"name": "arax.expand", "depth": 1, "start_ms": 0, "ms": wall / 2},
-            {"name": "POST", "depth": 2, "start_ms": 0, "ms": 100}
-            | {"url": "http://127.0.0.1:1/query"},
-            {"name": "POST", "depth": 2, "start_ms": 50, "ms": 100}
-            | {"url": "http://127.0.0.1:1/query"},
+            {"name": "arax.query", "depth": 0, "parent": None, "start_ms": 0}
+            | {"ms": wall, "attributes": attributes},
+            {"name": "arax.connect", "depth": 1, "parent": 0, "start_ms": 0}
+            | {"ms": wall / 2, "cpu_ms": wall / 4},
+            {"name": "xcrg.run_query", "depth": 2, "parent": 1, "start_ms": 0}
+            | {"ms": wall / 2 - 1000, "cpu_ms": wall / 4},
+            request | {"start_ms": 0},
+            request | {"start_ms": 50},
+            {"name": "arax.rank", "depth": 1, "parent": 0, "start_ms": wall / 2}
+            | {"ms": 10, "cpu_ms": 10},
         ],
     }
 
@@ -237,7 +245,23 @@ def test_the_report_gives_each_changes_saving_and_answer():
     )
     assert "| `gc_during_query=off` | 3.0 (30%) | 3.0 (38%) | 1 of 1 |" in text
     assert "| `node_normalization=off` | 0.1 (0%) | 0.0 (0%) | 0 of 1 |" in text
-    # the code's own timer, the steps, and the overlapping waits merged
+    # the code's own timer
     assert "| `gc_during_query` | 2.5 |" in text
-    assert "| arax.expand | 5.0 | 3.0 |" in text
-    assert "| *waiting on Retriever (replayed)* | 0.1 | 0.1 |" in text
+    # every query's baseline over its steps
+    assert (
+        "| Query | Wall (s) | CPU (s) | arax.connect | arax.rank | Everything else | Waiting on Retriever | GC pauses |"
+        in text
+    )
+    assert (
+        "| mvp1/large | 10.0 | 8.0 | 5.0 (50%) | 0.0 (0%) | 5.0 (50%) | 0.1 (2%) | 1.0 (10%) |"
+        in text
+    )
+    # the steps inside each other, wall and CPU, baseline and all; requests
+    # to a host added up; a step under 1% of the query left out
+    assert "| arax.connect | 5.0 | 2.5 | 3.0 | 1.5 |" in text
+    assert "| · xcrg.run_query | 4.0 | 2.5 | 2.0 | 1.5 |" in text
+    assert "| · · POST Retriever (replayed) ×2 | 0.2 | 0.0 | 0.2 | 0.0 |" in text
+    assert "\n| arax.rank |" not in text
+    # xCRG's functions, and the overlapping waits merged
+    assert "| merge | 16 | 1.0 | 16 | 0.6 |" in text
+    assert "| Retriever (replayed) | 0.1 | 0.1 |" in text

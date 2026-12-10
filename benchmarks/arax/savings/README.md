@@ -68,6 +68,7 @@ under any type and size label.
 | `--retriever-latency 1` | Wait this many seconds before each taped Retriever answer, not the time it took when recorded. |
 | `--keep-answers` | Keep every run's whole response (`runs/*.answer.json.gz`). |
 | `--timeout S` | Give up on a run after this long (default 1800). |
+| `--profile` | After the counted runs, one more run of the baseline and of `all` per query under a profiler, for the time per function (`profiles/*.txt`, and `.html` with pyinstrument installed; cProfile otherwise). Slower, so never counted. Can be added to a finished benchmark. |
 
 A run already in `--out` is not repeated: an interrupted benchmark continues,
 and queries or variants can be added to an existing result later.
@@ -94,18 +95,29 @@ and queries or variants can be added to an existing result later.
   benchmark's duration spreads over all of them.
 - **What is kept per run** (`runs/*.json.gz`): wall and CPU time, peak
   memory and the other `process_usage` counters; every span (the ARAXi steps,
-  each HTTP request); the query span's attributes, with each switch's own
+  each HTTP request) with its wall and CPU time; the query span's attributes, with each switch's own
   cost counters; and a summary of the answer.
 
 ## The report
 
 - **Summary**: per query, the baseline against `all`.
+- **Where the time goes**: per query, the baseline's wall time split over the
+  query's steps (Expand, xCRG's Connect, Resultify, the ranker, ...), with
+  the wait on Retriever and the garbage collector's pauses.
 - **What each change saves**: per variant, the time saved summed over the
   queries of each size, and in how many queries the answer is unchanged.
 - **Each query**: every variant's times, saving and answer check; the time
   the baseline's own timers counted inside each switch (a second measurement
-  of the same saving); and where the time went, step by step, for the
-  baseline and `all`.
+  of the same saving); and where the time went for the baseline and `all`:
+  every step and the steps inside it (per hop, per request, `xcrg.run_query`)
+  with wall and CPU time, the functions inside xCRG that the patches replace,
+  and the time waiting on each host.
+
+Wall time well above CPU time in a step is waiting (a service, the disk). A
+step's CPU time is the whole process's while the step was open, so steps
+that ran at the same time each include the others'.
+
+For the time per function inside a step, run with `--profile`.
 
 Times are medians. A saving no larger than the spread of the baseline's or
 the variant's own runs is marked `~`.

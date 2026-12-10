@@ -37,7 +37,7 @@ def load(directory: str):
         if path.endswith(".answer.json.gz"):
             continue
         query, variant, repeat = os.path.basename(path)[: -len(".json.gz")].split("__")
-        if repeat == "warmup" or query not in names:
+        if not repeat.isdigit() or query not in names:  # warm-ups, profiled runs
             continue
         with gzip.open(path, "rt") as f:
             run = json.load(f)
@@ -126,17 +126,6 @@ def root_attributes(run: dict) -> dict:
     return {}
 
 
-def phases(run: dict) -> dict[str, float]:
-    """Seconds per step of the query (the spans directly under it), and
-    what no step accounts for."""
-    out: dict[str, float] = collections.defaultdict(float)
-    for span in run["spans"]:
-        if span["depth"] == 1:
-            out[span["name"]] += span["ms"] / 1000
-    out["(other)"] = max(0.0, run["usage"]["wall_ms"] / 1000 - sum(out.values()))
-    return dict(out)
-
-
 def http_seconds(run: dict) -> dict[str, float]:
     """Seconds during which at least one request to each host was open."""
     intervals = collections.defaultdict(list)
@@ -155,6 +144,143 @@ def http_seconds(run: dict) -> dict[str, float]:
                 end = stop
         out[host] = total / 1000
     return out
+
+
+def typical(runs: list) -> dict:
+    """The run whose wall time is the median one."""
+    ordered = sorted(runs, key=lambda run: run["usage"]["wall_ms"])
+    return ordered[(len(ordered) - 1) // 2]
+
+
+def step_label(run: dict, span: dict) -> str:
+    """A span's name; an HTTP request's is the host it went to."""
+    if span.get("url"):
+        host = urllib.parse.urlsplit(span["url"]).netloc or span["url"]
+        if host == run.get("retriever_host"):
+            host = "Retriever (replayed)"
+        return f"{span['name']} {host}"
+    return span["name"]
+
+
+def step_tree(run: dict) -> dict[tuple, dict]:
+    """Every step of the query by its path of names from the query down:
+    {path: {ms, cpu_ms, n}}, spans of the same name under the same parent
+    added up. Steps that ran at the same time add up to more than their
+    parent."""
+    spans = run["spans"]
+    paths: list[tuple] = []
+    tree: dict[tuple, dict] = {}
+    for span in spans:
+        parent = span.get("parent")
+        if parent is None:
+            paths.append(())
+            continue
+        path = paths[parent] + (step_label(run, span),)
+        paths.append(path)
+        entry = tree.setdefault(path, {"ms": 0.0, "cpu_ms": 0.0, "n": 0})
+        entry["ms"] += span["ms"]
+        entry["cpu_ms"] += span.get("cpu_ms", 0.0)
+        entry["n"] += 1
+    return tree
+
+
+def tree_rows(by_column: dict[str, dict], wall_ms: float, depth: int = 4) -> list[list]:
+    """The step trees of several runs side by side, biggest first at each
+    level; steps under 1% of the first run's wall time are left out."""
+    columns = list(by_column)
+    first = by_column[columns[0]]
+    floor = max(wall_ms * 0.01, 20.0)
+    paths = {p for tree in by_column.values() for p in tree if len(p) <= depth}
+
+    def size(path):
+        return max(tree.get(path, {}).get("ms", 0.0) for tree in by_column.values())
+
+    rows = []
+
+    def walk(prefix: tuple):
+        children = [p for p in paths if p[:-1] == prefix and size(p) >= floor]
+        for path in sorted(children, key=lambda p: -first.get(p, {}).get("ms", 0.0)):
+            calls = first.get(path, {}).get("n", 0)
+            label = "· " * (len(path) - 1) + path[-1]
+            if calls > 1:
+                label += f" ×{calls}"
+            row = [label]
+            for column in columns:
+                entry = by_column[column].get(path)
+                row += (
+                    [f"{entry['ms'] / 1000:.1f}", f"{entry['cpu_ms'] / 1000:.1f}"]
+                    if entry
+                    else ["—", "—"]
+                )
+            rows.append(row)
+            walk(path)
+
+    walk(())
+    return rows
+
+
+def xcrg_rows(by_column: dict[str, dict]) -> list[list]:
+    """xCRG's replaced functions (calls, seconds) from the query span's
+    attributes, per run."""
+    labels = sorted(
+        {
+            key[len("arax.xcrg.") : -len(".ms")]
+            for run in by_column.values()
+            for key in root_attributes(run)
+            if key.startswith("arax.xcrg.")
+            and key.endswith(".ms")
+            and not key.startswith("arax.xcrg.ngd.")
+        }
+    )
+    rows = []
+    for label in labels:
+        row = [label]
+        for run in by_column.values():
+            attributes = root_attributes(run)
+            ms = attributes.get(f"arax.xcrg.{label}.ms")
+            calls = attributes.get(f"arax.xcrg.{label}.calls")
+            row += [f"{calls:.0f}" if calls is not None else "—"]
+            row += [f"{ms / 1000:.1f}" if ms is not None else "—"]
+        rows.append(row)
+    return rows
+
+
+def where_rows(runs: dict, limit: int = 9) -> list[list]:
+    """Per query, the baseline's wall time split over the query's steps
+    (the biggest steps over all queries get a column each)."""
+    trees = {
+        name: step_tree(typical(by_variant[BASELINE]))
+        for name, by_variant in runs.items()
+        if by_variant.get(BASELINE)
+    }
+    totals: dict = collections.defaultdict(float)
+    for tree in trees.values():
+        for path, entry in tree.items():
+            if len(path) == 1:
+                totals[path[0]] += entry["ms"]
+    steps = sorted(totals, key=lambda s: -totals[s])[:limit]
+    header = ["Query", "Wall (s)", "CPU (s)"] + steps
+    header += ["Everything else", "Waiting on Retriever", "GC pauses"]
+    rows = [header]
+    for name in sorted(trees, key=query_order):
+        run = typical(runs[name][BASELINE])
+        wall = run["usage"]["wall_ms"]
+
+        def cell(ms: float) -> str:
+            return f"{ms / 1000:.1f} ({100 * ms / wall:.0f}%)" if wall else "—"
+
+        row = [name, seconds(wall), seconds(run["usage"]["cpu_ms"])]
+        shown = 0.0
+        for step in steps:
+            ms = trees[name].get((step,), {}).get("ms", 0.0)
+            shown += ms
+            row.append(cell(ms))
+        row.append(cell(max(0.0, wall - shown)))
+        waits = http_seconds(run)
+        row.append(cell(waits.get("Retriever (replayed)", 0.0) * 1000))
+        row.append(cell(root_attributes(run).get("arax.gc.pause_ms", 0.0)))
+        rows.append(row)
+    return rows
 
 
 def seconds(ms: float) -> str:
@@ -303,31 +429,57 @@ def detail(meta: dict, name: str, by_variant: dict) -> str:
             table(["Switch", "Counted in the baseline (s)"], counted),
         ]
 
-    steps = []
     columns = [v for v in (BASELINE, ALL) if by_variant.get(v)]
-    by_column = {v: phases(by_variant[v][0]) for v in columns}
-    for step in sorted(
-        {s for p in by_column.values() for s in p},
-        key=lambda s: (s == "(other)", -by_column[BASELINE].get(s, 0)),
-    ):
-        steps.append([step] + [f"{by_column[v].get(step, 0):.1f}" for v in columns])
-    waits = {v: http_seconds(by_variant[v][0]) for v in columns}
-    for host in sorted({h for w in waits.values() for h in w}):
-        steps.append(
-            [f"*waiting on {host}*"] + [f"{waits[v].get(host, 0):.1f}" for v in columns]
-        )
+    shown = {v: typical(by_variant[v]) for v in columns}
+    header = ["Step"]
+    for v in columns:
+        header += [f"`{v}` wall (s)", f"`{v}` CPU (s)"]
     out += [
         "",
-        "Where the time went (seconds, first run of each; the waits are "
-        "inside the steps above them):",
+        "Where the time went, step by step (the run with the median wall "
+        "time). Indented steps are inside the one above; ×N is how many "
+        "times a step ran, added up. CPU is the whole process's while the "
+        "step was open; wall well above CPU is waiting. Steps under 1% of "
+        "the query are left out.",
         "",
-        table(["Step"] + [f"`{v}`" for v in columns], steps),
+        table(
+            header,
+            tree_rows(
+                {v: step_tree(run) for v, run in shown.items()},
+                shown[BASELINE]["usage"]["wall_ms"],
+            ),
+        ),
     ]
+    functions = xcrg_rows(shown)
+    if functions:
+        header = ["xCRG function"]
+        for v in columns:
+            header += [f"`{v}` calls", f"`{v}` (s)"]
+        out += [
+            "",
+            "Inside xCRG, the functions the patches replace (the package's "
+            "own in the baseline):",
+            "",
+            table(header, functions),
+        ]
+    waits = {v: http_seconds(run) for v, run in shown.items()}
+    hosts = sorted({h for w in waits.values() for h in w})
+    if hosts:
+        out += [
+            "",
+            "Time with at least one request open to each host:",
+            "",
+            table(
+                ["Host"] + [f"`{v}` (s)" for v in columns],
+                [[h] + [f"{waits[v].get(h, 0):.1f}" for v in columns] for h in hosts],
+            ),
+        ]
     return "\n".join(out)
 
 
 def render(meta: dict, runs: dict) -> str:
     environment = meta["environment"]
+    where = where_rows(runs)
     out = ["# ARAX in Shepherd: what each tuning change saves", ""]
     out += [
         f"Measured {environment['date']} at commit `{environment['commit']}` "
@@ -386,6 +538,15 @@ def render(meta: dict, runs: dict) -> str:
             ],
             summary_rows(runs),
         ),
+        "",
+        "## Where the time goes",
+        "",
+        "The baseline, per query: its wall time split over the query's "
+        "steps, then two things that are inside those steps (the wait on "
+        "Retriever and the garbage collector's pauses). Each query's "
+        "section below breaks the steps down further.",
+        "",
+        table(where[0], where[1:]),
         "",
         "## What each change saves",
         "",
