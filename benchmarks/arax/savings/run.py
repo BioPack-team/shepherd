@@ -223,6 +223,28 @@ def describe(run: dict) -> str:
     return text
 
 
+def profiler_path(out: str) -> str | None:
+    """Where the child finds pyinstrument: None if it is already installed,
+    else a directory under ``out`` it is installed into (the worker's image
+    doesn't have it, and its user can't install into the image). An empty
+    string if that fails: the child then profiles with cProfile."""
+    import importlib.util
+
+    if importlib.util.find_spec("pyinstrument"):
+        return None
+    target = os.path.abspath(os.path.join(out, "deps"))
+    if not os.path.isdir(os.path.join(target, "pyinstrument")):
+        print("Installing pyinstrument into", target)
+        command = [sys.executable, "-m", "pip", "install", "--quiet", "--no-cache-dir"]
+        command += ["--disable-pip-version-check", "--target", target, "pyinstrument"]
+        done = subprocess.run(command, capture_output=True, text=True)
+        if done.returncode:
+            print("  failed; profiling with cProfile instead:")
+            print("  " + (done.stderr or "").strip()[-500:])
+            return ""
+    return target
+
+
 def environment() -> dict:
     def git(*args):
         try:
@@ -308,6 +330,12 @@ def main() -> None:
     env = dict(os.environ, PYTHONHASHSEED="0")
     if args.keep_answers:
         env["SAVINGS_KEEP_ANSWERS"] = "1"
+    if args.profile:
+        deps = profiler_path(args.out)
+        if deps:
+            env["PYTHONPATH"] = os.pathsep.join(
+                p for p in (env.get("PYTHONPATH"), deps) if p
+            )
     mock = None
     if args.offline:
         env["SAVINGS_OFFLINE"] = "1"

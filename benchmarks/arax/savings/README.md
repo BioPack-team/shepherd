@@ -68,7 +68,7 @@ under any type and size label.
 | `--retriever-latency 1` | Wait this many seconds before each taped Retriever answer, not the time it took when recorded. |
 | `--keep-answers` | Keep every run's whole response (`runs/*.answer.json.gz`). |
 | `--timeout S` | Give up on a run after this long (default 1800). |
-| `--profile` | After the counted runs, one more run of the baseline and of `all` per query under a profiler, for the time per function (`profiles/*.txt`, and `.html` with pyinstrument installed; cProfile otherwise). Slower, so never counted. Can be added to a finished benchmark. |
+| `--profile` | After the counted runs, one more run of the baseline and of `all` per query under a profiler, for the time per function (`profiles/*.txt` and `.html`). It uses pyinstrument, installing it into `deps/` under `--out` if the image doesn't have it (cProfile's table if that fails). Slower, so never counted. Can be added to a finished benchmark. |
 
 A run already in `--out` is not repeated: an interrupted benchmark continues,
 and queries or variants can be added to an existing result later.
