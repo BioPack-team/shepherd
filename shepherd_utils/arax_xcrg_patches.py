@@ -19,6 +19,13 @@ answer:
   likewise only get a new ``edges`` / ``value``).
 - ``trapi.get_edge_bindings``: the package deep-copies each edge binding it
   returns; they are only read.
+- ``ngd.get_ngd_score``: for a pair of nodes the package reads the first
+  node's row of the NGD database (a whole adjacency list, parsed from JSON)
+  and, when that has no score for the pair, the second node's. Every pair of
+  a query holds its pinned node, so here one row is read per pair: the
+  pinned node's, which the package's cache then serves for the whole query.
+  **This one can change an answer**: the database is not fully symmetric, so
+  a score that only the other node's row holds is no longer found.
 
 The replacements wrap the package's own functions where they can (running
 them with ``copy.copy`` in place of ``deepcopy``), so the package's logic
@@ -45,6 +52,8 @@ _installed = False
 _replaced: list[tuple[object, str, object]] = []
 # This query's calls and seconds per replaced function
 _stats: dict[str, list] = {}
+# How many of this query's scored pairs each CURIE has been in
+_pairs: dict[str, int] = {}
 _depth = 0
 
 
@@ -67,7 +76,7 @@ def install() -> bool:
             version,
         )
         return False
-    from xcrg import retriever, runner, trapi
+    from xcrg import ngd, ranking, retriever, runner, trapi
 
     for name in ("_filter_inferred_response", "_filter_direct_response"):
         _replace(retriever, name, "filter", _shallow(retriever, name))
@@ -77,6 +86,10 @@ def install() -> bool:
     _replace(runner, name, "copy_edge", _shallow(runner, name))
     name = "get_edge_bindings"
     _replace(trapi, name, "edge_bindings", _shallow(trapi, name))
+    _replace(ngd, "get_ngd_score", "ngd_score", _one_row_per_pair(ngd))
+    # ranking imported it by name
+    _replaced.append((ranking, "get_ngd_score", ranking.get_ngd_score))
+    ranking.get_ngd_score = ngd.get_ngd_score
     _installed = True
     return True
 
@@ -90,6 +103,7 @@ def replaced() -> list[tuple[object, str, object]]:
 def reset() -> None:
     """Start a query's counts from zero."""
     _stats.clear()
+    _pairs.clear()
 
 
 def stats() -> dict[str, float]:
@@ -155,3 +169,23 @@ def _merge_by_reference(runner):
                 merged[key] = item
 
     return merge
+
+
+def _one_row_per_pair(ngd):
+    def get_ngd_score(ctx, curie_a, curie_b):
+        """The pair's NGD from one node's row: the one the package has
+        already parsed, else the node seen in more pairs (the query's pinned
+        node is in every pair), else the first."""
+        if not curie_a or not curie_b or curie_a == curie_b:
+            return None
+        for curie in (curie_a, curie_b):
+            _pairs[curie] = _pairs.get(curie, 0) + 1
+        parsed = ngd._NGD_NEIGHBOR_CACHE
+        if curie_a not in parsed and (
+            curie_b in parsed or _pairs[curie_b] > _pairs[curie_a]
+        ):
+            curie_a, curie_b = curie_b, curie_a
+        neighbors = ngd.get_ngd_neighbors(ctx.ngd_db_file, ctx.reporter, curie_a)
+        return (neighbors or {}).get(curie_b)
+
+    return get_ngd_score

@@ -19,7 +19,7 @@ from shepherd_utils import arax_xcrg_patches
 
 GENE = "NCBIGene:999999"
 # What stats() counts
-LABELS = ("filter", "merge", "copy_edge", "edge_bindings")
+LABELS = ("filter", "merge", "copy_edge", "edge_bindings", "ngd_score")
 
 
 @pytest.fixture(autouse=True)
@@ -293,6 +293,85 @@ def test_a_patched_run_leaves_the_retriever_answers_as_they_came(mocker, databas
     assert len(kept) > 1
     for response, before in kept:
         assert response.to_dict() == before
+
+
+def _context(databases):
+    from xcrg.context import Run_Context
+
+    return Run_Context.new(
+        query_id="t",
+        query=xcrg.runner.Query.from_dict(_query()),
+        config=_config(databases),
+        reporter=xcrg.Stub_Reporter(),
+    )
+
+
+def _add_ngd_rows(databases, rows: dict) -> None:
+    con = sqlite3.connect(databases[0])
+    con.executemany(
+        "INSERT INTO curie_ngd VALUES (?, ?)",
+        [(curie, json.dumps(row)) for curie, row in rows.items()],
+    )
+    con.commit()
+    con.close()
+
+
+@pytest.mark.parametrize("pinned_first", [True, False])
+def test_one_ngd_row_is_read_per_pair_the_pinned_nodes(databases, mocker, pinned_first):
+    """Where both rows hold a pair's score, the score is the package's, and
+    after the first pair only the pinned node's row is read."""
+    pinned = "NCBIGene:50"
+    answers = [f"CHEBI:{c}" for c in range(50, 56)]
+    rows = {a: [[pinned, 0.1 * n, 3]] for n, a in enumerate(answers[:4], 1)}
+    rows[answers[4]] = [["X:9", 0.5, 1]]  # a row, but no score with the pinned
+    rows[pinned] = [[a, 0.1 * n, 3] for n, a in enumerate(answers[:4], 1)]
+    _add_ngd_rows(databases, rows)
+    ctx = _context(databases)
+    pairs = [(pinned, a) if pinned_first else (a, pinned) for a in answers]
+
+    ngd._NGD_NEIGHBOR_CACHE.clear()
+    with the_package_as_released():
+        both_rows = [ngd.get_ngd_score(ctx, *pair) for pair in pairs]
+    ngd._NGD_NEIGHBOR_CACHE.clear()
+    read = mocker.spy(ngd, "get_ngd_neighbors")
+    one_row = [ngd.get_ngd_score(ctx, *pair) for pair in pairs]
+
+    assert one_row == both_rows
+    assert one_row[:4] == pytest.approx([0.1, 0.2, 0.3, 0.4])
+    assert one_row[4:] == [None, None]
+    assert read.call_count == len(pairs)
+    # the first answer's, before the pinned node is known to be in every pair
+    assert {call.args[2] for call in read.call_args_list} <= {pinned, answers[0]}
+    assert [call.args[2] for call in read.call_args_list[1:]] == [pinned] * 5
+
+
+def test_a_score_only_the_other_nodes_row_holds_is_not_found(databases):
+    """The one difference from the package: it would go on to the answer's
+    row, where this score is."""
+    pinned, first, lopsided = "NCBIGene:60", "CHEBI:60", "CHEBI:61"
+    _add_ngd_rows(
+        databases,
+        {
+            pinned: [[first, 0.2, 3]],
+            first: [[pinned, 0.2, 3]],
+            lopsided: [[pinned, 0.7, 3]],
+        },
+    )
+    ctx = _context(databases)
+    pairs = [(first, pinned), (lopsided, pinned)]
+
+    ngd._NGD_NEIGHBOR_CACHE.clear()
+    with the_package_as_released():
+        assert [ngd.get_ngd_score(ctx, *pair) for pair in pairs] == [0.2, 0.7]
+    ngd._NGD_NEIGHBOR_CACHE.clear()
+    assert [ngd.get_ngd_score(ctx, *pair) for pair in pairs] == [0.2, None]
+
+
+def test_ngd_score_of_a_missing_or_repeated_node_is_none(databases):
+    ctx = _context(databases)
+    assert ngd.get_ngd_score(ctx, GENE, None) is None
+    assert ngd.get_ngd_score(ctx, "", GENE) is None
+    assert ngd.get_ngd_score(ctx, GENE, GENE) is None
 
 
 def test_another_release_of_the_package_is_left_alone(mocker):
