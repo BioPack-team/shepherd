@@ -12,6 +12,13 @@ answer:
   deep-copies every node and edge into the merged graph (twice over: the TF
   batches, then those with the direct answer). The merged graph is only read,
   so here it holds the same objects.
+- ``runner.copy_retriever_edge_and_nodes``: the package deep-copies an edge
+  into the final graph each time a result references it. Only the copy's
+  attribute *list* is replaced afterwards, so here the copy is shallow (as
+  are the support graph and the trimmed attribute it copies on the way, which
+  likewise only get a new ``edges`` / ``value``).
+- ``trapi.get_edge_bindings``: the package deep-copies each edge binding it
+  returns; they are only read.
 
 The replacements wrap the package's own functions where they can (running
 them with ``copy.copy`` in place of ``deepcopy``), so the package's logic
@@ -60,12 +67,16 @@ def install() -> bool:
             version,
         )
         return False
-    from xcrg import retriever, runner
+    from xcrg import retriever, runner, trapi
 
     for name in ("_filter_inferred_response", "_filter_direct_response"):
         _replace(retriever, name, "filter", _shallow(retriever, name))
     for name in ("merge_retriever_nodes", "merge_retriever_edges"):
         _replace(runner, name, "merge", _merge_by_reference(runner))
+    name = "copy_retriever_edge_and_nodes"
+    _replace(runner, name, "copy_edge", _shallow(runner, name))
+    name = "get_edge_bindings"
+    _replace(trapi, name, "edge_bindings", _shallow(trapi, name))
     _installed = True
     return True
 
