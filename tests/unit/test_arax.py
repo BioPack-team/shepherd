@@ -845,3 +845,20 @@ def test_the_worker_itself_keeps_the_garbage_collector_on(db, mocker):
     worker.arax_query_task("query_id", "r1")
 
     assert seen == [True]
+
+
+def test_a_query_records_its_time_in_xcrgs_replaced_functions(db, child_spans, mocker):
+    from shepherd_utils import arax_xcrg_patches
+
+    def run_arax(query, response_id):
+        arax_xcrg_patches._stats["filter"] = [3, 0.25]
+        return {"status": "Success", "message": {}, "logs": []}, 200
+
+    mocker.patch("workers.arax.worker.run_arax", side_effect=run_arax)
+    mocker.patch.dict(arax_xcrg_patches._stats, {"filter": [9, 9.0]})
+    db(OPERATIONS_QUERY)
+    worker.arax_query_task("query_id", "r1")
+
+    (span,) = _query_spans(child_spans)["arax.query"]
+    assert span.attributes["arax.xcrg.filter.calls"] == 3
+    assert span.attributes["arax.xcrg.filter.ms"] == 250

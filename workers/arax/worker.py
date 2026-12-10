@@ -45,7 +45,7 @@ import httpx
 from opentelemetry.propagate import extract, inject
 from opentelemetry.trace import Status, StatusCode, get_current_span
 
-from shepherd_utils import arax_normalization
+from shepherd_utils import arax_normalization, arax_xcrg_patches
 from shepherd_utils.arax_progress import finish_progress, push_progress
 from shepherd_utils.arax_tracing import instrument_arax
 from shepherd_utils.config import settings
@@ -584,6 +584,7 @@ def arax_query_task(
             query = get_message_sync(query_id)
         _set_query_attributes(span, query)
         response = None
+        arax_xcrg_patches.reset()
         try:
             # A pool child runs one query at a time, so it can go without the
             # cyclic garbage collector until the response is saved
@@ -613,6 +614,8 @@ def arax_query_task(
             del response
             if in_pool_child:
                 span.set_attribute("arax.gc.deferred_collect_ms", collect_garbage())
+            for key, value in arax_xcrg_patches.stats().items():
+                span.set_attribute(key, value)
         _set_summary_attributes(span, summary)
         return summary
 

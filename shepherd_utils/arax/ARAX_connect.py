@@ -16,6 +16,8 @@
 #     fce9cfdd; DEC-25): xcrg.Config / xcrg.run_query / an xcrg.Reporter adapter. xCRG is given the
 #     message's query graph and the query's parameters (xcrg_query), not the whole message: the port's
 #     message may hold the empty auxiliary_graphs 2.0 forbids, which the package rejects
+#   - before xcrg.run_query, shepherd_utils.arax_xcrg_patches.install() replaces the package's hot functions
+#     with faster ones that give the same answer (DEC-36)
 #   - TRAPI 2.0: convert_to_trapi builds one NodeBinding per qnode and one PathBinding per path (ids) in a plain
 #     Analysis (no PathfinderAnalysis), and AuxiliaryGraph(edges) without attributes; an aux graph without edges is
 #     left out, with its path-binding ids and any analysis/result left empty. The cached-result path no longer
@@ -41,6 +43,7 @@ from datetime import timedelta
 
 import requests
 import xcrg
+from shepherd_utils import arax_xcrg_patches
 from shepherd_utils.config import settings
 from shepherd_utils.arax.RTXConfiguration import RTXConfiguration
 from pathfinder.Pathfinder import Pathfinder
@@ -586,6 +589,7 @@ class ARAXConnect:
             f"Sending xCRG lookup query to {config.retriever_url}",
             query=query,
         )
+        arax_xcrg_patches.install()
         start = time.time()
         try:
             xcrg_response = xcrg.run_query(
