@@ -33,6 +33,8 @@ def load(directory: str):
         meta = json.load(f)
     names = {name.replace("/", "-"): name for name in meta["queries"]}
     runs: dict = collections.defaultdict(lambda: collections.defaultdict(list))
+    skipped: collections.Counter = collections.Counter()
+    meta["skipped_cached_runs"] = skipped
     for path in sorted(glob.glob(os.path.join(directory, "runs", "*.json.gz"))):
         if path.endswith(".answer.json.gz"):
             continue
@@ -42,6 +44,13 @@ def load(directory: str):
         with gzip.open(path, "rt") as f:
             run = json.load(f)
         if run.get("error") or not run.get("usage"):
+            continue
+        tape = run.get("tape")
+        if tape and not (tape["hits"] or tape["misses"]) and not meta.get("arax_cache"):
+            # It never asked Retriever: ARAX answered from its own cache, so
+            # the run did not do the work (results made before run.py
+            # bypassed that cache)
+            skipped[names[query]] += 1
             continue
         runs[names[query]][variant].append(run)
     return meta, runs
@@ -509,12 +518,20 @@ def render(meta: dict, runs: dict) -> str:
         )
     else:
         out.append("- Every run called Retriever live, so times vary with it.")
+    if sum(meta.get("skipped_cached_runs", {}).values()):
+        out.append(
+            f"- **{sum(meta['skipped_cached_runs'].values())} runs are left out**: "
+            "they made no request to Retriever, so ARAX answered them from "
+            "its cache without doing the work."
+        )
     out += [
         f"- Times are the median of up to {meta['repeats']} runs after one "
         "discarded warm-up. `~` marks a saving no larger than the spread of "
         "the baseline's or the variant's own runs: not distinguishable "
         "from run-to-run variation.",
         "- Savings overlap: the per-change savings do not add up to `all`.",
+        "- ARAX's own cache of earlier Retriever and xCRG answers was "
+        + ("used." if meta.get("arax_cache") else "bypassed in every run."),
         "- The answer check compares results (node bindings), scores, and "
         "the knowledge graph's nodes and edges with the baseline's, "
         "timestamps aside.",

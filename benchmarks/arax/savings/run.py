@@ -214,6 +214,8 @@ def describe(run: dict) -> str:
         f"rss {usage['max_rss_mb']:5.0f}MB  {answer['status']}  "
         f"{len(answer['results'])} results"
     )
+    if tape and not (tape.get("hits") or tape.get("misses") or tape.get("errors")):
+        text += "  (NO Retriever requests: answered from a cache?)"
     if tape.get("misses"):
         text += f"  ({tape['misses']} new Retriever requests)"
     if tape.get("errors"):
@@ -296,6 +298,12 @@ def main() -> None:
     )
     parser.add_argument("--timeout", type=float, default=1800, help="seconds per run")
     parser.add_argument(
+        "--arax-cache",
+        action="store_true",
+        help="let ARAX answer from its own cache of earlier Retriever and xCRG "
+        "answers (by default every run bypasses it, to measure the work)",
+    )
+    parser.add_argument(
         "--profile",
         action="store_true",
         help="after the counted runs, one profiled run of the baseline and of "
@@ -330,6 +338,8 @@ def main() -> None:
     env = dict(os.environ, PYTHONHASHSEED="0")
     if args.keep_answers:
         env["SAVINGS_KEEP_ANSWERS"] = "1"
+    if args.arax_cache:
+        env["SAVINGS_ARAX_CACHE"] = "1"
     if args.profile:
         deps = profiler_path(args.out)
         if deps:
@@ -361,6 +371,7 @@ def main() -> None:
         "retriever": upstream,
         "retriever_answers": "live" if args.live else "taped",
         "retriever_latency": args.retriever_latency,
+        "arax_cache": args.arax_cache,
         "offline": args.offline,
         "repeats": args.repeats,
         "variants": plan,

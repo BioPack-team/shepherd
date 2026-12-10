@@ -91,6 +91,10 @@ and queries or variants can be added to an existing result later.
   Retriever a request not yet on the tape is run again once it is. The Node
   Normalizer and SmartAPI are called live: their cost is what two of the
   variants measure.
+- **ARAX's cache bypassed.** ARAX keeps Retriever's answers, and whole xCRG
+  answers, in Redis for days, so a repeated query skips most of its work.
+  Every run sets `parameters.bypass_cache` (as a first-time query behaves);
+  `--arax-cache` leaves the cache on, to measure a repeated query instead.
 - **Rounds.** Each round runs every variant once, so drift over the
   benchmark's duration spreads over all of them.
 - **What is kept per run** (`runs/*.json.gz`): wall and CPU time, peak

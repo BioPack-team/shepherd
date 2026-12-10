@@ -6,7 +6,8 @@ child does for a query, measured. Started by ``run.py``.
 The process is set up as a prewarmed pool child is (the ARAX library imported
 and instrumented) before the clock starts. The query then runs as
 ``workers/arax/worker.py:arax_query_task`` runs it, with the database read
-and write left out: the tuning switches, the garbage collector, the Node
+and write left out, and ARAX's cache of earlier answers bypassed
+(``parameters.bypass_cache``): the tuning switches, the garbage collector, the Node
 Normalizer mode, ARAX itself, and the preparation of the response for saving.
 
 Writes the run's times, its spans, the switches' own cost counters and a
@@ -256,6 +257,11 @@ def main() -> None:
     parameters = query.setdefault("parameters", {})
     parameters["arax_tuning"] = args.variant["tuning"]
     parameters["arax_node_normalization"] = args.variant["node_normalization"]
+    if not os.environ.get("SAVINGS_ARAX_CACHE"):
+        # ARAX keeps Retriever's answers (and whole xCRG answers) in Redis
+        # for days. A second run of a query would be answered from there and
+        # skip the work being measured.
+        parameters["bypass_cache"] = True
 
     tape_stats(reset=True)
     tracer = trace.get_tracer("arax.savings")
