@@ -1,0 +1,9 @@
+{
+  "_comment": "One CURIE per size for each query type (the disease for lookup and mvp1, the gene for mvp2-*, the chemical for mvp2-chem-*). An entry can also be a whole TRAPI query: {\"file\": \"my_query.json\"} or {\"query\": {...}}. Types and sizes are free-form labels; these types have built-in queries.",
+  "lookup": {"small": "MONDO:0000000", "medium": "MONDO:0000000", "large": "MONDO:0000000"},
+  "mvp1": {"small": "MONDO:0000000", "medium": "MONDO:0000000", "large": "MONDO:0000000"},
+  "mvp2-increased": {"small": "NCBIGene:0", "medium": "NCBIGene:0", "large": "NCBIGene:0"},
+  "mvp2-decreased": {"small": "NCBIGene:0", "medium": "NCBIGene:0", "large": "NCBIGene:0"},
+  "mvp2-chem-increased": {"small": "CHEBI:0", "medium": "CHEBI:0", "large": "CHEBI:0"},
+  "mvp2-chem-decreased": {"small": "CHEBI:0", "medium": "CHEBI:0", "large": "CHEBI:0"}
+}
