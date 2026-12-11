@@ -1,0 +1,145 @@
+"""shepherd_utils/arax_pathfinder_patches.py: the pathfinder's neighbour
+pmid_length lookup, answered from memory, returns what the package's query
+returns."""
+
+import json
+import random
+import sqlite3
+import sys
+from importlib import metadata
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+# test_arax_pathfinder.py stands a stub in for the package when it is the
+# first to want it; these tests need the package itself.
+for _name in [n for n in sys.modules if n.split(".")[0] == "pathfinder"]:
+    if getattr(sys.modules[_name], "__file__", None) is None:
+        del sys.modules[_name]
+
+from pathfinder.core import BidirectionalPathFinder  # noqa: E402
+from pathfinder.core.repo.NGDRepository import NGDRepository  # noqa: E402
+
+from shepherd_utils import arax_pathfinder_patches as patches  # noqa: E402
+
+REQUIREMENTS = Path(__file__).resolve().parents[2] / "workers/arax_pathfinder"
+
+
+@pytest.fixture
+def ngd_db(tmp_path):
+    """curie_ngd as the pathfinder reads it: pmid_length after the adjacency
+    list, many nodes sharing a pmid_length, some curies with no row."""
+    rng = random.Random(7)
+    path = tmp_path / "curie_ngd.sqlite"
+    con = sqlite3.connect(path)
+    con.execute(
+        "CREATE TABLE curie_ngd (curie TEXT PRIMARY KEY, ngd TEXT, pmid_length INTEGER)"
+    )
+    prefixes = ["NCBIGene", "CHEBI", "MONDO", "UMLS", "PUBCHEM.COMPOUND"]
+    rows = [
+        (
+            f"{rng.choice(prefixes)}:{n}",
+            json.dumps(
+                [[f"X:{rng.randrange(50)}", rng.random(), 2]] * rng.randrange(4)
+            ),
+            rng.choice([1, 1, 1, 2, 5, 5, 40, 900, 15000]),
+        )
+        for n in range(3000)
+    ]
+    con.executemany("INSERT INTO curie_ngd VALUES (?, ?, ?)", rows)
+    con.commit()
+    con.close()
+    patches._lengths.clear()
+    yield str(path), [row[0] for row in rows]
+    patches._lengths.clear()
+
+
+@pytest.fixture
+def installed():
+    assert patches.install()
+    yield
+    assert NGDRepository.get_curies_pmid_length.__name__ == "get_curies_pmid_length"
+
+
+def the_package_as_released():
+    owner, name, original = patches.replaced()[0]
+    assert (owner, name) == (NGDRepository, "get_curies_pmid_length")
+    return mock.patch.object(owner, name, original)
+
+
+def test_the_patched_version_is_the_pinned_one():
+    pins = (REQUIREMENTS / "requirements.txt").read_text()
+    assert f"{patches.PACKAGE}=={patches.PATCHED_VERSION}" in pins
+    assert metadata.version(patches.PACKAGE) == patches.PATCHED_VERSION
+
+
+def test_another_version_is_left_unpatched(monkeypatch, caplog):
+    monkeypatch.setattr(patches, "_installed", False)
+    monkeypatch.setattr(patches.metadata, "version", lambda name: "9.9.9")
+    assert not patches.install()
+    assert "runs unpatched" in caplog.text
+
+
+@pytest.mark.parametrize("limit", [-1, 1, 7, 250, 5000])
+def test_lengths_from_memory_are_the_packages(ngd_db, installed, limit):
+    path, curies = ngd_db
+    rng = random.Random(limit)
+    repo = NGDRepository(path)
+    assert patches.ensure_pmid_lengths(path)
+    assert len(patches.load_pmid_lengths(path)) == 3000  # as the worker does
+    asks = [
+        [],
+        curies[:5],
+        rng.sample(curies, 2500),  # more than one chunk of 900
+        rng.sample(curies, 40) + ["NO:ROW", "NO:OTHER"],
+        curies[:30] + curies[:30],  # repeated
+    ]
+    for ask in asks:
+        with the_package_as_released():
+            expected = repo.get_curies_pmid_length(list(ask), limit)
+        with mock.patch.object(sqlite3, "connect", side_effect=AssertionError):
+            got = repo.get_curies_pmid_length(list(ask), limit)
+        assert got == expected
+
+
+def test_without_the_file_the_packages_query_runs(ngd_db, installed):
+    path, curies = ngd_db
+    repo = NGDRepository(path)
+    assert patches.load_pmid_lengths(path) is None
+    with the_package_as_released():
+        expected = repo.get_curies_pmid_length(curies[:50])
+    assert repo.get_curies_pmid_length(curies[:50]) == expected
+
+
+def test_the_file_is_written_once_and_again_when_the_database_changes(ngd_db):
+    path, curies = ngd_db
+    assert patches.ensure_pmid_lengths(path)
+    written = Path(patches.sidecar_path(path)).stat().st_mtime_ns
+    assert patches.ensure_pmid_lengths(path)
+    assert Path(patches.sidecar_path(path)).stat().st_mtime_ns == written
+    assert patches.load_pmid_lengths(path)[curies[0]] is not None
+
+    con = sqlite3.connect(path)
+    con.execute("INSERT INTO curie_ngd VALUES ('NEW:1', '[]', 77)")
+    con.commit()
+    con.close()
+    assert not patches._is_current(path)
+    assert patches.ensure_pmid_lengths(path)
+    assert patches.load_pmid_lengths(path)["NEW:1"] == 77
+
+
+def test_a_database_that_cannot_be_read_leaves_the_package_alone(tmp_path, caplog):
+    assert not patches.ensure_pmid_lengths(str(tmp_path / "missing.sqlite"))
+    assert "Could not write" in caplog.text
+    assert not list(tmp_path.glob("*.partial"))
+
+
+def test_a_spawned_search_process_gets_the_replacements(installed):
+    """The pathfinder hands its search processes this module's entry point,
+    which installs before running the package's."""
+    assert BidirectionalPathFinder.run_bfs_process is patches.run_bfs_process
+    original = [o for _, name, o in patches.replaced() if name == "run_bfs_process"]
+    with mock.patch.object(patches, "_replaced", [(None, "run_bfs_process", print)]):
+        assert patches.run_bfs_process() is None
+    assert original and original[0].__module__ == BidirectionalPathFinder.__name__

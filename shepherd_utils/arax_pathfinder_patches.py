@@ -1,0 +1,209 @@
+"""A faster ``pmid_length`` lookup for ARAX's pathfinder (catrax-pathfinder).
+
+For every node it expands, the pathfinder asks the NGD database for the
+``pmid_length`` of each of the node's neighbours, up to 10,000 of them
+(``NGDRepository.get_curies_pmid_length``). In ``curie_ngd`` that column is
+stored after ``ngd``, the node's whole adjacency list as text, so SQLite has
+to walk the list's pages to reach it: a neighbour with a long list costs
+hundreds of page reads for one integer. Profiled inside the worker's
+container, 81% of an expansion was this one query (2.1 ms a neighbour), and
+an expansion is most of a pathfinder query.
+
+Here the lengths are read from a small file beside the database, holding
+only ``(curie, pmid_length)``, which the worker writes once from the database
+(``ensure_pmid_lengths``). A pool child loads it into a dict once and the
+replacement answers from that dict. What it returns is what the package's
+query returns, in the same order.
+
+The right fix is in the database's build (``pmid_length`` before ``ngd``, or
+in a table of its own) or in the package; this is for the files and the
+release there are. It is written against one release: with any other version
+installed nothing is replaced and a warning says so.
+"""
+
+import logging
+import os
+import sqlite3
+import time
+from importlib import metadata
+
+PACKAGE = "catrax-pathfinder"
+PATCHED_VERSION = "3.1.0"
+SIDECAR_SUFFIX = ".pmid_length.sqlite"
+
+logger = logging.getLogger(__name__)
+
+_installed = False
+# (module or class, name, the package's own) for each replacement
+_replaced: list[tuple[object, str, object]] = []
+# NGD database path -> {curie: pmid_length}, or None when there is no file
+_lengths: dict[str, dict | None] = {}
+
+
+def sidecar_path(ngd_path: str) -> str:
+    return f"{ngd_path}{SIDECAR_SUFFIX}"
+
+
+def _source_stamp(ngd_path: str) -> str:
+    stat = os.stat(ngd_path)
+    return f"{stat.st_size}:{stat.st_mtime_ns}"
+
+
+def _is_current(ngd_path: str) -> bool:
+    """Whether the file beside ``ngd_path`` was written from it as it is."""
+    path = sidecar_path(ngd_path)
+    if not os.path.exists(path):
+        return False
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT value FROM source WHERE key = 'stamp'").fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return False
+    return row is not None and row[0] == _source_stamp(ngd_path)
+
+
+def ensure_pmid_lengths(ngd_path: str, log: logging.Logger = logger) -> bool:
+    """Write the ``(curie, pmid_length)`` file beside the NGD database, unless
+    one written from this database is there. One pass over the database, which
+    reads all of it; once per database file. Returns whether the file is
+    there; on failure the package's own query is used."""
+    try:
+        if _is_current(ngd_path):
+            return True
+        started = time.perf_counter()
+        log.info("Writing %s from %s", sidecar_path(ngd_path), ngd_path)
+        partial = f"{sidecar_path(ngd_path)}.{os.getpid()}.partial"
+        if os.path.exists(partial):
+            os.remove(partial)
+        source = sqlite3.connect(f"file:{ngd_path}?mode=ro", uri=True)
+        out = sqlite3.connect(partial)
+        try:
+            out.execute(
+                "CREATE TABLE pmid_length (curie TEXT PRIMARY KEY, pmid_length)"
+                " WITHOUT ROWID"
+            )
+            out.execute("CREATE TABLE source (key TEXT PRIMARY KEY, value TEXT)")
+            rows = source.execute("SELECT curie, pmid_length FROM curie_ngd")
+            out.executemany("INSERT INTO pmid_length VALUES (?, ?)", rows)
+            out.execute(
+                "INSERT INTO source VALUES ('stamp', ?)", (_source_stamp(ngd_path),)
+            )
+            out.commit()
+            count = out.execute("SELECT COUNT(*) FROM pmid_length").fetchone()[0]
+        finally:
+            out.close()
+            source.close()
+        os.replace(partial, sidecar_path(ngd_path))
+        _lengths.pop(ngd_path, None)
+        log.info(
+            "pmid_length of %s nodes written in %.1f s",
+            f"{count:,}",
+            time.perf_counter() - started,
+        )
+        return True
+    except Exception as error:  # the lookup then stays the package's
+        log.warning("Could not write %s: %s", sidecar_path(ngd_path), error)
+        return False
+
+
+def load_pmid_lengths(ngd_path: str) -> dict | None:
+    """``{curie: pmid_length}`` for a database, read once per process; None
+    when the file beside the database is missing or not written from it. The
+    pathfinder forks its two search processes from the pool child, so a dict
+    loaded here before the search starts is shared with them."""
+    if ngd_path not in _lengths:
+        lengths = None
+        try:
+            if _is_current(ngd_path):
+                path = sidecar_path(ngd_path)
+                con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+                try:
+                    lengths = dict(con.execute("SELECT * FROM pmid_length"))
+                finally:
+                    con.close()
+        except (OSError, sqlite3.Error) as error:
+            logger.warning("Could not read %s: %s", sidecar_path(ngd_path), error)
+        _lengths[ngd_path] = lengths
+    return _lengths[ngd_path]
+
+
+def install() -> bool:
+    """Put the replacements in place (once per process). Returns whether they
+    are; False leaves the package as it is."""
+    global _installed
+    if _installed:
+        return True
+    try:
+        version = metadata.version(PACKAGE)
+    except metadata.PackageNotFoundError:
+        version = None
+    if version != PATCHED_VERSION:
+        logger.warning(
+            "The pathfinder's faster lookup is written for %s %s, not %s: the "
+            "package runs unpatched",
+            PACKAGE,
+            PATCHED_VERSION,
+            version,
+        )
+        return False
+    try:
+        from pathfinder.core import BidirectionalPathFinder as bidirectional
+        from pathfinder.core.repo.NGDRepository import NGDRepository
+    except ImportError as error:
+        logger.warning("The pathfinder package runs unpatched: %s", error)
+        return False
+
+    name = "get_curies_pmid_length"
+    original = getattr(NGDRepository, name)
+    _replaced.append((NGDRepository, name, original))
+    setattr(NGDRepository, name, _from_memory(original))
+    # A search process that is spawned, not forked, starts from the package as
+    # released: it is given this module's entry point, which installs first.
+    _replaced.append((bidirectional, "run_bfs_process", bidirectional.run_bfs_process))
+    bidirectional.run_bfs_process = run_bfs_process
+    _installed = True
+    return True
+
+
+def replaced() -> list[tuple[object, str, object]]:
+    """(owner, name, the package's own function) for each replacement, so a
+    test or benchmark can put the package's back."""
+    return list(_replaced)
+
+
+def run_bfs_process(*args, **kwargs):
+    """The package's search-process entry point, with the replacements in
+    place in that process."""
+    install()
+    for owner, name, original in _replaced:
+        if name == "run_bfs_process":
+            return original(*args, **kwargs)
+    from pathfinder.core import BidirectionalPathFinder as bidirectional
+
+    return bidirectional.run_bfs_process(*args, **kwargs)
+
+
+def _from_memory(original):
+    def get_curies_pmid_length(self, curies, limit=-1):
+        """As the package's: ``(curie, pmid_length)`` of the curies that have
+        a row, longest first, at most ``limit`` of them."""
+        lengths = load_pmid_lengths(self.db_path)
+        if lengths is None:
+            return original(self, curies, limit)
+        rows = []
+        # The package asks in chunks of 900, and SQLite answers each chunk in
+        # the order of its index: once per curie, sorted. The sort below is
+        # stable, so that order decides ties.
+        for i in range(0, len(curies), 900):
+            for curie in sorted(set(curies[i : i + 900])):
+                if curie in lengths:
+                    rows.append((curie, lengths[curie]))
+        rows.sort(key=lambda row: row[1], reverse=True)
+        if limit != -1:
+            rows = rows[:limit]
+        return rows
+
+    return get_curies_pmid_length
