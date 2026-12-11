@@ -52,7 +52,6 @@ import shepherd_utils.arax.KnowledgeSources.COHD_local.scripts.COHDIndex  # noqa
 from query_runner import RESPONSE_ID, run_all  # noqa: E402
 from query_cases import CASES  # noqa: E402
 
-ks.get_smartapi_kp_names = lambda log: set(S.F.OTHER_KPS)
 S.F.patch_synonymizer_classes()
 assert S.patch_cohd_api()
 import shepherd_utils.arax.reasoningtool.kg_construction.NormGoogleDistance  # noqa: E402,F401

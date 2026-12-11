@@ -4,25 +4,19 @@
 #   - no KPInfoCacher / meta-KG pickle: queries go only to infores:retriever
 #     (DEC-4), so there is no per-KP meta map to load
 #   - kp_urls holds only infores:retriever, at settings.sync_kg_retrieval_url
-#   - valid_kps = the KPs SmartAPI lists for ARAX's TRAPI major version (2.0) at this
-#     maturity (the same filter ARAX's KPInfoCacher applies), plus infores:retriever. It is
-#     used only to fill the query plan the ARAX UI shows (DEC-12), fetched with
-#     ARAX's own SmartAPI client and cached in-process for an hour (ARAX's
-#     background refresh interval)
-#   - get_kps_for_single_hop_qg always returns {infores:retriever} and marks
-#     every other valid KP "Skipped" in the query plan (DEC-12)
+#   - valid_kps = {infores:retriever}. Upstream's is every KP SmartAPI lists, and the port
+#     used to fetch that list (once an hour per process, 1-2 s on the query that met the
+#     fetch) only to show each of those KPs as "Skipped" in the query plan (DEC-12). No
+#     other KP is ever queried (DEC-4), so the list is no longer fetched and the query
+#     plan names only infores:retriever (DEC-35)
+#   - get_kps_for_single_hop_qg always returns {infores:retriever}
 #   - kp_accepts_single_hop_qg accepts, as ARAX already does for
 #     infores:retriever (KPS_SKIP_METAKG_CHECKS)
 #   - make_qg_use_supported_prefixes returns the query graph unchanged: no
 #     curie-prefix conversion or canonicalization (DEC-9)
 #   - the supported-prefix / meta-map helpers are dropped, as nothing calls them
 #   - main() is dropped
-#   - from upstream trapi2.0 (0b02392a, 6b8c2ea1, #2904): SmartAPI KPs are filtered on
-#     RTX_CONFIG.trapi_major_version ("2.0"), as KPInfoCacher now does, instead of the
-#     forced '1.6.0' (FORCED_KP_VERSION is removed), so the UI's KP list shows 2.0 KPs
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
-import threading
-import time
 from typing import Optional
 
 from shepherd_utils.arax.ARAX_response import ARAXResponse
@@ -35,49 +29,13 @@ from shepherd_utils.config import settings
 RTX_CONFIG = RTXConfiguration()
 KPS_SKIP_METAKG_CHECKS = {'infores:retriever'}
 RETRIEVER_INFORES = "infores:retriever"
-# ARAX's background tasker refreshes the KP info caches this often
-SMARTAPI_REFRESH_SEC = 3600
 SKIPPED_NOT_RETRIEVER_MESSAGE = "Shepherd's ARAX sends every query to infores:retriever"
-
-_smartapi_kps: Optional[set[str]] = None
-_smartapi_kps_fetched_at = 0.0
-_smartapi_lock = threading.Lock()
 
 
 def _retriever_endpoint() -> str:
     """The Retriever base URL; TRAPIQuerier appends "/query" as it does for any KP."""
     url = settings.sync_kg_retrieval_url.rstrip("/")
     return url[: -len("/query")] if url.endswith("/query") else url
-
-
-def get_smartapi_kp_names(log: ARAXResponse) -> set[str]:
-    """KPs registered in SmartAPI for ARAX's TRAPI major version at this maturity (ARAX's filter).
-
-    Cached for an hour. If SmartAPI can't be reached, the last good list is kept
-    (as ARAX keeps its previous cache); with no previous list it is empty. Either
-    way this only affects which KPs the query plan lists as Skipped.
-    """
-    global _smartapi_kps, _smartapi_kps_fetched_at
-    with _smartapi_lock:
-        fresh = time.time() - _smartapi_kps_fetched_at < SMARTAPI_REFRESH_SEC
-        if _smartapi_kps is not None and fresh:
-            return set(_smartapi_kps)
-        try:
-            from shepherd_utils.arax.Expand.smartapi import SmartAPI
-            registrations = SmartAPI().get_all_trapi_kp_registrations(
-                trapi_version=RTX_CONFIG.trapi_major_version, req_maturity=RTX_CONFIG.maturity)
-            names = {registration["infores_name"] for registration in registrations
-                     if registration.get("infores_name")}
-            if names or _smartapi_kps is None:
-                _smartapi_kps = names
-            _smartapi_kps_fetched_at = time.time()
-        except Exception as e:
-            log.warning(f"Could not get the KP list from SmartAPI ({type(e).__name__}: {e}); "
-                        f"the query plan will list only {RETRIEVER_INFORES}")
-            if _smartapi_kps is None:
-                _smartapi_kps = set()
-            _smartapi_kps_fetched_at = time.time()
-        return set(_smartapi_kps)
 
 
 class KPSelector:
@@ -88,7 +46,7 @@ class KPSelector:
         self.kp_urls = {RETRIEVER_INFORES: _retriever_endpoint()}
         self.kps_excluded_by_version: set[str] = set()
         self.kps_excluded_by_maturity: set[str] = set()
-        self.valid_kps = get_smartapi_kp_names(log) | {RETRIEVER_INFORES}
+        self.valid_kps = {RETRIEVER_INFORES}
         self.bh = get_biolink_helper()
 
     def get_kps_for_single_hop_qg(self, qg: QueryGraph) -> Optional[set[str]]:

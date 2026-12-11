@@ -788,3 +788,92 @@ def test_a_query_runs_in_its_node_normalization_mode(db, child_spans, mocker):
     assert entry["code"] == arax_normalization.LOG_CODE
     assert entry["level"] == "INFO"
     assert '"curies": 2' in entry["message"]
+
+
+def test_a_pool_child_runs_a_query_without_the_garbage_collector(
+    db, child_spans, mocker
+):
+    """The cyclic collector is off while ARAX runs and the response is saved;
+    one collection follows, timed on the span."""
+    import gc
+
+    seen = []
+
+    def run_arax(query, response_id):
+        seen.append(gc.isenabled())
+        return {"status": "Success", "message": {}, "logs": []}, 200
+
+    mocker.patch("workers.arax.worker.run_arax", side_effect=run_arax)
+    collect = mocker.spy(worker.gc, "collect")
+    db(OPERATIONS_QUERY)
+    worker.arax_query_task("query_id", "r1")
+
+    assert seen == [False]
+    assert gc.isenabled()
+    assert collect.call_count == 1
+    (span,) = _query_spans(child_spans)["arax.query"]
+    assert span.attributes["arax.gc.deferred_collect_ms"] >= 0
+
+
+def test_a_failed_query_turns_the_garbage_collector_back_on(db, child_spans, mocker):
+    import gc
+
+    mocker.patch("workers.arax.worker.run_arax", side_effect=RuntimeError("boom"))
+    db(OPERATIONS_QUERY)
+    with pytest.raises(RuntimeError):
+        worker.arax_query_task("query_id", "r1")
+
+    assert gc.isenabled()
+    (span,) = _query_spans(child_spans)["arax.query"]
+    assert "arax.gc.deferred_collect_ms" in span.attributes
+
+
+def test_the_worker_itself_keeps_the_garbage_collector_on(db, mocker):
+    """Without a pool the task runs on a thread of the worker, which serves
+    other queries: the collector is process-wide, so it stays on."""
+    import gc
+
+    seen = []
+
+    def run_arax(query, response_id):
+        seen.append(gc.isenabled())
+        return {"status": "Success", "message": {}, "logs": []}, 200
+
+    mocker.patch("workers.arax.worker.run_arax", side_effect=run_arax)
+    mocker.patch("workers.arax.worker.prepare_pool_child", return_value=False)
+    db(OPERATIONS_QUERY)
+    worker.arax_query_task("query_id", "r1")
+
+    assert seen == [True]
+
+
+def test_a_query_records_its_time_in_xcrgs_replaced_functions(db, child_spans, mocker):
+    from shepherd_utils import arax_xcrg_patches
+
+    def run_arax(query, response_id):
+        arax_xcrg_patches._stats["filter"] = [3, 0.25]
+        return {"status": "Success", "message": {}, "logs": []}, 200
+
+    mocker.patch("workers.arax.worker.run_arax", side_effect=run_arax)
+    mocker.patch.dict(arax_xcrg_patches._stats, {"filter": [9, 9.0]})
+    db(OPERATIONS_QUERY)
+    worker.arax_query_task("query_id", "r1")
+
+    (span,) = _query_spans(child_spans)["arax.query"]
+    assert span.attributes["arax.xcrg.filter.calls"] == 3
+    assert span.attributes["arax.xcrg.filter.ms"] == 250
+
+
+def test_a_query_records_what_it_cost_the_process(db, child_spans, mocker):
+    mocker.patch(
+        "workers.arax.worker.run_arax",
+        return_value=({"status": "Success", "message": {}, "logs": []}, 200),
+    )
+    db(OPERATIONS_QUERY)
+    worker.arax_query_task("query_id", "r1")
+
+    (span,) = _query_spans(child_spans)["arax.query"]
+    assert span.attributes["arax.process.wall_ms"] > 0
+    assert span.attributes["arax.process.cpu_ms"] >= 0
+    assert "arax.process.involuntary_switches" in span.attributes
+    assert "arax.process.max_rss_mb" in span.attributes

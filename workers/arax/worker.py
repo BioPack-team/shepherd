@@ -30,6 +30,8 @@ path. A child that still starts cold (prewarm off, or a replacement after
 """
 
 import asyncio
+import contextlib
+import gc
 import json
 import logging
 import multiprocessing
@@ -43,7 +45,7 @@ import httpx
 from opentelemetry.propagate import extract, inject
 from opentelemetry.trace import Status, StatusCode, get_current_span
 
-from shepherd_utils import arax_normalization
+from shepherd_utils import arax_normalization, arax_xcrg_patches, process_usage
 from shepherd_utils.arax_progress import finish_progress, push_progress
 from shepherd_utils.arax_tracing import instrument_arax
 from shepherd_utils.config import settings
@@ -70,7 +72,7 @@ from shepherd_utils.inject_shepherd_arax_provenance import (
 )
 from shepherd_utils.logger import get_query_handler, get_worker_logger
 from shepherd_utils.otel import setup_pool_child_tracer, setup_tracer
-from shepherd_utils.process_pool import ProcessPoolManager
+from shepherd_utils.process_pool import ProcessPoolManager, gc_paused
 from shepherd_utils.shared import run_task_lifecycle, run_poll_loop
 from shepherd_utils.task_deadline import get_deadline
 from shepherd_utils.trapi import normalize_query_graph, query_parameters
@@ -581,25 +583,63 @@ def arax_query_task(
         with tracer.start_as_current_span("arax.load_query"):
             query = get_message_sync(query_id)
         _set_query_attributes(span, query)
-        with arax_normalization.query_mode(query) as normalization:
-            span.set_attribute("arax.node_normalization", normalization)
-            if not query.get("stream_progress"):
-                response, http_status = run_arax(query, response_id)
-            else:
-                try:
-                    response, http_status = run_arax_stream(query, response_id)
-                except BaseException:
-                    # So a streaming client stops waiting
-                    finish_progress(response_id)
-                    raise
-            add_normalization_report(span, response, arax_normalization.report())
+        response = None
+        arax_xcrg_patches.reset()
+        usage = process_usage.snapshot()
         try:
-            summary = _save_arax_response(query, response_id, response, http_status)
+            # A pool child runs one query at a time, so it can go without the
+            # cyclic garbage collector until the response is saved
+            with gc_paused() if in_pool_child else contextlib.nullcontext():
+                with arax_normalization.query_mode(query) as normalization:
+                    span.set_attribute("arax.node_normalization", normalization)
+                    if not query.get("stream_progress"):
+                        response, http_status = run_arax(query, response_id)
+                    else:
+                        try:
+                            response, http_status = run_arax_stream(query, response_id)
+                        except BaseException:
+                            # So a streaming client stops waiting
+                            finish_progress(response_id)
+                            raise
+                    add_normalization_report(
+                        span, response, arax_normalization.report()
+                    )
+                try:
+                    summary = _save_arax_response(
+                        query, response_id, response, http_status
+                    )
+                finally:
+                    if query.get("stream_progress"):
+                        finish_progress(response_id)
         finally:
-            if query.get("stream_progress"):
-                finish_progress(response_id)
+            del response
+            if in_pool_child:
+                span.set_attribute("arax.gc.deferred_collect_ms", collect_garbage())
+            for key, value in arax_xcrg_patches.stats().items():
+                span.set_attribute(key, value)
+            # Computing or waiting: this process's CPU time against the wall
+            # time, and what its container was kept waiting for
+            for key, value in process_usage.since(usage).items():
+                span.set_attribute(f"arax.process.{key}", value)
         _set_summary_attributes(span, summary)
         return summary
+
+
+def collect_garbage() -> float:
+    """Free the cyclic garbage a query left while the collector was off (also
+    after a failed query). Returns the milliseconds it took.
+
+    The ARAX objects a query builds are millions of containers, and every
+    collection during the query walks them all to find next to nothing:
+    reference counting frees them as they go. One collection afterwards, with
+    the response gone, takes what cycles there were. What survives it is what
+    the child keeps between queries (modules, ARAX's caches), so it is frozen:
+    the next collection doesn't walk it again.
+    """
+    started = time.perf_counter()
+    gc.collect()
+    gc.freeze()
+    return (time.perf_counter() - started) * 1000
 
 
 def add_normalization_report(span, response: dict, report: dict | None) -> None:
