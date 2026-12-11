@@ -390,3 +390,22 @@ def test_descendants_are_memoized_per_child(mocker):
     assert first == second == {"biolink:Gene", "biolink:Protein"}
     helper_cls.assert_called_once()
     helper.get_descendants.assert_called_once_with("biolink:NamedThing")
+
+
+def test_the_search_span_records_what_the_search_cost():
+    """The pool child mostly waits for the pathfinder's two search processes:
+    their CPU time is recorded beside its own, to tell computing from waiting."""
+    import resource
+
+    usage = pf_worker.process_usage.snapshot()
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
+    out = pf_worker.search_usage(usage, children)
+    assert out["wall_ms"] >= 0
+    for key in (
+        "cpu_ms",
+        "search_cpu_ms",
+        "search_block_reads",
+        "search_voluntary_switches",
+        "search_involuntary_switches",
+    ):
+        assert out[key] >= 0

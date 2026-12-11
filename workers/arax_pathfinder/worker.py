@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import resource
 import time
 import uuid
 from pathlib import Path
@@ -14,7 +15,7 @@ from opentelemetry import context as otel_context
 from pathfinder.Pathfinder import Pathfinder
 from pathfinder.telemetry import child_bootstrap, flush_child, inject_context
 
-from shepherd_utils import arax_pathfinder_patches
+from shepherd_utils import arax_pathfinder_patches, process_usage
 from shepherd_utils.config import settings
 from shepherd_utils.cpu import resolve_pool_workers
 from shepherd_utils.data_download import (
@@ -240,6 +241,23 @@ def execute_pathfinding(
     return result, aux_graphs, knowledge_graph
 
 
+def search_usage(usage: dict, children) -> dict[str, float]:
+    """What the search cost, as span attributes without their prefix: this
+    pool child's own counters and its container's (``process_usage``), and
+    the CPU time of the two search processes the pathfinder ran and waited
+    for. The pool child itself mostly waits; ``search_cpu_ms`` well under
+    twice the wall time means the search processes were waiting too -- for a
+    core, for Retriever, or for the disk."""
+    out = process_usage.since(usage)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = (after.ru_utime + after.ru_stime) - (children.ru_utime + children.ru_stime)
+    out["search_cpu_ms"] = cpu * 1000
+    out["search_block_reads"] = after.ru_inblock - children.ru_inblock
+    out["search_voluntary_switches"] = after.ru_nvcsw - children.ru_nvcsw
+    out["search_involuntary_switches"] = after.ru_nivcsw - children.ru_nivcsw
+    return out
+
+
 def pathfinder_results(result, aux_graphs, qpath_key=None) -> tuple[list, dict]:
     """TRAPI 2.0 results and auxiliary graphs from what ``get_paths`` returns.
 
@@ -349,12 +367,19 @@ def _arax_pathfinder_task(
         )
 
     try:
-        result, aux_graphs, knowledge_graph = execute_pathfinding(
-            pinned_node_ids,
-            pinned_node_keys,
-            intermediate_categories,
-            logger,
-        )
+        with tracer.start_as_current_span("arax_pathfinder.search") as span:
+            usage = process_usage.snapshot()
+            children = resource.getrusage(resource.RUSAGE_CHILDREN)
+            try:
+                result, aux_graphs, knowledge_graph = execute_pathfinding(
+                    pinned_node_ids,
+                    pinned_node_keys,
+                    intermediate_categories,
+                    logger,
+                )
+            finally:
+                for key, value in search_usage(usage, children).items():
+                    span.set_attribute(f"arax_pathfinder.process.{key}", value)
         with tracer.start_as_current_span("arax_pathfinder.rehydrate"):
             logger.info("Rehydrating knowledge graph with retriever")
             knowledge_graph = rehydrate(
