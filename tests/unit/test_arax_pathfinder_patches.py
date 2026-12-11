@@ -20,6 +20,7 @@ for _name in [n for n in sys.modules if n.split(".")[0] == "pathfinder"]:
 
 from pathfinder.core import BidirectionalPathFinder  # noqa: E402
 from pathfinder.core.repo.NGDRepository import NGDRepository  # noqa: E402
+from pathfinder.core.repo.NodeDegreeRepo import NodeDegreeRepo  # noqa: E402
 
 from shepherd_utils import arax_pathfinder_patches as patches  # noqa: E402
 
@@ -62,10 +63,101 @@ def installed():
     assert NGDRepository.get_curies_pmid_length.__name__ == "get_curies_pmid_length"
 
 
-def the_package_as_released():
-    owner, name, original = patches.replaced()[0]
-    assert (owner, name) == (NGDRepository, "get_curies_pmid_length")
-    return mock.patch.object(owner, name, original)
+def the_package_as_released(owner=NGDRepository):
+    (found,) = [r for r in patches.replaced() if r[0] is owner]
+    return mock.patch.object(owner, found[1], found[2])
+
+
+CATEGORIES = [f"biolink:{c}" for c in ("NamedThing", "Gene", "Drug", "Disease", "Ω")]
+
+
+@pytest.fixture
+def degree_db(tmp_path):
+    """The tier0 overlay database's neighbors table: a JSON object of counts
+    per node, some empty, beside another table the pathfinder never reads."""
+    rng = random.Random(11)
+    path = tmp_path / "overlay.sqlite"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE neighbors (id TEXT PRIMARY KEY, neighbor_counts TEXT)")
+    con.execute("CREATE TABLE other (x)")
+    rows = []
+    for n in range(2500):
+        chosen = rng.sample(CATEGORIES, rng.randrange(len(CATEGORIES) + 1))
+        counts = {c: rng.choice([0, 1, 7, 12345, 3_000_000_000]) for c in chosen}
+        rows.append(
+            (f"{rng.choice(['MONDO', 'CHEBI', 'UMLS'])}:{n}", json.dumps(counts))
+        )
+    con.executemany("INSERT INTO neighbors VALUES (?, ?)", rows)
+    con.commit()
+    con.close()
+    patches._degrees.clear()
+    yield str(path), [row[0] for row in rows]
+    patches._degrees.clear()
+
+
+def test_degrees_from_memory_are_the_packages(degree_db, installed):
+    path, curies = degree_db
+    rng = random.Random(3)
+    repo = NodeDegreeRepo(path)
+    assert patches.ensure_degrees(path)
+    assert len(patches.load_degrees(path)) == 2500  # as the worker does
+    asks = [
+        [],
+        [curies[0]],
+        rng.sample(curies, 1200),
+        rng.sample(curies, 30) + ["NO:ROW"] + curies[:5] + ["NO:OTHER"],
+        curies[:20] + curies[:20],
+    ]
+    for ask in asks:
+        for batch_size in (10000, 7):
+            with the_package_as_released(NodeDegreeRepo):
+                expected = repo.get_degrees_by_node(list(ask), batch_size)
+            with mock.patch.object(sqlite3, "connect", side_effect=AssertionError):
+                got = repo.get_degrees_by_node(list(ask), batch_size)
+            assert got == expected
+            assert list(got) == list(expected)  # filled in the same order
+            for curie in got:
+                assert list(got[curie].items()) == list(expected[curie].items())
+                assert all(type(v) is int for v in got[curie].values())
+    # a caller changing its answer does not change the next one
+    got[curies[0]]["biolink:Changed"] = 1
+    assert "biolink:Changed" not in repo.get_degrees_by_node([curies[0]])[curies[0]]
+
+
+def test_without_the_degrees_file_the_packages_query_runs(degree_db, installed):
+    path, curies = degree_db
+    repo = NodeDegreeRepo(path)
+    assert patches.load_degrees(path) is None
+    with the_package_as_released(NodeDegreeRepo):
+        expected = repo.get_degrees_by_node(curies[:40] + ["NO:ROW"])
+    assert repo.get_degrees_by_node(curies[:40] + ["NO:ROW"]) == expected
+
+
+def test_degrees_are_rewritten_when_the_database_changes(degree_db):
+    path, curies = degree_db
+    assert patches.ensure_degrees(path)
+    written = Path(patches.degrees_path(path)).stat().st_mtime_ns
+    assert patches.ensure_degrees(path)
+    assert Path(patches.degrees_path(path)).stat().st_mtime_ns == written
+
+    con = sqlite3.connect(path)
+    con.execute("INSERT INTO neighbors VALUES ('NEW:1', '{\"biolink:Gene\": 4}')")
+    con.commit()
+    con.close()
+    assert patches.ensure_degrees(path)
+    assert patches.load_degrees(path).get("NEW:1") == {"biolink:Gene": 4}
+
+
+def test_a_count_that_is_not_a_whole_number_leaves_the_package_alone(degree_db, caplog):
+    path, _ = degree_db
+    con = sqlite3.connect(path)
+    con.execute("INSERT INTO neighbors VALUES ('ODD:1', '{\"biolink:Gene\": 1.5}')")
+    con.commit()
+    con.close()
+    assert not patches.ensure_degrees(path)
+    assert "Could not write" in caplog.text
+    assert patches.load_degrees(path) is None
+    assert not list(Path(path).parent.glob("*.partial*"))
 
 
 def test_the_patched_version_is_the_pinned_one():
@@ -143,3 +235,23 @@ def test_a_spawned_search_process_gets_the_replacements(installed):
     with mock.patch.object(patches, "_replaced", [(None, "run_bfs_process", print)]):
         assert patches.run_bfs_process() is None
     assert original and original[0].__module__ == BidirectionalPathFinder.__name__
+
+
+def test_small_counts_are_held_as_32_bit_and_read_back_the_same(tmp_path):
+    path = str(tmp_path / "overlay.sqlite")
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE neighbors (id TEXT PRIMARY KEY, neighbor_counts TEXT)")
+    rows = {"A:1": {"biolink:Gene": 2**31 - 1, "biolink:Drug": 0}, "B:1": {}}
+    con.executemany(
+        "INSERT INTO neighbors VALUES (?, ?)",
+        [(curie, json.dumps(counts)) for curie, counts in rows.items()],
+    )
+    con.commit()
+    con.close()
+    patches._degrees.pop(path, None)
+    assert patches.ensure_degrees(path)
+    degrees = patches.load_degrees(path)
+    assert degrees.counts.dtype.itemsize == 4
+    assert {curie: degrees.get(curie) for curie in rows} == rows
+    assert degrees.get("NO:ROW") is None
+    patches._degrees.pop(path, None)

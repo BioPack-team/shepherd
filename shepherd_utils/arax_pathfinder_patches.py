@@ -1,24 +1,32 @@
-"""A faster ``pmid_length`` lookup for ARAX's pathfinder (catrax-pathfinder).
+"""Faster neighbour lookups for ARAX's pathfinder (catrax-pathfinder).
 
-For every node it expands, the pathfinder asks the NGD database for the
-``pmid_length`` of each of the node's neighbours, up to 10,000 of them
-(``NGDRepository.get_curies_pmid_length``). In ``curie_ngd`` that column is
-stored after ``ngd``, the node's whole adjacency list as text, so SQLite has
-to walk the list's pages to reach it: a neighbour with a long list costs
-hundreds of page reads for one integer. Profiled inside the worker's
-container, 81% of an expansion was this one query (2.1 ms a neighbour), and
-an expansion is most of a pathfinder query.
+For every node it expands, the pathfinder looks up two things about each of
+the node's neighbours, up to 10,000 of them, and through the worker's mount
+each lookup is a slow read. Profiled inside the worker's container, the two
+were 94% of an expansion, and expansions are most of a pathfinder query.
 
-Here the lengths are read from a small file beside the database, holding
-only ``(curie, pmid_length)``, which the worker writes once from the database
-(``ensure_pmid_lengths``). A pool child loads it into a dict once and the
-replacement answers from that dict. What it returns is what the package's
-query returns, in the same order.
+- ``NGDRepository.get_curies_pmid_length``: the neighbour's ``pmid_length``
+  from the NGD database. In ``curie_ngd`` that column is stored after
+  ``ngd``, the node's whole adjacency list as text, so SQLite has to walk the
+  list's pages to reach it: a neighbour with a long list costs hundreds of
+  page reads for one integer (81% of an expansion, 2.1 ms a neighbour).
+- ``NodeDegreeRepo.get_degrees_by_node``: the neighbour's number of
+  neighbours per Biolink category, a JSON object per node in the tier0
+  overlay database's ``neighbors`` table (12.5% of an expansion, 0.33 ms a
+  neighbour).
 
-The right fix is in the database's build (``pmid_length`` before ``ngd``, or
-in a table of its own) or in the package; this is for the files and the
-release there are. It is written against one release: with any other version
-installed nothing is replaced and a warning says so.
+Here both are answered from memory. The worker writes two small files beside
+the databases, once per database file (``ensure_pmid_lengths``,
+``ensure_degrees``): ``(curie, pmid_length)``, and the degrees as arrays
+(1.77 million nodes' counts are 930 MB as JSON text and a few hundred MB
+as arrays). A pool child loads them once, before the pathfinder forks its two
+search processes, which share them. What the replacements return is what the
+package's queries return.
+
+The right fix is in the databases' build (``pmid_length`` before ``ngd``, or
+in a table of its own) or in the package (reading each table once); this is
+for the files and the release there are. It is written against one release:
+with any other version installed nothing is replaced and a warning says so.
 """
 
 import logging
@@ -30,6 +38,7 @@ from importlib import metadata
 PACKAGE = "catrax-pathfinder"
 PATCHED_VERSION = "3.1.0"
 SIDECAR_SUFFIX = ".pmid_length.sqlite"
+DEGREES_SUFFIX = ".degrees.npz"
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +47,8 @@ _installed = False
 _replaced: list[tuple[object, str, object]] = []
 # NGD database path -> {curie: pmid_length}, or None when there is no file
 _lengths: dict[str, dict | None] = {}
+# degree database path -> Degrees, or None when there is no file
+_degrees: dict[str, "Degrees | None"] = {}
 
 
 def sidecar_path(ngd_path: str) -> str:
@@ -130,6 +141,146 @@ def load_pmid_lengths(ngd_path: str) -> dict | None:
     return _lengths[ngd_path]
 
 
+def degrees_path(degree_path: str) -> str:
+    return f"{degree_path}{DEGREES_SUFFIX}"
+
+
+class Degrees:
+    """Every node's neighbour count per category, as arrays: node ``n``'s
+    categories and counts are ``categories[offsets[n]:offsets[n + 1]]``, in
+    the order of its JSON object."""
+
+    def __init__(self, ids, offsets, categories, counts, names):
+        self.rows = {curie: n for n, curie in enumerate(ids)}
+        self.offsets = offsets
+        self.categories = categories
+        self.counts = counts
+        self.names = names
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def get(self, curie: str) -> dict | None:
+        """The node's ``{category: count}`` (a new dict), or None without a
+        row."""
+        row = self.rows.get(curie)
+        if row is None:
+            return None
+        start, end = self.offsets[row], self.offsets[row + 1]
+        names = self.names
+        return {
+            names[category]: count
+            for category, count in zip(
+                self.categories[start:end].tolist(), self.counts[start:end].tolist()
+            )
+        }
+
+
+def _smallest(counts):
+    """The counts as 32-bit integers when they all fit: half the memory."""
+    import numpy as np
+
+    if len(counts) and (counts.min() < -(2**31) or counts.max() >= 2**31):
+        return counts
+    return counts.astype(np.int32)
+
+
+def _degrees_are_current(degree_path: str) -> bool:
+    import numpy as np
+
+    path = degrees_path(degree_path)
+    if not os.path.exists(path):
+        return False
+    try:
+        with np.load(path) as arrays:
+            return str(arrays["stamp"]) == _source_stamp(degree_path)
+    except Exception:
+        return False
+
+
+def ensure_degrees(degree_path: str, log: logging.Logger = logger) -> bool:
+    """Write the degrees beside the tier0 overlay database as arrays, unless
+    a file written from this database is there. One pass over its
+    ``neighbors`` table; once per database file. Returns whether the file is
+    there; on failure the package's own query is used."""
+    import array
+    import json
+
+    try:
+        import numpy as np
+
+        if _degrees_are_current(degree_path):
+            return True
+        started = time.perf_counter()
+        log.info("Writing %s from %s", degrees_path(degree_path), degree_path)
+        ids, names, index = [], [], {}
+        offsets = array.array("q", [0])
+        categories, counts = array.array("H"), array.array("q")
+        source = sqlite3.connect(f"file:{degree_path}?mode=ro", uri=True)
+        try:
+            for curie, text in source.execute(
+                "SELECT id, neighbor_counts FROM neighbors"
+            ):
+                by_category = json.loads(text)
+                for category, count in by_category.items():
+                    if type(count) is not int:
+                        raise ValueError(f"{curie}: {category} is {count!r}")
+                    number = index.get(category)
+                    if number is None:
+                        number = index[category] = len(names)
+                        names.append(category)
+                    categories.append(number)
+                    counts.append(count)
+                ids.append(curie)
+                offsets.append(len(categories))
+        finally:
+            source.close()
+        partial = f"{degrees_path(degree_path)}.{os.getpid()}.partial.npz"
+        np.savez(
+            partial,
+            ids=np.array(ids, dtype=str),
+            offsets=np.frombuffer(offsets, dtype=np.int64),
+            categories=np.frombuffer(categories, dtype=np.uint16),
+            counts=_smallest(np.frombuffer(counts, dtype=np.int64)),
+            names=np.array(names, dtype=str),
+            stamp=np.array(_source_stamp(degree_path)),
+        )
+        os.replace(partial, degrees_path(degree_path))
+        _degrees.pop(degree_path, None)
+        log.info(
+            "Degrees of %s nodes written in %.1f s",
+            f"{len(ids):,}",
+            time.perf_counter() - started,
+        )
+        return True
+    except Exception as error:  # the lookup then stays the package's
+        log.warning("Could not write %s: %s", degrees_path(degree_path), error)
+        return False
+
+
+def load_degrees(degree_path: str) -> Degrees | None:
+    """The degrees of a database, read once per process; None when the file
+    beside the database is missing or not written from it."""
+    if degree_path not in _degrees:
+        degrees = None
+        try:
+            import numpy as np
+
+            if _degrees_are_current(degree_path):
+                with np.load(degrees_path(degree_path)) as arrays:
+                    degrees = Degrees(
+                        arrays["ids"].tolist(),
+                        arrays["offsets"],
+                        arrays["categories"],
+                        arrays["counts"],
+                        arrays["names"].tolist(),
+                    )
+        except Exception as error:
+            logger.warning("Could not read %s: %s", degrees_path(degree_path), error)
+        _degrees[degree_path] = degrees
+    return _degrees[degree_path]
+
+
 def install() -> bool:
     """Put the replacements in place (once per process). Returns whether they
     are; False leaves the package as it is."""
@@ -152,6 +303,7 @@ def install() -> bool:
     try:
         from pathfinder.core import BidirectionalPathFinder as bidirectional
         from pathfinder.core.repo.NGDRepository import NGDRepository
+        from pathfinder.core.repo.NodeDegreeRepo import NodeDegreeRepo
     except ImportError as error:
         logger.warning("The pathfinder package runs unpatched: %s", error)
         return False
@@ -160,6 +312,10 @@ def install() -> bool:
     original = getattr(NGDRepository, name)
     _replaced.append((NGDRepository, name, original))
     setattr(NGDRepository, name, _from_memory(original))
+    name = "get_degrees_by_node"
+    original = getattr(NodeDegreeRepo, name)
+    _replaced.append((NodeDegreeRepo, name, original))
+    setattr(NodeDegreeRepo, name, _degrees_from_memory(original))
     # A search process that is spawned, not forked, starts from the package as
     # released: it is given this module's entry point, which installs first.
     _replaced.append((bidirectional, "run_bfs_process", bidirectional.run_bfs_process))
@@ -207,3 +363,25 @@ def _from_memory(original):
         return rows
 
     return get_curies_pmid_length
+
+
+def _degrees_from_memory(original):
+    def get_degrees_by_node(self, curie_ids, batch_size=10000):
+        """As the package's: ``{curie: {category: count}}``, ``{}`` for a
+        curie without a row."""
+        degrees = load_degrees(self.db_path)
+        if degrees is None:
+            return original(self, curie_ids, batch_size)
+        out = {}
+        # In the order the package's dict is filled: each batch's rows as
+        # SQLite's index gives them, then the curies without one.
+        for i in range(0, len(curie_ids), batch_size):
+            for curie in sorted(set(curie_ids[i : i + batch_size])):
+                by_category = degrees.get(curie)
+                if by_category is not None:
+                    out[curie] = by_category
+        for curie in curie_ids:
+            out.setdefault(curie, {})
+        return out
+
+    return get_degrees_by_node

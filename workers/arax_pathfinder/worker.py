@@ -202,11 +202,12 @@ def execute_pathfinding(
     blocked_curies, blocked_synonyms = get_blocked_list(logger)
 
     curie_ngd_path, node_degree_path = arax_pathfinder_sqlite_paths()
-    # The neighbours' pmid_length from memory instead of one slow query per
-    # neighbour; loaded here, before the pathfinder forks its two search
-    # processes, so they share it.
+    # The neighbours' pmid_length and degrees from memory instead of a slow
+    # read per neighbour; loaded here, before the pathfinder forks its two
+    # search processes, so they share them.
     if arax_pathfinder_patches.install():
         arax_pathfinder_patches.load_pmid_lengths(curie_ngd_path)
+        arax_pathfinder_patches.load_degrees(node_degree_path)
     pathfinder_instance = Pathfinder(
         f"retriever:{settings.sync_kg_retrieval_url}",
         f"sqlite:{curie_ngd_path}",
@@ -462,12 +463,11 @@ async def poll_for_tasks():
     # children only ever read it. It lives on the same volume as the sqlite dbs,
     # so this is a no-op after the first run.
     ensure_arax_blocked_list(LOGGER)
-    # The (curie, pmid_length) file the pool children answer the pathfinder's
-    # neighbour lookups from: written once per NGD database file, which takes
-    # one pass over the database.
-    arax_pathfinder_patches.ensure_pmid_lengths(
-        arax_pathfinder_sqlite_paths()[0], LOGGER
-    )
+    # The files the pool children answer the pathfinder's neighbour lookups
+    # from: written once per database file, which takes one pass over each.
+    curie_ngd_path, node_degree_path = arax_pathfinder_sqlite_paths()
+    arax_pathfinder_patches.ensure_pmid_lengths(curie_ngd_path, LOGGER)
+    arax_pathfinder_patches.ensure_degrees(node_degree_path, LOGGER)
     loop = asyncio.get_running_loop()
     # Size the pool by the pod's actual CPU allocation (cgroup limit), not
     # os.cpu_count() -- see aragorn_score.poll_for_tasks. Each child loads a full
