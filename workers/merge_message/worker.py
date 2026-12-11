@@ -947,10 +947,34 @@ async def _drop_callbacks_of_finished_query(
     refused again, and as a merge failure it would back off, re-enqueue and
     finally log the batch as unmergeable. One WARNING, in this worker's
     output.
+
+    Usually nothing is left to drop. Every callback enqueues its own wake
+    task, and the first one to take the lock merges the whole ready set, so
+    the rest find their callbacks already in the response. When this worker
+    is behind, those spare wake tasks are only read after the query has
+    finished, and then they find it sealed with an empty ready set. That is
+    normal, so it's logged at DEBUG.
     """
-    logger.warning(f"[{callback_id}] {STREAM}: {error}; dropping its ready callbacks.")
     try:
         orphans = await get_ready_callbacks(error.response_id, logger)
+    except Exception as e:
+        # They age out of the ready index with the query's other keys.
+        logger.error(
+            f"[{callback_id}] Failed to read the ready callbacks of "
+            f"{error.response_id}: {e}"
+        )
+        return
+    if not orphans:
+        logger.debug(
+            f"[{callback_id}] {STREAM}: {error}; its callbacks were already "
+            "merged, so there is nothing to drop."
+        )
+        return
+    logger.warning(
+        f"[{callback_id}] {STREAM}: {error}; dropping {len(orphans)} ready "
+        "callback(s) that were never merged."
+    )
+    try:
         await _clear_batch(error.response_id, orphans, logger)
     except Exception as e:
         # They age out of the ready index with the query's other keys.

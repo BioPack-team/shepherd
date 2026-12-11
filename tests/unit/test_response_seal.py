@@ -427,6 +427,25 @@ async def test_merge_does_not_start_a_pass_for_a_finished_query(
     assert await db.get_ready_callbacks("r1", logger) == []
 
 
+async def test_a_spare_wake_task_for_a_finished_query_is_quiet(
+    merge_query, mocker, monkeypatch, caplog
+):
+    """Each callback enqueues a wake task; the first one merges them all. A
+    spare one read only after the query finished finds it sealed with
+    nothing left to merge: no warning, no error."""
+    monkeypatch.setattr(settings, "max_response_size", "0")
+    await db.clear_ready_callbacks("r1", logger)  # the first wake merged them
+    await db.seal_response("r1", logger)
+    pool = _FakePool([])
+
+    with caplog.at_level(logging.DEBUG):
+        reenqueued = await _drive_merge(mocker, pool, _wake_task())
+
+    assert pool.calls == []
+    reenqueued.assert_not_awaited()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
 class _RecordingTracer:
     """Stands in for the merge worker's tracer: notes every exception that
     leaves a span, which the real one records with its traceback and ERROR
