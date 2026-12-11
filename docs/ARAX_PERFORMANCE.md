@@ -49,13 +49,28 @@ whose only PMID is shared.) This looks like a fault in the build, and it
 means a query that pins a single-PMID node gets its NGD scores only through
 the package's second lookup.
 
-The port therefore reads the other node's row when the first row is empty.
-On this database that finds every score the package finds; the cost falls
-only on queries whose pinned node has an empty row, which read one row per
-pair as before. A score missing from a row that has other entries would
-still not be found (`test_a_score_missing_from_a_row_with_other_entries_is_not_found`);
-this database has none. Filling in the empty rows adds 853,733 entries and
-40 MB (1,499 to 1,539 MB) and makes the file symmetric.
+**The fix is a symmetric database.** `scripts/arax_ngd_symmetrise.py` writes
+a copy of the file in which each one-sided score is also in the other node's
+row, and checks the result:
+
+```
+python scripts/arax_ngd_symmetrise.py curie_ngd_v1.0_tier0-20260928.sqlite fixed.sqlite
+python scripts/arax_ngd_symmetrise.py --check fixed.sqlite
+```
+
+On the `tier0-20260928` file it adds 853,733 entries to 497,330 rows in about
+two minutes; the file grows by 40 MB (1,499 to 1,539 MB) and has no one-sided
+score left. With that file one row per pair is exact, and the package's
+second lookup, which is where the 6-21 s per query went, has nothing left to
+find. The better fix is in the database's build, so that the published file
+is symmetric; the script is for the files already built.
+
+Until the published file is symmetric, the port also reads the other node's
+row when the first row is empty. On the published file that finds every score
+the package finds, and it costs nothing unless the pinned node's row is
+empty. A score missing from a row that has other entries would not be found
+(`test_a_score_missing_from_a_row_with_other_entries_is_not_found`); neither
+file has one.
 
 ## All together
 
