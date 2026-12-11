@@ -1366,7 +1366,9 @@ async def poll_for_tasks():
                         """
                         span.set_attribute("merge.drained_callbacks", drained)
                         span.set_attribute("merge.too_large", True)
-                        await fail_response_too_large(query_id, response_id, reason, logger)
+                        await fail_response_too_large(
+                            query_id, response_id, reason, logger
+                        )
                         await clear_merge_crashes(response_id)
                         await _release_lock()
 
@@ -1411,7 +1413,9 @@ async def poll_for_tasks():
                         while True:
                             too_large = None
                             async with pool.slot() as slot:
-                                ready, too_large = await _next_batch(response_id, logger)
+                                ready, too_large = await _next_batch(
+                                    response_id, logger
+                                )
                                 if ready and too_large is None:
                                     await bump_merge_crashes(response_id)
                                     _PASSES_IN_FLIGHT.add(response_id)
@@ -1469,7 +1473,9 @@ async def poll_for_tasks():
                         # like any other failure too: a child that is OOM-killed
                         # (or timed out) by one particular batch is killed by it
                         # again on every retry, so that batch has to age out.
-                        logger.error(f"[{callback_id}] Process pool broken; re-enqueuing.")
+                        logger.error(
+                            f"[{callback_id}] Process pool broken; re-enqueuing."
+                        )
                         crashes = await get_merge_crashes(response_id)
                         if _too_many_crashes(crashes):
                             await _give_up(_crash_reason(crashes))
