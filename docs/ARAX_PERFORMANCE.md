@@ -14,7 +14,7 @@ are DEC-35 to DEC-37 in `docs/ARAX_PORT_BASELINE.md`.
 | xCRG filters Retriever's answers without deep-copying them (DEC-37) | 0.6-15.9 s per MVP2 query | Identical |
 | xCRG merges Retriever's graphs by reference (DEC-37) | 0.9-14.8 s per MVP2 query | Identical |
 | xCRG builds its final graph with shallow copies (DEC-37) | 0.2-6.1 s per MVP2 query; with the two above, 18-39% less peak memory | Identical |
-| xCRG reads one NGD row per pair of nodes (DEC-37) | 6.0-21.4 s per MVP2 query, most of it waiting on the disk | Identical in all 12 MVP2 queries, **but it can differ**: see below |
+| xCRG reads one NGD row per pair of nodes (DEC-37) | 6.0-21.4 s per MVP2 query, most of it waiting on the disk | Identical in all 12 MVP2 queries, and on any query with the current NGD database: see below |
 
 The xCRG rows are the time the query spent inside the replaced functions
 before, less the time after. Those timers ran with the garbage collector on,
@@ -28,11 +28,34 @@ pinned node. The package reads the first node's row of the NGD database and,
 when that row has no score for the pair, the second node's. The port reads
 one row: the pinned node's.
 
-The NGD database is not fully symmetric. In the benchmark, with a gene
-pinned, up to 12% of pairs had a score only in the pinned gene's row, which
-the port still reads. A score that only the answer node's row holds is no
-longer found; no pair in the 12 queries lost one. A unit test shows the case
-(`test_a_score_only_the_other_nodes_row_holds_is_not_found`).
+The package expects the database to be symmetric (a comment in
+`get_ngd_score` says so) and the `tier0-20260928` file is not. A scan of the
+whole file:
+
+| | |
+|---|---|
+| Rows | 759,178, of which 70% are empty |
+| Pairs of nodes with a score | 6,948,766 |
+| Score in both rows | 6,095,033, never with different values |
+| Score in one row only | 853,733 (12%) |
+| Rows those scores are missing from | 497,330, **every one of them empty, every one a node with `pmid_length` 1** |
+
+So the database's build leaves the row of a node with a single PMID empty,
+while the rows of the nodes it shares that PMID with still name it. Nothing
+else is asymmetric: no row with entries lacks a score that another row holds
+for it. (The largest holders show it too: `NCBIGene:760` holds 6,662
+one-sided scores, all 0.359535, which is what NGD gives against any node
+whose only PMID is shared.) This looks like a fault in the build, and it
+means a query that pins a single-PMID node gets its NGD scores only through
+the package's second lookup.
+
+The port therefore reads the other node's row when the first row is empty.
+On this database that finds every score the package finds; the cost falls
+only on queries whose pinned node has an empty row, which read one row per
+pair as before. A score missing from a row that has other entries would
+still not be found (`test_a_score_missing_from_a_row_with_other_entries_is_not_found`);
+this database has none. Filling in the empty rows adds 853,733 entries and
+40 MB (1,499 to 1,539 MB) and makes the file symmetric.
 
 ## All together
 

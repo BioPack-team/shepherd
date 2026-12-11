@@ -24,8 +24,12 @@ answer:
   and, when that has no score for the pair, the second node's. Every pair of
   a query holds its pinned node, so here one row is read per pair: the
   pinned node's, which the package's cache then serves for the whole query.
-  **This one can change an answer**: the database is not fully symmetric, so
-  a score that only the other node's row holds is no longer found.
+  The other node's row is still read when the first is empty: in the
+  tier0-20260928 database the row of a node with a single PMID is empty,
+  though other rows name it, and every score that only one row holds
+  (853,733 of them) is missing from such an empty row. So on that database
+  the scores are the package's. On another, a score that a row with other
+  entries lacks, and only the other node's row holds, would not be found.
 
 The replacements wrap the package's own functions where they can (running
 them with ``copy.copy`` in place of ``deepcopy``), so the package's logic
@@ -175,7 +179,8 @@ def _one_row_per_pair(ngd):
     def get_ngd_score(ctx, curie_a, curie_b):
         """The pair's NGD from one node's row: the one the package has
         already parsed, else the node seen in more pairs (the query's pinned
-        node is in every pair), else the first."""
+        node is in every pair), else the first. From the other node's row
+        when that one is empty."""
         if not curie_a or not curie_b or curie_a == curie_b:
             return None
         for curie in (curie_a, curie_b):
@@ -186,6 +191,9 @@ def _one_row_per_pair(ngd):
         ):
             curie_a, curie_b = curie_b, curie_a
         neighbors = ngd.get_ngd_neighbors(ctx.ngd_db_file, ctx.reporter, curie_a)
+        if not neighbors:
+            curie_a, curie_b = curie_b, curie_a
+            neighbors = ngd.get_ngd_neighbors(ctx.ngd_db_file, ctx.reporter, curie_a)
         return (neighbors or {}).get(curie_b)
 
     return get_ngd_score

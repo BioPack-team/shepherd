@@ -345,9 +345,33 @@ def test_one_ngd_row_is_read_per_pair_the_pinned_nodes(databases, mocker, pinned
     assert [call.args[2] for call in read.call_args_list[1:]] == [pinned] * 5
 
 
-def test_a_score_only_the_other_nodes_row_holds_is_not_found(databases):
-    """The one difference from the package: it would go on to the answer's
-    row, where this score is."""
+@pytest.mark.parametrize("pinned_row", [[], None])
+def test_the_other_row_is_read_when_the_pinned_nodes_is_empty(databases, pinned_row):
+    """The database's asymmetry: a node with one PMID has an empty row, and
+    the rows of the nodes it shares the PMID with hold its scores."""
+    pinned, answers = "NCBIGene:70", ["CHEBI:70", "CHEBI:71", "CHEBI:72"]
+    rows = {a: [[pinned, 0.1 * n, 3]] for n, a in enumerate(answers[:2], 1)}
+    rows[answers[2]] = [["X:9", 0.5, 1]]
+    if pinned_row is not None:
+        rows[pinned] = pinned_row
+    _add_ngd_rows(databases, rows)
+    ctx = _context(databases)
+    pairs = [(pinned, a) for a in answers] + [(a, pinned) for a in answers]
+
+    ngd._NGD_NEIGHBOR_CACHE.clear()
+    with the_package_as_released():
+        both_rows = [ngd.get_ngd_score(ctx, *pair) for pair in pairs]
+    ngd._NGD_NEIGHBOR_CACHE.clear()
+    one_row = [ngd.get_ngd_score(ctx, *pair) for pair in pairs]
+
+    assert one_row == both_rows
+    assert one_row == pytest.approx([0.1, 0.2, None] * 2)
+
+
+def test_a_score_missing_from_a_row_with_other_entries_is_not_found(databases):
+    """The one difference from the package, which would go on to the
+    answer's row, where this score is. The tier0-20260928 database has no
+    such pair: there, a row that lacks a score is empty."""
     pinned, first, lopsided = "NCBIGene:60", "CHEBI:60", "CHEBI:61"
     _add_ngd_rows(
         databases,
