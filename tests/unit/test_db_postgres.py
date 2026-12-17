@@ -12,7 +12,7 @@ the postgres path uses an in-process fake.
 import asyncio
 import logging
 import time
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from psycopg import OperationalError
@@ -437,10 +437,65 @@ async def test_initialize_db_retries_schema_upgrades(mocker):
 # --- pool checkout ---------------------------------------------------------
 
 
-def test_pool_checkout_runs_no_health_check():
-    """No SELECT 1 round trip on every checkout; dead connections surface as
-    OperationalError on first use, which the request paths retry."""
-    assert db.pool._check is None
+def test_pool_checkout_pings_only_idle_connections():
+    """The pool's check/reset/configure hooks are the idle-only ones."""
+    assert db.pool._check is db.check_idle_connection
+    assert db.pool._reset is db._mark_idle
+    assert db.pool._configure is db._mark_idle
+
+
+@pytest.mark.asyncio
+async def test_a_connection_back_from_use_moments_ago_is_not_pinged(
+    mocker, monkeypatch
+):
+    monkeypatch.setattr(db.settings, "postgres_pool_check_idle_sec", 30.0)
+    ping = mocker.patch.object(
+        db.AsyncConnectionPool, "check_connection", new_callable=AsyncMock
+    )
+    conn = MagicMock()
+    await db._mark_idle(conn)
+    await db.check_idle_connection(conn)
+    ping.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_connection_idle_past_the_threshold_is_pinged(mocker, monkeypatch):
+    monkeypatch.setattr(db.settings, "postgres_pool_check_idle_sec", 30.0)
+    ping = mocker.patch.object(
+        db.AsyncConnectionPool, "check_connection", new_callable=AsyncMock
+    )
+    conn = MagicMock()
+    setattr(conn, db._IDLE_SINCE, time.monotonic() - 31)
+    await db.check_idle_connection(conn)
+    ping.assert_awaited_once_with(conn)
+
+
+@pytest.mark.asyncio
+async def test_a_connection_with_no_idle_stamp_is_pinged(mocker):
+    """Defensive: a connection the hooks never saw is checked, not trusted."""
+    ping = mocker.patch.object(
+        db.AsyncConnectionPool, "check_connection", new_callable=AsyncMock
+    )
+    conn = MagicMock(spec=[])
+    await db.check_idle_connection(conn)
+    ping.assert_awaited_once_with(conn)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ping_propagates_so_the_pool_replaces_the_connection(
+    mocker, monkeypatch
+):
+    monkeypatch.setattr(db.settings, "postgres_pool_check_idle_sec", 0.0)
+    mocker.patch.object(
+        db.AsyncConnectionPool,
+        "check_connection",
+        new_callable=AsyncMock,
+        side_effect=OperationalError("terminating connection"),
+    )
+    conn = MagicMock()
+    await db._mark_idle(conn)
+    with pytest.raises(OperationalError):
+        await db.check_idle_connection(conn)
 
 
 # --- ARS registry retirement -------------------------------------------------

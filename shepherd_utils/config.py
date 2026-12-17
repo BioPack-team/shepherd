@@ -80,6 +80,12 @@ class Settings(BaseSettings):
     # giving up. Kept short so callers fail fast when the DB is unreachable
     # instead of blocking; raise it if you hit pool timeouts under heavy load.
     postgres_pool_timeout: float = 5.0
+    # A pooled connection idle at least this long (seconds) is pinged (an
+    # empty query) before it is handed out, so one that died while pooled --
+    # a Postgres restart or failover -- is replaced instead of failing the
+    # caller's first statement. Busy connections skip the ping, which used to
+    # be a quarter of every pooled use's round trips. 0 pings every checkout.
+    postgres_pool_check_idle_sec: float = 30.0
     # Server-side cap (milliseconds) on any single Postgres statement; 0
     # disables it. Every request-path statement is a primary-key lookup or a
     # single-row write that takes ~1ms, so one that runs this long means

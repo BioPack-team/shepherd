@@ -121,6 +121,36 @@ def pool_sizes(config=settings) -> Tuple[int, int]:
 
 POOL_MIN_SIZE, POOL_MAX_SIZE = pool_sizes()
 
+# When a pooled connection last went idle: set when it is opened and each
+# time it goes back to the pool (``_mark_idle``).
+_IDLE_SINCE = "_shepherd_idle_since"
+
+
+async def _mark_idle(conn) -> None:
+    """Pool ``configure`` and ``reset`` hook: remember when the connection
+    went idle (opened, or back from use)."""
+    setattr(conn, _IDLE_SINCE, time.monotonic())
+
+
+async def check_idle_connection(conn) -> None:
+    """Pool ``check`` hook: ping a connection only if it sat idle.
+
+    A connection back from use moments ago is very likely alive, so it skips
+    the round trip; one idle ``postgres_pool_check_idle_sec`` or longer
+    (including one opened at startup and never used since) is pinged, and
+    the pool replaces it if the ping fails.
+    """
+    idle_since = getattr(conn, _IDLE_SINCE, None)
+    if (
+        idle_since is not None
+        and time.monotonic() - idle_since < settings.postgres_pool_check_idle_sec
+    ):
+        return
+    # an empty query outside any transaction: one round trip, and nothing
+    # left open for the caller
+    await AsyncConnectionPool.check_connection(conn)
+
+
 pool = AsyncConnectionPool(
     conninfo=CONNINFO,
     timeout=settings.postgres_pool_timeout,
@@ -128,11 +158,13 @@ pool = AsyncConnectionPool(
     max_size=POOL_MAX_SIZE,
     max_idle=300,
     max_lifetime=3600,
-    # No ``check`` on checkout: a SELECT 1 there was a quarter of every
-    # pooled use's round trips (BEGIN/SELECT 1/query/COMMIT). A connection
-    # that died while pooled (a Postgres restart) now fails on its first
-    # statement instead; the pool drops it when it comes back broken, and the
-    # request paths already retry OperationalError (PG_RETRIES).
+    # Ping on checkout only after an idle spell (check_idle_connection): an
+    # unconditional SELECT 1 was a quarter of every pooled use's round trips
+    # (BEGIN/SELECT 1/query/COMMIT), while what it guards against -- a
+    # connection that died while pooled -- is one that sat idle.
+    check=check_idle_connection,
+    configure=_mark_idle,
+    reset=_mark_idle,
     # initialize with the connection closed
     open=False,
 )
