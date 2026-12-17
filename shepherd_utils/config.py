@@ -80,6 +80,12 @@ class Settings(BaseSettings):
     # giving up. Kept short so callers fail fast when the DB is unreachable
     # instead of blocking; raise it if you hit pool timeouts under heavy load.
     postgres_pool_timeout: float = 5.0
+    # A pooled connection idle at least this long (seconds) is pinged (an
+    # empty query) before it is handed out, so one that died while pooled --
+    # a Postgres restart or failover -- is replaced instead of failing the
+    # caller's first statement. Busy connections skip the ping, which used to
+    # be a quarter of every pooled use's round trips. 0 pings every checkout.
+    postgres_pool_check_idle_sec: float = 30.0
     # Server-side cap (milliseconds) on any single Postgres statement; 0
     # disables it. Every request-path statement is a primary-key lookup or a
     # single-row write that takes ~1ms, so one that runs this long means
@@ -393,6 +399,17 @@ class Settings(BaseSettings):
     # The broker's ``volatile-ttl`` eviction policy drops the oldest
     # (nearest-expiry) blobs first if the cap is still reached.
     redis_ttl: int = 14400  # 4 hours
+    # zstd settings for every blob Shepherd stores (shepherd_utils.db
+    # compress_blob). Level 1 with worker threads compresses a 12-24 MB
+    # response about 3x faster than the library default (level 3, one
+    # thread), for about the same ratio on TRAPI JSON (10.7x vs 11.8x on a
+    # real ARAX response, 23x vs 21x on a synthetic creative one). The frame
+    # still carries its content size, which the response size guard reads.
+    # ZSTD_THREADS: -1 = this container's CPU quota (cgroup aware), 0 = no
+    # worker threads, n = n threads. zstd only splits inputs of a few MB or
+    # more across threads, so small blobs are unaffected.
+    zstd_level: int = 1
+    zstd_threads: int = -1
     # With a cold store configured (ars_payload_dir / payload_s3_bucket),
     # Redis only has to hold a payload while it is hot: finished ARA
     # responses are archived there and finished ARS trees keep their final
@@ -556,15 +573,15 @@ class Settings(BaseSettings):
     score_paths_task_timeout_sec: float = 210.0
 
     # Which scorer the aragorn.score worker runs (ARAGORN_SCORER):
-    #   python  the Ranker in workers/aragorn_score/worker.py (the default);
     #   rust    the Rust port (the aragorn_score_rs module built into the
     #           worker image), falling back to python for a task it can't
-    #           score, or if the module isn't installed;
+    #           score, or if the module isn't installed (the default);
+    #   python  the Ranker in workers/aragorn_score/worker.py;
     #   shadow  python scores and saves as usual; then rust scores the same
     #           input, and the worker log says how far apart the two are and
     #           how long each took. The response is python's.
     # An unknown value logs a warning and runs python.
-    aragorn_scorer: str = "python"
+    aragorn_scorer: str = "rust"
     # The Rust scorer's effective-resistance solve (ARAGORN_SCORER_SOLVER):
     # "cholesky" (fast; falls back to svd where it wouldn't match numpy's
     # lstsq) or "svd" (lstsq's method throughout).
@@ -585,10 +602,13 @@ class Settings(BaseSettings):
     pool_max_tasks_per_child: int = 100
 
     # Spawn every process-pool child when the pool is created (and again when
-    # it is rebuilt) instead of on first use. A spawned child re-imports its
-    # worker module before it can run anything, which put ~1.2-1.5s on the
-    # first ARS response a fresh ars_premerge / ars_merge handled. Costs each
-    # child's idle memory from startup. Used by the pools that opt in.
+    # it is rebuilt) instead of on first use, and run the pool's warmup hook
+    # in each child as it starts. A spawned child re-imports its worker module
+    # before it can run anything (~0.7-1.5s), which otherwise lands on the
+    # first task each child runs: in benchmarks/e2e, the first few queries
+    # after a start took up to ~4s longer than warm ones. Costs each child's
+    # idle memory from startup, and a burst of CPU while they all import.
+    # Every pool reads it (shepherd_utils.process_pool.prewarm).
     pool_prewarm: bool = True
 
     # Event-loop liveness watchdog. A daemon thread force-exits the process if

@@ -60,6 +60,9 @@ def _score(monkeypatch, message):
     from workers.aragorn_score import worker as score
 
     saved = {}
+    # The Python Ranker's behaviour; the Rust scorer (the default) has its
+    # own tests in tests/unit/aragorn/test_aragorn_scorer_modes.py.
+    monkeypatch.setattr(score.settings, "aragorn_scorer", "python")
     monkeypatch.setattr(score, "get_message_sync", lambda rid: message)
     monkeypatch.setattr(score, "save_response_sync", lambda rid, m: saved.update(m))
     score.aragorn_score("r1", logging.INFO)

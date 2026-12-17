@@ -32,7 +32,7 @@ from shepherd_utils.logger import (
     pool_task_logger,
 )
 from shepherd_utils.otel import setup_tracer
-from shepherd_utils.process_pool import ProcessPoolManager
+from shepherd_utils.process_pool import ProcessPoolManager, prewarm
 from shepherd_utils.shared import run_poll_loop, run_task_lifecycle
 from shepherd_utils.trapi import operation_parameters, query_parameters
 
@@ -122,6 +122,7 @@ async def poll_for_tasks():
         max_tasks_per_child=settings.pool_max_tasks_per_child,
         name="aragorn.graphenrich process pool",
         task_timeout=settings.pool_task_timeout_sec,
+        warmup=prewarm(),
     )
     await run_poll_loop(
         STREAM,

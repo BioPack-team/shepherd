@@ -753,3 +753,49 @@ def test_ensure_pathfinder_search_graph_wires_settings(tmp_path, mocker):
         url="http://x/g.tar.gz",
         logger=logger,
     )
+
+
+async def test_rehydration_round_trips_the_response_with_orjson(redis_mock, mocker):
+    """The rehydrate step posts the stored response (with the query's
+    parameters) and saves what comes back, encoding and parsing with orjson
+    rather than httpx's stdlib json."""
+    import httpx
+    import orjson
+
+    stored = {"message": {"results": [{"node_bindings": {}}]}}
+    query = {"message": {}, "parameters": {"timeout": 30}}
+
+    async def _get(message_id, _logger, raw=False):
+        return dict(query) if message_id == "qid" else dict(stored)
+
+    mocker.patch.object(worker, "get_message", side_effect=_get)
+    save = mocker.patch.object(worker, "save_response", new_callable=mocker.AsyncMock)
+    rehydrated = {"message": {"results": [], "knowledge_graph": {"edges": {}}}}
+    post = mocker.patch(
+        "httpx.AsyncClient.post",
+        new_callable=mocker.AsyncMock,
+        return_value=httpx.Response(
+            200,
+            content=orjson.dumps(rehydrated),
+            request=httpx.Request("POST", "http://rehydrate"),
+        ),
+    )
+    task = [
+        "1-0",
+        {
+            "query_id": "qid",
+            "response_id": "rid",
+            "workflow": "[]",
+            "log_level": "20",
+            "otel": "{}",
+            "metadata": json.dumps({"rehydrate": True}),
+        },
+    ]
+
+    assert json.loads(await shadowfax(task, logger)) == {}
+
+    sent = orjson.loads(post.call_args.kwargs["content"])
+    assert sent["message"] == stored["message"]
+    assert sent["parameters"]["rehydrate"] is True
+    assert post.call_args.kwargs["headers"]["Content-Type"] == "application/json"
+    assert save.call_args.args[:2] == ("rid", rehydrated)

@@ -1,7 +1,9 @@
 """Workers that ACK directly (not via wrap_up_task) still report latency.
 
 Without this they never appeared in the monitor's per-worker latency charts:
-only wrap_up_task / handle_task_failure pushed a task duration.
+only wrap_up_task / handle_task_failure pushed a task duration. The duration
+rides on the ACK (``mark_task_as_complete(..., started_at=...)``), which
+pushes it in the same pipelined round trip.
 """
 
 import asyncio
@@ -11,8 +13,6 @@ import time
 from unittest.mock import AsyncMock
 
 import pytest
-
-from shepherd_utils import shared
 
 WORKERS = [
     ("workers.finish_query.worker", "finish_query", "finish_query"),
@@ -36,13 +36,11 @@ async def test_process_task_records_duration(
     for name in ("fail_unfanned_parent", "cleanup_callbacks"):
         if hasattr(mod, name):
             monkeypatch.setattr(mod, name, AsyncMock())
-    recorded = AsyncMock()
-    monkeypatch.setattr(shared, "_record_task_duration", recorded)
-
     started = str(time.time() - 2)
     task = ("1-0", {"_started_at": started, "query_id": "q", "response_id": "r"})
     await mod.process_task(task, None, logging.getLogger("t"), asyncio.Semaphore(1))
 
     mod.mark_task_as_complete.assert_awaited_once()
-    recorded.assert_awaited_once()
-    assert recorded.await_args.args[:2] == (stream, started)
+    call = mod.mark_task_as_complete.await_args
+    assert call.args[0] == stream
+    assert call.kwargs["started_at"] == started

@@ -142,7 +142,9 @@ def wrap_up_spy(monkeypatch):
         calls["added"].append((queue, payload))
         calls["order"].append("add_task")
 
-    async def _fake_mark_complete(stream, group, msg_id, _logger, retries=0):
+    async def _fake_mark_complete(
+        stream, group, msg_id, _logger, retries=0, started_at=""
+    ):
         calls["acked"].append((stream, group, msg_id))
         calls["order"].append("ack")
 
