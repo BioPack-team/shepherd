@@ -94,11 +94,6 @@ if settings.postgres_statement_timeout_ms > 0:
     )
 
 
-async def check_connection(conn):
-    """Check if the postgres connection is still alive."""
-    await conn.execute("SELECT 1")
-
-
 def pool_sizes(config=settings) -> Tuple[int, int]:
     """This process's (min, max) Postgres pool size.
 
@@ -133,7 +128,11 @@ pool = AsyncConnectionPool(
     max_size=POOL_MAX_SIZE,
     max_idle=300,
     max_lifetime=3600,
-    check=check_connection,
+    # No ``check`` on checkout: a SELECT 1 there was a quarter of every
+    # pooled use's round trips (BEGIN/SELECT 1/query/COMMIT). A connection
+    # that died while pooled (a Postgres restart) now fails on its first
+    # statement instead; the pool drops it when it comes back broken, and the
+    # request paths already retry OperationalError (PG_RETRIES).
     # initialize with the connection closed
     open=False,
 )
@@ -483,6 +482,8 @@ ARS_CACHE_SCHEMA_MARKER_INDEX = "idx_ars_response_cache_source"
 ARS_AGENT_SCHEMA_MARKER_INDEX = "idx_ars_message_agent"
 # ars_message.data_size (durable payloads off Postgres, size-based retention).
 ARS_PAYLOAD_SCHEMA_MARKER_INDEX = "idx_ars_message_stored"
+# Partial index on retained rows (retention.retained_bytes).
+ARS_RETAINED_SCHEMA_MARKER_INDEX = "idx_ars_message_retained"
 
 
 async def _migrate_ars_registry(conn) -> None:
@@ -553,6 +554,7 @@ async def apply_schema_upgrades() -> None:
             ARS_CACHE_SCHEMA_MARKER_INDEX,
             ARS_AGENT_SCHEMA_MARKER_INDEX,
             ARS_PAYLOAD_SCHEMA_MARKER_INDEX,
+            ARS_RETAINED_SCHEMA_MARKER_INDEX,
         ]
         cursor = await conn.execute(
             "SELECT count(*) FROM pg_class WHERE relkind = 'i' AND relname = ANY(%s)",

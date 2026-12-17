@@ -389,13 +389,14 @@ async def test_initialize_db_skips_upgrades_when_indexes_present(mocker):
     """The pre-flight catalog check short-circuits the common case: when every
     upgrade index already exists, no advisory lock is taken and no DDL runs, so
     a whole fleet booting at once doesn't queue on one lock for a no-op."""
-    # +4: the ARS schema marker index (idx_ars_message_ref), the ARS
+    # +5: the ARS schema marker index (idx_ars_message_ref), the ARS
     # response-cache marker (idx_ars_response_cache_source), the ARS
-    # registry-retirement marker (idx_ars_message_agent) and the payload
-    # marker (idx_ars_message_stored) joined the pre-flight set when those
+    # registry-retirement marker (idx_ars_message_agent), the payload
+    # marker (idx_ars_message_stored) and the retained-rows marker
+    # (idx_ars_message_retained) joined the pre-flight set when those
     # upgrades were added to startup.
     mock_conn, mock_pool = _install_pool_mock(
-        mocker, cursor_fetchone=(len(db._SCHEMA_UPGRADES) + 4,)
+        mocker, cursor_fetchone=(len(db._SCHEMA_UPGRADES) + 5,)
     )
     await db.initialize_db()
     assert mock_pool.open.called
@@ -433,14 +434,13 @@ async def test_initialize_db_retries_schema_upgrades(mocker):
     assert sleep.await_count == 1
 
 
-# --- check_connection -----------------------------------------------------
+# --- pool checkout ---------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_check_connection_executes_select_one():
-    mock_conn = AsyncMock()
-    await db.check_connection(mock_conn)
-    mock_conn.execute.assert_awaited_once_with("SELECT 1")
+def test_pool_checkout_runs_no_health_check():
+    """No SELECT 1 round trip on every checkout; dead connections surface as
+    OperationalError on first use, which the request paths retry."""
+    assert db.pool._check is None
 
 
 # --- ARS registry retirement -------------------------------------------------
