@@ -3,6 +3,7 @@
 import asyncio
 import io
 import logging
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -16,6 +17,7 @@ from psycopg import OperationalError
 from psycopg_pool import AsyncConnectionPool
 
 from . import completion, redis_clients
+from .cpu import available_cpu_count
 from .config import settings
 from .logger import get_query_handler, resolve_log_level
 from .trapi import (
@@ -257,9 +259,38 @@ def _get_sync_data_db() -> redis.Redis:
 # ---------------------------------------------------------------------------
 
 
+_compressors = threading.local()
+
+
+def _zstd_threads() -> int:
+    threads = int(settings.zstd_threads)
+    if threads < 0:
+        threads = available_cpu_count()
+    # One CPU: worker threads would only add the hand-off.
+    return 0 if threads <= 1 else threads
+
+
+def compress_blob(data: bytes) -> bytes:
+    """zstd-compress ``data`` into one frame that records its content size,
+    at ``settings.zstd_level`` with ``settings.zstd_threads`` worker threads.
+
+    Every blob Shepherd stores goes through here, so the codec is set in one
+    place. A ``ZstdCompressor`` is not safe to share between threads (the
+    save paths compress in ``asyncio.to_thread``), so each thread keeps its
+    own; it holds the worker-thread pool, which is why it is kept at all.
+    """
+    compressor = getattr(_compressors, "compressor", None)
+    if compressor is None:
+        compressor = zstandard.ZstdCompressor(
+            level=int(settings.zstd_level), threads=_zstd_threads()
+        )
+        _compressors.compressor = compressor
+    return compressor.compress(data)
+
+
 def encode_message(obj: Any) -> bytes:
     """Serialize a message to compressed bytes for storage in Redis."""
-    return zstandard.compress(orjson.dumps(obj))
+    return compress_blob(orjson.dumps(obj))
 
 
 def decompress_frame(blob: bytes) -> bytes:
@@ -363,13 +394,13 @@ def encode_callback_body(
     if not zstd_encoded:
         if not _starts_like_json_object(body[:64]):
             raise NotAJSONObjectError("request body is not a JSON object")
-        return zstandard.compress(body), len(body)
+        return compress_blob(body), len(body)
     size = zstandard.frame_content_size(body)
     if size == -1:
         data = decompress_zstd(body, max_bytes)
         if not _starts_like_json_object(data[:64]):
             raise NotAJSONObjectError("request body is not a JSON object")
-        return zstandard.compress(data), len(data)
+        return compress_blob(data), len(data)
     if max_bytes > 0 and size > max_bytes:
         raise DecompressedTooLargeError(
             f"zstd frame declares {size} decompressed bytes, over the "

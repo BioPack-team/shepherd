@@ -1,13 +1,12 @@
 """Filter Analyses Top N Worker."""
 
 import asyncio
-import json
 import logging
 import uuid
-from shepherd_utils.db import get_message, save_response, get_query_state
+from shepherd_utils.db import get_message, save_response
 from shepherd_utils.shared import run_task_lifecycle, run_poll_loop
-from shepherd_utils.trapi import operation_parameters
 from shepherd_utils.logger import get_worker_logger
+from shepherd_utils.local_ops import apply_local_steps
 from shepherd_utils.otel import setup_tracer
 
 # Queue name
@@ -20,29 +19,11 @@ LOGGER = get_worker_logger(STREAM)
 
 
 async def filter_analyses_top_n(task, logger: logging.Logger):
-    """Filter results analyses to top n."""
-    # given a task, get the message from the db
+    """Keep each result's top analyses, then run any local steps that follow
+    (shepherd_utils.local_ops) on the same loaded message."""
     response_id = task[1]["response_id"]
-    workflow = json.loads(task[1]["workflow"])
     message = await get_message(response_id, logger)
-    results = message["message"].get("results", [])
-    current_op = workflow[0]
-    n = operation_parameters(current_op).get("max_analyses", 500)
-    logger.info(f"Filtering top {n} analyses.")
-    # Truncate each analyses list in place (del ...[n:]) instead of binding an
-    # ``analyses[:n]`` slice, so the dropped analyses are freed now rather than
-    # allocating a parallel list and holding the originals until save.
-    for result in results:
-        analyses = result.get("analyses")
-        if analyses is None:
-            continue
-        del analyses[n:]
-        if not analyses:
-            # TRAPI 2.0: Result.analyses has minItems 1, so omit it when empty.
-            del result["analyses"]
-    logger.info("Returning filtered analyses.")
-
-    # save merged message back to db
+    apply_local_steps(STREAM, task, message, logger)
     await save_response(response_id, message, logger)
 
 

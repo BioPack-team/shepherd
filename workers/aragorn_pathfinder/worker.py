@@ -27,7 +27,7 @@ from shepherd_utils.db import (
 from shepherd_utils.lookups import submit_lookups, wait_for_callbacks
 from shepherd_utils.logger import QueryLogger, get_query_handler, get_worker_logger
 from shepherd_utils.otel import setup_tracer
-from shepherd_utils.process_pool import ProcessPoolManager
+from shepherd_utils.process_pool import ProcessPoolManager, prewarm
 from shepherd_utils.shared import (
     run_poll_loop,
     filter_kgraph_orphans,
@@ -534,6 +534,7 @@ async def poll_for_tasks():
         max_tasks_per_child=settings.pool_max_tasks_per_child,
         name="aragorn.pathfinder process pool",
         task_timeout=settings.pool_task_timeout_sec,
+        warmup=prewarm(),
     )
     await run_poll_loop(STREAM, GROUP, CONSUMER, TASK_LIMIT, process_task)
 

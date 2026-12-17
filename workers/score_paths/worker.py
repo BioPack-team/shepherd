@@ -25,7 +25,7 @@ from shepherd_utils.logger import (
     pool_task_logger,
 )
 from shepherd_utils.otel import setup_tracer
-from shepherd_utils.process_pool import ProcessPoolManager
+from shepherd_utils.process_pool import ProcessPoolManager, prewarm
 from shepherd_utils.shared import run_task_lifecycle, run_poll_loop
 
 import scorer
@@ -114,6 +114,14 @@ def _ensure_scoring_state(logger) -> None:
         model, config = scorer.load_reranker(txn)
     bmt = scorer.load_toolkit(config)
     logger.debug(f"score_paths child {os.getpid()} loaded its scoring state.")
+
+
+def _warm_scoring_state() -> None:
+    """Pool warmup: load this child's scoring state (the reranker, the
+    embeddings LMDB, the biolink Toolkit) as it starts, not on its first
+    task. A failure here is logged and the state is built on first use, as
+    before."""
+    _ensure_scoring_state(LOGGER)
 
 
 def score_paths(response_id, logger):
@@ -247,6 +255,7 @@ async def poll_for_tasks():
         max_tasks_per_child=settings.pool_max_tasks_per_child,
         name="score_paths process pool",
         task_timeout=settings.score_paths_task_timeout_sec,
+        warmup=prewarm(_warm_scoring_state),
     )
     await run_poll_loop(
         STREAM,

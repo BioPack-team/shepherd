@@ -50,7 +50,7 @@ from shepherd_utils.logger import (
     resolve_log_level,
 )
 from shepherd_utils.otel import setup_tracer
-from shepherd_utils.process_pool import ProcessPoolManager
+from shepherd_utils.process_pool import ProcessPoolManager, prewarm
 from shepherd_utils.response_limit import (
     fail_response_too_large,
     get_too_large_reason,
@@ -1268,6 +1268,7 @@ async def poll_for_tasks():
         max_tasks_per_child=settings.pool_max_tasks_per_child,
         name="merge_message process pool",
         task_timeout=settings.pool_task_timeout_sec,
+        warmup=prewarm(),
     )
 
     def _ingest_merge_logs(logger, entries):
