@@ -91,6 +91,7 @@ __all__ = [
     "operation_parameters",
     "prune_response",
     "qedge_qualifier_sets",
+    "stamp_query_status",
     "query_bypass_cache",
     "query_log_level",
     "query_parameters",
@@ -641,6 +642,24 @@ def apply_query_status(
     response["status"] = "Error"
     if not response.get("description"):
         response["description"] = description or f"Query finished with status {status}."
+
+
+def stamp_query_status(
+    stored: bytes, status: Optional[str], description: Optional[str] = None
+) -> bytes:
+    """``apply_query_status`` on a stored response's bytes.
+
+    A stored response says nothing about how its query ended, so a failed or
+    timed-out query's would read as a clean answer. Only a failed query's
+    response is decoded for this; an OK one is returned as it is.
+    """
+    if not status or status == "OK":
+        return stored
+    response = orjson.loads(stored)
+    if not isinstance(response, dict):
+        return stored
+    apply_query_status(response, status, description)
+    return orjson.dumps(response)
 
 
 #: Response members added when a response is delivered, from the query and

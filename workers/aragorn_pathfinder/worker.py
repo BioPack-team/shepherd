@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 import httpx
+import orjson
 import numpy as np
 
 from shepherd_utils.config import settings
@@ -393,12 +394,16 @@ async def shadowfax(task, logger: logging.Logger) -> str:
             span.set_attribute("query.id", query_id)
             async with httpx.AsyncClient(timeout=210) as client:
                 # send a sync rehydrate query that "should" be very quick
+                # orjson both ways: httpx's ``json=`` and ``.json()`` are the
+                # stdlib's, several times slower on a response this size.
                 rehydrated_response = await client.post(
                     settings.kg_rehydrate_url,
-                    json=response,
+                    content=orjson.dumps(response),
+                    headers={"Content-Type": "application/json"},
                 )
+                del response
                 rehydrated_response.raise_for_status()
-                response_json = rehydrated_response.json()
+                response_json = orjson.loads(rehydrated_response.content)
                 await save_response(response_id, response_json, logger)
                 return json.dumps({})
 

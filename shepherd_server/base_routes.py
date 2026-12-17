@@ -51,12 +51,14 @@ from shepherd_utils.response_limit import (
     fail_response_too_large,
 )
 from shepherd_utils.trapi import (
-    apply_query_status,
+    # Not used here since /query stopped decoding the response; re-exported
+    # for shepherd_server/aras/arax.py, which imports it from this module.
+    apply_query_status,  # noqa: F401
     operation_parameters,
     TRAPIRequestError,
-    finalize_response,
     query_log_level,
     query_parameters,
+    stamp_query_status,
     validate_query,
     wrap_stored_response,
 )
@@ -657,8 +659,15 @@ async def run_sync_query(
     if query_state is not None:
         # grab final response
         response_id = query_state[7]
-        response = await get_message(response_id, logger)
-        if response is None:
+        status = query_state[10]
+        try:
+            # The stored bytes, not a decoded tree: decoding and re-encoding
+            # the response here held the event loop -- and every other
+            # request on this process -- for seconds on a large one. The
+            # envelope goes around them as on /response and finish_query's
+            # delivery.
+            stored = await get_message(response_id, logger, raw=True)
+        except KeyError:
             return ORJSONResponse(
                 content={
                     "status": "ERROR",
@@ -666,19 +675,24 @@ async def run_sync_query(
                 },
                 status_code=QUERY_ERROR_CODE,
             )
-        logs = await get_logs(response_id, logger)
-        finalize_response(response, query_dict, logs)
         # The stored status is the one thing that knows the query
         # failed -- a response an operation never got to write looks
         # exactly like one that legitimately found nothing. Report it
         # rather than handing back a body that only says "here you go".
-        status = query_state[10]
-        apply_query_status(response, status, query_description(query_state))
-        # The body has said "status": "Error" since apply_query_status
-        # went in, but the HTTP code said 200 -- so a caller that
-        # checks the code (rather than parsing the payload for a status
-        # field) saw every failed query as a successful one.
-        return ORJSONResponse(content=response, status_code=query_status_code(status))
+        # Only a failed query's response is decoded for that.
+        stored = stamp_query_status(stored, status, query_description(query_state))
+        logs = await get_logs(response_id, logger)
+        body = wrap_stored_response(stored, query_dict, logs)
+        del stored
+        # The body has said "status": "Error" since the status stamp went
+        # in, but the HTTP code said 200 -- so a caller that checks the
+        # code (rather than parsing the payload for a status field) saw
+        # every failed query as a successful one.
+        return Response(
+            content=body,
+            media_type="application/json",
+            status_code=query_status_code(status),
+        )
 
     logger.error("Query timed out")
     return ORJSONResponse(
