@@ -83,5 +83,5 @@ default scorer (2026-12-17).** Same workload, both runs with
 | before | 6.3 s | 3.2-3.5 s | 4.17 s | 1.04 s | 0.67 s |
 | after | 4.5 s | 2.9-3.2 s | 3.11 s | 0.58 s | 0.28 s |
 
-The first query still costs about 1.5 s more than a warm one: the
-long-lived worker processes warm their own caches and connections on it.
+The first query still costs about 1.5 s more than a warm one. Why hasn't
+been looked into yet.
