@@ -1344,12 +1344,19 @@ def merge_kgraph(og_message, new_message, source, logger: logging.Logger):
         if existing is None:
             og_edges[key] = value
             sources = value.get("sources")
-            if sources and not is_support_edge(value):
-                # Append the aggregator source if it isn't already present.
-                # Avoids the heavy combine_unique_dicts hashing for what is
-                # almost always a 3-element list.
-                if aggregator_source not in sources:
-                    sources.append(aggregator_source)
+            # Append the aggregator source if it isn't already present.
+            # Avoids the heavy combine_unique_dicts hashing for what is
+            # almost always a 3-element list. The presence check goes first:
+            # it is the cheap one, and it settles every edge of a graph
+            # being re-adopted (merge_message re-adopts its accumulated graph
+            # each pass), so the attribute scan in is_support_edge only runs
+            # for edges that may need the source.
+            if (
+                sources
+                and aggregator_source not in sources
+                and not is_support_edge(value)
+            ):
+                sources.append(aggregator_source)
             continue
         # Overlapping edge: merge attributes and sources. Same as for nodes,
         # read optional fields with .get() rather than subscripting. The
