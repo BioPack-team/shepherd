@@ -60,21 +60,30 @@ LOGGER = get_worker_logger(STREAM)
 STEP = "The literature co-occurrence overlay and scoring (omnicorp + score)"
 
 
-def _score(response: dict, response_id: str, logger: logging.Logger) -> bool:
-    """Score ``response`` and save it. Returns True if it was saved."""
+def _score(
+    response: dict, response_id: str, logger: logging.Logger, gc_was_enabled: bool
+) -> None:
+    """Score ``response`` and save it.
+
+    Called with the cyclic GC off. The Rust scorer's input is encoded with it
+    still off, as aragorn.omnicorp's save is in the split pair: the Rust
+    scorer then never touches a Python object, so the GC is irrelevant to it.
+    The Python Ranker runs with the GC as aragorn.score has it (on).
+    """
     if score.scorer_mode() == "rust":
         stored = prepare_stored_response(response)
         blob = encode_message(stored)
         if score.score_with_rust(response_id, blob, logger):
-            return True
+            return
         response = stored
+    if gc_was_enabled:
+        gc.enable()
     ranked = score.rank_message(response, logger)
     if ranked is None:
         logger.info("No results to score. Saving unscored.")
     else:
         logger.info("Score complete. Saving.")
     save_response_sync(response_id, response)
-    return True
 
 
 def aragorn_overlay_score(
@@ -89,12 +98,12 @@ def aragorn_overlay_score(
     reclaimed task is safe to run again.
     """
     with pool_task_logger(STREAM, log_level) as (logger, query_log_handler):
-        # The cyclic GC is as in the split workers: off for the load and the
-        # overlay (aragorn.omnicorp turns it off; the decoded message is
-        # millions of acyclic containers every collection pass would rescan),
-        # and as it was for scoring and the save (aragorn.score leaves it on).
-        # So the only difference from the split pair is the save and load
-        # between the two operations.
+        # The cyclic GC is as in the split workers: off for the load, the
+        # overlay and (with the Rust scorer) the encode (aragorn.omnicorp
+        # turns it off; the decoded message is millions of acyclic containers
+        # every collection pass would rescan), and on for the Python Ranker
+        # and its save (aragorn.score leaves it on). So the only difference
+        # from the split pair is what happens between the two operations.
         gc_was_enabled = gc.isenabled()
         gc.disable()
         try:
@@ -106,9 +115,7 @@ def aragorn_overlay_score(
             if workflow is not None:
                 response["workflow"] = workflow
 
-            if gc_was_enabled:
-                gc.enable()
-            _score(response, response_id, logger)
+            _score(response, response_id, logger, gc_was_enabled)
 
             held = [response]
             del message, response
