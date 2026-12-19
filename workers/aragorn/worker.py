@@ -5,9 +5,11 @@ import json
 import logging
 import uuid
 
+from shepherd_utils.config import settings
 from shepherd_utils.db import get_message
 from shepherd_utils.logger import get_worker_logger
 from shepherd_utils.otel import setup_tracer
+from shepherd_utils.workflows import fuse_overlay_score
 from shepherd_utils.shared import (
     run_poll_loop,
     examine_query,
@@ -70,6 +72,9 @@ async def aragorn(task, logger: logging.Logger):
                 {"id": "filter_results_top_n", "parameters": {"max_results": 500}},
                 {"id": "filter_kgraph_orphans"},
             ]
+
+        if settings.aragorn_fuse_overlay_score:
+            workflow = fuse_overlay_score(workflow)
 
     task[1]["workflow"] = json.dumps(workflow)
 

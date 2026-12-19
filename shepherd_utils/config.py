@@ -565,6 +565,13 @@ class Settings(BaseSettings):
     #           how long each took. The response is python's.
     # An unknown value logs a warning and runs python.
     aragorn_scorer: str = "python"
+    # Run aragorn.omnicorp and aragorn.score as one operation,
+    # aragorn.overlay_score (ARAGORN_FUSE_OVERLAY_SCORE): the response is
+    # loaded and saved once instead of twice, and one pool serves both. Only
+    # the ARAGORN/BTE default workflows are rewritten (a client's own
+    # workflow runs as given). Needs the aragorn_overlay_score worker
+    # deployed; see benchmarks/split_vs_fused.
+    aragorn_fuse_overlay_score: bool = False
     # The Rust scorer's effective-resistance solve (ARAGORN_SCORER_SOLVER):
     # "cholesky" (fast; falls back to svd where it wouldn't match numpy's
     # lstsq) or "svd" (lstsq's method throughout).

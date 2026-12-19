@@ -52,6 +52,7 @@ SEED_STREAMS = [
     "aragorn.pathfinder",
     "aragorn.omnicorp",
     "aragorn.score",
+    "aragorn.overlay_score",
     "arax",
     "arax.rank",
     "bte",

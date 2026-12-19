@@ -47,6 +47,7 @@ PER_STREAM_MIN_IDLE_SEC: Dict[str, int] = {
     "aragorn.pathfinder": 240,
     "aragorn.omnicorp": 240,
     "aragorn.score": 240,
+    "aragorn.overlay_score": 240,
     "bte.lookup": 240,
     "example.lookup": 240,
     # Pathfinding runs in a process pool bounded by pool_task_timeout_sec

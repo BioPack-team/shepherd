@@ -1,0 +1,3 @@
+# omnicorp's (workers/aragorn_omnicorp) and the scorer's (workers/aragorn_score)
+lmdb
+numpy

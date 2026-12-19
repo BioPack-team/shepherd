@@ -1502,16 +1502,18 @@ def aragorn_score(response_id: str, log_level: int = logging.INFO) -> list[dict]
         return query_log_handler.drain()
 
 
-def score_with_python(response_id: str, logger: logging.Logger):
-    """Score and save a response with the Python Ranker.
+def rank_message(in_message: dict, logger: logging.Logger):
+    """Score a decoded response in place with the Python Ranker.
 
-    Returns what the shadow comparison needs -- each result's analysis scores
-    in input order, the ranked order (input indices) and timings -- or None
-    when there were no results to score.
+    Returns ``(originals, ranker, rank_ms)`` -- the results in input order,
+    the Ranker (None if it raised) and the ranking time -- or None, leaving
+    the message untouched, when there are no results to score. A Ranker
+    exception is logged and the results are left as they were, as before.
+
+    Shared by ``score_with_python`` and the fused ``aragorn.overlay_score``
+    worker, which scores the message omnicorp has just overlaid without
+    saving and reloading it in between.
     """
-    t0 = time.perf_counter()
-    in_message = get_message_sync(response_id)
-
     # these timestamps are causing json serialization issues so here we
     # convert them to strings. Response.logs has minItems 1 in TRAPI 2.0, so an
     # empty list is never created.
@@ -1520,9 +1522,6 @@ def score_with_python(response_id: str, logger: logging.Logger):
 
     message = in_message["message"]
     if ("results" not in message) or (message["results"] is None):
-        # No results to weight; save unchanged and abort.
-        logger.info("No results to score. Saving unscored.")
-        save_response_sync(response_id, in_message)
         return None
 
     # get a reference to the results
@@ -1545,9 +1544,27 @@ def score_with_python(response_id: str, logger: logging.Logger):
     except Exception as e:
         # put the error in the response
         logger.exception(f"Aragorn-ranker/score exception {e}")
-        # save any log entries
-        # in_message['logs'].append(create_log_entry(f'Exception: {str(e)}', 'ERROR'))
     rank_ms = (time.perf_counter() - t1) * 1e3
+    return originals, pr, rank_ms
+
+
+def score_with_python(response_id: str, logger: logging.Logger):
+    """Score and save a response with the Python Ranker.
+
+    Returns what the shadow comparison needs -- each result's analysis scores
+    in input order, the ranked order (input indices) and timings -- or None
+    when there were no results to score.
+    """
+    t0 = time.perf_counter()
+    in_message = get_message_sync(response_id)
+    ranked = rank_message(in_message, logger)
+    if ranked is None:
+        # No results to weight; save unchanged and abort.
+        logger.info("No results to score. Saving unscored.")
+        save_response_sync(response_id, in_message)
+        return None
+    originals, pr, rank_ms = ranked
+    message = in_message["message"]
 
     logger.info("Score complete. Saving.")
     save_response_sync(response_id, in_message)

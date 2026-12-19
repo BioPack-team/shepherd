@@ -33,9 +33,9 @@
 # superuser-reserved) for migrations, psql and slack.
 #
 # FLEET_SHARES is the sum of every DB-connecting process's shares with the
-# `ars` profile on: 25 workers and the monitor at 1, the two lookup workers at
-# 3, and the server's 4 uvicorn processes (WEB_CONCURRENCY) at 1 each -- 36,
-# so 10 connections a share. Without the profile the fleet is 31 shares and
+# `ars` and `fused` profiles on: 26 workers and the monitor at 1, the two
+# lookup workers at 3, and the server's 4 uvicorn processes (WEB_CONCURRENCY)
+# at 1 each -- 37, so 9 connections a share. Without the profile the fleet is 31 shares and
 # the pools are simply sized conservatively. Adding a DB-connecting service or
 # changing a share means changing this total;
 # tests/unit/test_connection_budget.py checks it against this file. In a
@@ -43,7 +43,7 @@
 # shrinks every pool instead of overrunning max_connections.
 x-postgres-budget: &postgres_budget
   POSTGRES_CONNECTION_BUDGET: 360
-  POSTGRES_FLEET_SHARES: 36
+  POSTGRES_FLEET_SHARES: 37
 
 services:
   # The shared base image (shepherd_base/Dockerfile) every Shepherd image is
@@ -658,6 +658,38 @@ services:
     volumes:
       - ./logs:/app/logs
       - ./.env:/app/.env
+
+  # aragorn.omnicorp + aragorn.score as one operation (opt-in: the `fused`
+  # profile, plus ARAGORN_FUSE_OVERLAY_SCORE=true for the aragorn and bte entry
+  # workers). One pool over the two workers' combined CPUs; see
+  # benchmarks/split_vs_fused for the comparison with the split pair.
+  aragorn_overlay_score:
+    container_name: aragorn_overlay_score
+    profiles: [fused]
+    init: true
+    environment:
+      <<: *postgres_budget
+      ARAGORN_SCORER: ${ARAGORN_SCORER:-python}
+    # omnicorp's 2 + score's 4. Each child holds one message (omnicorp's 6g
+    # for 2 children, score's 10g for 4): 6 children at ~2.5g each.
+    cpus: 6
+    mem_limit: 16g
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: workers/aragorn_overlay_score/Dockerfile
+      additional_contexts:
+        shepherd_base: service:shepherd_base
+    restart: unless-stopped
+    depends_on:
+      shepherd_db:
+        condition: service_healthy
+      shepherd_broker:
+        condition: service_healthy
+    volumes:
+      - ./logs:/app/logs
+      - ./.env:/app/.env
+      - ./omnicorp_lmdb:/app/omnicorp_lmdb
 
 
   ######### ARAX

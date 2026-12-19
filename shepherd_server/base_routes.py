@@ -335,6 +335,7 @@ SUPPORTED_WORKFLOW_OPERATIONS = frozenset(
         "aragorn.pathfinder",
         "aragorn.omnicorp",
         "aragorn.score",
+        "aragorn.overlay_score",
         "arax.pathfinder",
         "arax.rank",
         "bte.lookup",
