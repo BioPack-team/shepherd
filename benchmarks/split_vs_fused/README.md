@@ -76,7 +76,7 @@ Setup:
   Redis, Postgres and the harness.
 - Python scorer (`ARAGORN_SCORER` default).
 - 150 s of arrivals per rate.
-- Raw records: `results/2026-12-19_python.jsonl.gz` (Rust service times: `results/2026-12-19_rust_service.jsonl.gz`).
+- Raw records: `results/2026-12-19_python.jsonl.gz`.
 
 ### Service time, one query at a time
 
@@ -154,9 +154,8 @@ last completion. `wait` is the median latency less the median service time.
   stranded-capacity effect don't depend on scale. How much each design's
   tail improves with more cores does, so the capacity gap is the number to
   carry over, not the p95s.
-- **Python scorer.** The load sweep ran the Python scorer only. With
-  `ARAGORN_SCORER=rust`, see "With the Rust scorer" below: service times
-  only, no load sweep yet.
+- **Python scorer** in the results above. For `ARAGORN_SCORER=rust`, see
+  "With the Rust scorer" below.
 - **Synthetic answers.** They are padded to realistic weight, but real
   answers have a messier size distribution with a longer tail. That makes
   the head-of-line effect worse in both designs.
@@ -164,36 +163,84 @@ last completion. `wait` is the median latency less the median service time.
   operations, about what the score child holds today, so peak memory per
   core is unchanged.
 
-## With the Rust scorer (service time only)
+## With the Rust scorer
+
+`--scorer rust`, same machine and workload, 120 s of arrivals per rate. Raw
+records: `results/2026-12-19_rust.jsonl.gz` (the sweep) and
+`results/2026-12-19_rust_service.jsonl.gz` (an earlier service-time run).
 
 The fused worker hands the overlaid message to the Rust scorer as an encoded
-blob, the same input the split score worker reads from Redis. So it keeps one
-encode and Rust's own parse, but skips the save, the hop and the Redis round
-trip. Run one query at a time (`--scorer rust --calibrate 5`, same machine and
-workload):
+blob, the same input the split score worker reads from Redis. So it does the
+same CPU work as the split pair, and skips only the Redis SET/GET and the hop.
 
-| layout | small | large | large, by stage |
+### Service time: no measurable difference
+
+Large answer, one query at a time, median of 5:
+
+| run | fused:3 | split:1+2 | split:2+1 |
 |---|---|---|---|
-| fused:3 | 0.11 s | 2.79 s | overlay_score 2.79 s |
-| split:1+2 | 0.14 s | 3.51 s | omnicorp 2.13 s + score 1.39 s |
+| first | 2.79 s | 3.51 s | – |
+| second (with the sweep) | 3.35 s | 3.01 s | 3.08 s |
 
-That's ~20% off a large query. The remaining gap is more than the Redis
-round trip would explain, and hasn't been broken down further.
+- The two runs disagree in direction, by about as much as their own spread
+  (~±0.5 s between repeats).
+- So with Rust, fusing doesn't make a single query measurably faster. That's
+  what the work implies: the encode the split pair does in omnicorp's save,
+  the fused worker does for Rust.
+- (An earlier version of this README read the first run as "~20% faster";
+  the second run doesn't support that.)
 
-The encode has to run with the GC still off, as omnicorp's save does. The
-first version re-enabled the GC before it, and fused came out ~0.3 s *slower*
-than split (3.54 s against 3.26 s): a collection pass over the decoded
-message landed in the encode.
+### Under load: fused still has more capacity
 
-The Rust scorer also moves the bottleneck:
-- With the Python scorer, score is ~80% of a large query's CPU, so the best
-  split gives score the cores (1+2).
-- With Rust, omnicorp is ~60% of it. By these service times, 1+2 would
-  saturate at omnicorp around 2 q/s, and 2+1 would be the better split.
-- So the right split ratio flips with a config flag. Fused has no ratio to
-  re-tune.
+| rate (q/s) | layout | throughput (q/s) | small p50 | small p95 | large p50 | large p95 |
+|---|---|---|---|---|---|---|
+| 1.0 | fused:3 | 1.14 | 0.13 s | 0.62 s | 3.4 s | 3.9 s |
+| 1.0 | split:2+1 | 1.14 | 0.15 s | 1.80 s | 3.2 s | 4.0 s |
+| 1.0 | split:1+2 | 1.14 | 0.12 s | 1.60 s | 2.8 s | 4.0 s |
+| 1.8 | fused:3 | 2.11 | 0.15 s | 2.79 s | 3.4 s | 5.3 s |
+| 1.8 | split:2+1 | 2.11 | 1.12 s | 4.19 s | 3.6 s | 6.1 s |
+| 1.8 | split:1+2 | 2.00 | 2.46 s | 10.3 s | 4.4 s | 11.4 s |
+| 2.4 | fused:3 | 2.63 | 0.18 s | 3.96 s | 3.5 s | 6.4 s |
+| 2.4 | split:2+1 | 2.63 | 2.60 s | 10.8 s | 4.9 s | 12.7 s |
+| 2.4 | split:1+2 | 2.31 | 7.92 s | 22.6 s | 11.2 s | 23.4 s |
+| 3.0 | fused:3 | 3.12 | 0.88 s | 8.04 s | 4.0 s | 10.4 s |
+| 3.0 | split:2+1 | 2.90 | 10.3 s | 20.6 s | 11.9 s | 21.9 s |
+| 3.0 | split:1+2 | 2.36 | 30.7 s | 39.9 s | 30.2 s | 41.7 s |
+| 3.6 | fused:3 | 3.68 | 0.82 s | 7.49 s | 3.5 s | 9.4 s |
+| 3.6 | split:2+1 | 3.09 | 23.2 s | 26.9 s | 23.6 s | 28.8 s |
+| 3.6 | split:1+2 | 2.40 | 46.2 s | 65.2 s | 41.0 s | 66.6 s |
+| 4.2 | fused:3 | 3.80 | 13.6 s | 17.8 s | 16.0 s | 20.2 s |
+| 4.2 | split:2+1 | 2.95 | 43.5 s | 54.5 s | 45.2 s | 56.7 s |
+| 4.2 | split:1+2 | 2.30 | 64.7 s | 97.8 s | 64.6 s | 103 s |
 
-A load sweep with Rust would confirm this.
+(No query failed.)
+
+- **Capacity:**
+  - fused ~3.8 q/s;
+  - the better split (2+1) ~3.0-3.1 q/s, so fused has ~25% more;
+  - today's split (1+2) ~2.35 q/s, so fused has ~60% more.
+- **Latency:** at every rate from 1.8 q/s up, fused has the lowest p50 and
+  p95 for both sizes, and by a wide margin once a split layout nears its
+  ceiling. At 1.0 q/s the three are within noise, except small-query p95,
+  where fused is lower.
+- **Where the gain comes from:** almost all of it is pooling, not skipped
+  serialization, since per-query cost is about the same here. Every core
+  can take whichever stage is waiting. With the Python scorer, the gain was
+  both.
+- **The best split flipped, as predicted.** With Rust, omnicorp is ~60% of a
+  large query's CPU, and 2+1 beats today's 1+2 at every rate above 1.0 q/s.
+  With the Python scorer it was the reverse: 1+2 saturated at ~1.05 q/s and
+  2+1 at ~0.64. A deployment that switches scorers has to re-split its cores
+  to keep up. The fused worker doesn't.
+
+### The GC during the encode
+
+The encode for Rust runs with the GC still off, as omnicorp's save does. The
+first version re-enabled it before the encode. That fused run measured 3.54 s
+against split's 3.26 s, which in light of the run-to-run spread above is not
+evidence either way. The change stands on the reasoning: a collection pass
+then has millions of live containers to scan, and nothing in the encode
+needs it.
 
 ## Separately: GC in aragorn.score
 
