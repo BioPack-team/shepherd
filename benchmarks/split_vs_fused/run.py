@@ -114,11 +114,7 @@ def prepare(args):
     # One curie index over every template's nodes; shared counts for 40% of
     # the pairs the overlay will ask for (as bench_worker does per message).
     curies = sorted(
-        {
-            c
-            for _, _, r in templates
-            for c in r["message"]["knowledge_graph"]["nodes"]
-        }
+        {c for _, _, r in templates for c in r["message"]["knowledge_graph"]["nodes"]}
     )
     index = {c: i for i, c in enumerate(curies)}
     rnd = random.Random(0)
@@ -149,7 +145,9 @@ def prepare(args):
     counts = np.random.default_rng(1).integers(1, 5000, len(keys))
     build_shared_counts_csr(str(data / "shared_counts.csr"), lambda: [(lo, hi, counts)])
     (data / "manifest.json").write_text(
-        json.dumps({size: [str(p) for s, p, _ in templates if s == size] for size in SIZES})
+        json.dumps(
+            {size: [str(p) for s, p, _ in templates if s == size] for size in SIZES}
+        )
     )
     print(f"stores: {len(curies):,} curies, {len(keys):,} pairs with a count")
 
@@ -194,10 +192,14 @@ def pad(message, payloads, rnd):
     """Give every edge and node real attributes, so the message weighs what a
     real one does (a synthetic edge is ~0.2 KB; a real one several KB)."""
     for e in message["knowledge_graph"]["edges"].values():
-        e["attributes"] = list(e.get("attributes") or []) + rnd.choice(payloads["edges"])
+        e["attributes"] = list(e.get("attributes") or []) + rnd.choice(
+            payloads["edges"]
+        )
     if payloads["nodes"]:
         for n in message["knowledge_graph"]["nodes"].values():
-            n["attributes"] = list(n.get("attributes") or []) + rnd.choice(payloads["nodes"])
+            n["attributes"] = list(n.get("attributes") or []) + rnd.choice(
+                payloads["nodes"]
+            )
 
 
 # --- infrastructure ------------------------------------------------------------
@@ -224,11 +226,24 @@ class Infra:
         self.procs.append(
             subprocess.Popen(
                 [
-                    "taskset", "-c", self.cores, "redis-server",
-                    "--port", str(self.redis_port), "--bind", "127.0.0.1",
-                    "--requirepass", REDIS_PASSWORD, "--save", "",
-                    "--appendonly", "no", "--maxmemory", "8gb",
-                    "--proto-max-bulk-len", "1000mb",
+                    "taskset",
+                    "-c",
+                    self.cores,
+                    "redis-server",
+                    "--port",
+                    str(self.redis_port),
+                    "--bind",
+                    "127.0.0.1",
+                    "--requirepass",
+                    REDIS_PASSWORD,
+                    "--save",
+                    "",
+                    "--appendonly",
+                    "no",
+                    "--maxmemory",
+                    "8gb",
+                    "--proto-max-bulk-len",
+                    "1000mb",
                 ],
                 stdout=open(self.workdir / "redis.log", "w"),
                 stderr=subprocess.STDOUT,
@@ -243,36 +258,82 @@ class Infra:
         as_pg = ["runuser", "-u", "postgres", "--"] if os.geteuid() == 0 else []
         if as_pg:
             subprocess.run(["chown", "-R", "postgres", str(self.workdir)], check=True)
-            subprocess.run(["chmod", "o+x", *map(str, self.workdir.parents)], check=False)
+            subprocess.run(
+                ["chmod", "o+x", *map(str, self.workdir.parents)], check=False
+            )
         subprocess.run(
-            [*as_pg, str(PG_BIN / "initdb"), "-D", str(pgdata), "-U", "postgres",
-             "--auth=md5", f"--pwfile={pwfile}"],
-            check=True, stdout=subprocess.DEVNULL,
+            [
+                *as_pg,
+                str(PG_BIN / "initdb"),
+                "-D",
+                str(pgdata),
+                "-U",
+                "postgres",
+                "--auth=md5",
+                f"--pwfile={pwfile}",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
         )
         self.procs.append(
             subprocess.Popen(
-                [*as_pg, "taskset", "-c", self.cores, str(PG_BIN / "postgres"),
-                 "-D", str(pgdata), "-p", str(self.pg_port), "-k", str(self.workdir),
-                 "-c", "listen_addresses=127.0.0.1", "-c", "max_connections=200",
-                 "-c", "fsync=off"],
+                [
+                    *as_pg,
+                    "taskset",
+                    "-c",
+                    self.cores,
+                    str(PG_BIN / "postgres"),
+                    "-D",
+                    str(pgdata),
+                    "-p",
+                    str(self.pg_port),
+                    "-k",
+                    str(self.workdir),
+                    "-c",
+                    "listen_addresses=127.0.0.1",
+                    "-c",
+                    "max_connections=200",
+                    "-c",
+                    "fsync=off",
+                ],
                 stdout=open(self.workdir / "postgres.log", "w"),
                 stderr=subprocess.STDOUT,
             )
         )
         for _ in range(100):
-            ok = subprocess.run(
-                [str(PG_BIN / "pg_isready"), "-h", "127.0.0.1", "-p", str(self.pg_port)],
-                stdout=subprocess.DEVNULL,
-            ).returncode == 0
+            ok = (
+                subprocess.run(
+                    [
+                        str(PG_BIN / "pg_isready"),
+                        "-h",
+                        "127.0.0.1",
+                        "-p",
+                        str(self.pg_port),
+                    ],
+                    stdout=subprocess.DEVNULL,
+                ).returncode
+                == 0
+            )
             if ok:
                 break
             time.sleep(0.2)
         else:
             raise RuntimeError("postgres did not start")
         subprocess.run(
-            ["psql", "-q", "-h", "127.0.0.1", "-p", str(self.pg_port), "-U", "postgres",
-             "-f", str(ROOT / "shepherd_db" / "init_db.sql")],
-            env={**os.environ, "PGPASSWORD": PG_PASSWORD}, check=True,
+            [
+                "psql",
+                "-q",
+                "-h",
+                "127.0.0.1",
+                "-p",
+                str(self.pg_port),
+                "-U",
+                "postgres",
+                "-f",
+                str(ROOT / "shepherd_db" / "init_db.sql"),
+            ],
+            env={**os.environ, "PGPASSWORD": PG_PASSWORD},
+            check=True,
             stdout=subprocess.DEVNULL,
         )
 
@@ -376,7 +437,9 @@ def run_load(r, first_stream, blobs, schedule, label, timeout, out):
 
     def collect(block_ms):
         nonlocal done, last_progress
-        got = r.xreadgroup(group, "harness", {"finish_query": ">"}, count=100, block=block_ms)
+        got = r.xreadgroup(
+            group, "harness", {"finish_query": ">"}, count=100, block=block_ms
+        )
         for _stream, entries in got or []:
             for entry_id, fields in entries:
                 rid = fields[b"response_id"].decode()
@@ -428,10 +491,17 @@ def run_load(r, first_stream, blobs, schedule, label, timeout, out):
             i += 1
         wait = schedule[i][0] - now if i < len(schedule) else 0.5
         collect(max(1, int(min(wait, 0.5) * 1000)))
-        if pending and i >= len(schedule) and time.monotonic() - last_progress > timeout:
+        if (
+            pending
+            and i >= len(schedule)
+            and time.monotonic() - last_progress > timeout
+        ):
             print(f"  {len(pending)} queries never finished; giving up on them")
             for rid, (start_id, size) in pending.items():
-                out.write(json.dumps({**label, "size": size, "ok": False, "lost": True}) + "\n")
+                out.write(
+                    json.dumps({**label, "size": size, "ok": False, "lost": True})
+                    + "\n"
+                )
             break
     out.flush()
     return done, time.monotonic() - t0
@@ -455,7 +525,9 @@ def sweep(args):
 
     data = Path(args.data)
     manifest = json.loads((data / "manifest.json").read_text())
-    blobs = {size: [Path(p).read_bytes() for p in paths] for size, paths in manifest.items()}
+    blobs = {
+        size: [Path(p).read_bytes() for p in paths] for size, paths in manifest.items()
+    }
     mix = {k: float(v) for k, v in (kv.split("=") for kv in args.mix.split(","))}
     rates = [float(x) for x in args.rates.split(",") if x]
     layouts = [parse_layout(x) for x in args.layout]
@@ -466,7 +538,11 @@ def sweep(args):
     infra = Infra(work / "infra", harness_cores)
     infra.start()
     env = {
-        **{k: v for k, v in os.environ.items() if not k.startswith(("REDIS", "POSTGRES"))},
+        **{
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("REDIS", "POSTGRES"))
+        },
         **infra.env(),
         "PYTHONPATH": str(ROOT),
         "OTEL_ENABLED": "false",
@@ -477,8 +553,12 @@ def sweep(args):
         "ARAGORN_SCORER": args.scorer,
         "MAX_RESPONSE_SIZE": "0",
     }
-    r = redis.Redis(host="127.0.0.1", port=infra.redis_port, password=REDIS_PASSWORD, db=1)
-    broker = redis.Redis(host="127.0.0.1", port=infra.redis_port, password=REDIS_PASSWORD, db=0)
+    r = redis.Redis(
+        host="127.0.0.1", port=infra.redis_port, password=REDIS_PASSWORD, db=1
+    )
+    broker = redis.Redis(
+        host="127.0.0.1", port=infra.redis_port, password=REDIS_PASSWORD, db=0
+    )
 
     class Both:
         """Tasks on the broker db, blobs on the data db."""
@@ -501,8 +581,18 @@ def sweep(args):
                 wait_for_consumers(broker, streams)
                 # Warm up: a few queries of each size, unrecorded, so pool
                 # children have imported and mapped the stores.
-                warm = [(0.1 * k, size) for k, size in enumerate(list(blobs) * sum(counts))]
-                run_load(client, streams[0], blobs, warm, {"mode": mode}, args.timeout, open(os.devnull, "w"))
+                warm = [
+                    (0.1 * k, size) for k, size in enumerate(list(blobs) * sum(counts))
+                ]
+                run_load(
+                    client,
+                    streams[0],
+                    blobs,
+                    warm,
+                    {"mode": mode},
+                    args.timeout,
+                    open(os.devnull, "w"),
+                )
                 # Service times: one query at a time, nothing queued.
                 for k in range(args.calibrate):
                     for size in blobs:
@@ -515,16 +605,35 @@ def sweep(args):
                         }
                         for st in streams:
                             broker.delete(f"monitor:task_durations:{st}")
-                        run_load(client, streams[0], blobs, [(0, size)], label, args.timeout, out)
+                        run_load(
+                            client,
+                            streams[0],
+                            blobs,
+                            [(0, size)],
+                            label,
+                            args.timeout,
+                            out,
+                        )
                         # Each stream's own pickup -> hand-off time, from the
                         # durations the workers record for the monitor.
                         stages = {
-                            st: [int(x) for x in broker.lrange(f"monitor:task_durations:{st}", 0, -1)]
+                            st: [
+                                int(x)
+                                for x in broker.lrange(
+                                    f"monitor:task_durations:{st}", 0, -1
+                                )
+                            ]
                             for st in streams
                         }
-                        out.write(json.dumps({**label, "size": size, "stages_ms": stages}) + "\n")
+                        out.write(
+                            json.dumps({**label, "size": size, "stages_ms": stages})
+                            + "\n"
+                        )
                 if args.calibrate:
-                    print(f"{layout}: {args.calibrate} of each size, one at a time", flush=True)
+                    print(
+                        f"{layout}: {args.calibrate} of each size, one at a time",
+                        flush=True,
+                    )
                 for rate in rates:
                     schedule = arrivals(rate, args.duration, mix, args.seed)
                     label = {
@@ -535,8 +644,12 @@ def sweep(args):
                         "scorer": args.scorer,
                         "duration": args.duration,
                     }
-                    print(f"{layout} @ {rate}/s: {len(schedule)} queries ...", flush=True)
-                    done, took = run_load(client, streams[0], blobs, schedule, label, args.timeout, out)
+                    print(
+                        f"{layout} @ {rate}/s: {len(schedule)} queries ...", flush=True
+                    )
+                    done, took = run_load(
+                        client, streams[0], blobs, schedule, label, args.timeout, out
+                    )
                     print(f"  {done} done in {took:.0f}s", flush=True)
             finally:
                 workers.stop()
@@ -566,7 +679,9 @@ def main():
     s.add_argument("--first-core", type=int, default=1)
     s.add_argument("--seed", type=int, default=7)
     s.add_argument(
-        "--calibrate", type=int, default=0,
+        "--calibrate",
+        type=int,
+        default=0,
         help="first run N of each size one at a time (recorded as rate 0)",
     )
     s.add_argument("--timeout", type=float, default=300, help="stall limit (s)")

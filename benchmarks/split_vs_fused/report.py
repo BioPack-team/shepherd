@@ -12,6 +12,7 @@
   median service time: what a query spent queued behind others.
 """
 
+import gzip
 import json
 import statistics
 import sys
@@ -32,7 +33,9 @@ def fmt_s(ms):
 
 
 def main(path):
-    rows = [json.loads(line) for line in open(path) if line.strip()]
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rt") as f:
+        rows = [json.loads(line) for line in f if line.strip()]
     layouts = list(dict.fromkeys(r["layout"] for r in rows if "layout" in r))
     sizes = list(dict.fromkeys(r["size"] for r in rows if "size" in r))
 
@@ -88,11 +91,17 @@ def main(path):
                 continue
             ok = [r for r in rs if r.get("ok")]
             failed = len(rs) - len(ok)
-            span = (max(r["done_ms"] for r in ok) - min(r["submitted_ms"] for r in ok)) / 1000
+            span = (
+                max(r["done_ms"] for r in ok) - min(r["submitted_ms"] for r in ok)
+            ) / 1000
             line = f"| {rate:g} | {layout} | {len(ok) / span:.2f} | {failed} |"
             for size in sizes:
                 lat = [r["latency_ms"] for r in ok if r["size"] == size]
-                wait = statistics.median(lat) - med_service.get((layout, size), 0) if lat else float("nan")
+                wait = (
+                    statistics.median(lat) - med_service.get((layout, size), 0)
+                    if lat
+                    else float("nan")
+                )
                 line += f" {fmt_s(pct(lat, 50))} | {fmt_s(pct(lat, 95))} | {fmt_s(max(wait, 0))} |"
             out.append(line)
     print("\n".join(out))
