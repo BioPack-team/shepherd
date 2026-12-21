@@ -19,6 +19,7 @@ from scipy.stats import poisson
 from shepherd_utils.config import settings
 from shepherd_utils.query_errors import QueryError
 from shepherd_utils.shared import is_set_input_query
+from tests.helpers.trapi import check_undelivered_response
 
 # The worker's image copies its directory flat into /app, so its modules import
 # each other as top-level modules (like arax_rank and score_paths).
@@ -230,13 +231,11 @@ def test_symmetric_relations_answer_either_direction(direction_db, set_is_subjec
 
 
 def test_response_is_valid_trapi_2_with_support_graphs(direction_db):
-    from translator_tom import Response
-
     response = mcq.answer_mcq(
         mcq_query(["DRUG:1", "DRUG:2", "DRUG:3"], "biolink:treats"),
         {"pvalue_threshold": 1.0},
     )
-    Response.from_dict(response)
+    check_undelivered_response(response)
     message = response["message"]
     kg = message["knowledge_graph"]
 

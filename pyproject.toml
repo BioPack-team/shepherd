@@ -30,7 +30,7 @@ dependencies = [
   "six~=1.16",
   # The Translator-wide TRAPI object model: TRAPI 2.0 request validation,
   # the OpenAPI schemas, and TypedDicts for the internal (dict) messages.
-  "translator_tom~=2.2",
+  "translator_tom~=2.6",
   "uvicorn[standard]~=0.29",
   "zstandard~=0.23"
 ]

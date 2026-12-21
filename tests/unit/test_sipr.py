@@ -14,6 +14,7 @@ import logging
 
 import pytest
 
+from tests.helpers.trapi import check_undelivered_response
 from workers.sipr import worker as sipr_worker
 
 logger = logging.getLogger(__name__)
@@ -326,8 +327,6 @@ async def test_sipr_saved_message_is_valid_trapi_2(redis_mock, mocker):
     edges with knowledge_level / agent_type / sources, nodes with categories
     (including nodes absent from the retrieved neighborhood), and no empty
     auxiliary_graphs or support_graphs."""
-    from translator_tom import Response
-
     set_input_query = {
         "message": {
             "query_graph": {
@@ -386,7 +385,7 @@ async def test_sipr_saved_message_is_valid_trapi_2(redis_mock, mocker):
 
     await sipr_worker.sipr(_make_task(), logger)
     saved_msg = mock_save.call_args.args[1]
-    Response.from_dict(saved_msg)
+    check_undelivered_response(saved_msg)
 
     message = saved_msg["message"]
     assert "auxiliary_graphs" not in message
