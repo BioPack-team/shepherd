@@ -658,3 +658,78 @@ async def test_bte_lookup_process_task_swallows_wrap_up_failure(redis_mock, mock
     # Should not raise.
     await process_task(_make_task(), None, logger, limiter)
     assert limiter.released
+
+
+# --- lookup labels -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_run_async_lookup_names_its_label_in_the_log(redis_mock, mocker, caplog):
+    """The label sits on the submission line, beside the callback id: that
+    pairing is what attributes a fat callback to its template later."""
+    mocker.patch.object(lk, "add_callback_id", new_callable=mocker.AsyncMock)
+    fake_response = mocker.Mock()
+    fake_response.status_code = 200
+    client = mocker.Mock()
+    client.post = mocker.AsyncMock(return_value=fake_response)
+
+    with caplog.at_level(logging.INFO):
+        out = await lk.run_async_lookup(
+            client,
+            {"message": {}},
+            "qid",
+            "bte",
+            logger,
+            label="Chem-physically_interacts-GeneThatUpregs-Gene",
+        )
+    assert out.label == "Chem-physically_interacts-GeneThatUpregs-Gene"
+    sent = [
+        record.message
+        for record in caplog.records
+        if "Sending lookup query" in record.message
+    ]
+    assert len(sent) == 1
+    assert f"[{out.callback_id}]" in sent[0]
+    assert "(Chem-physically_interacts-GeneThatUpregs-Gene)" in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_run_async_lookup_log_is_unchanged_without_a_label(
+    redis_mock, mocker, caplog
+):
+    mocker.patch.object(lk, "add_callback_id", new_callable=mocker.AsyncMock)
+    fake_response = mocker.Mock()
+    fake_response.status_code = 200
+    client = mocker.Mock()
+    client.post = mocker.AsyncMock(return_value=fake_response)
+
+    with caplog.at_level(logging.INFO):
+        out = await run_async_lookup(client, {"message": {}}, "qid", logger)
+    assert out.label is None
+    sent = next(
+        record.message
+        for record in caplog.records
+        if "Sending lookup query" in record.message
+    )
+    assert (
+        sent
+        == f"[{out.callback_id}] Sending lookup query to {lk.settings.kg_retrieval_url}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_submit_lookups_pairs_labels_with_messages(redis_mock, mocker):
+    """Labels go with the messages in order, and a short list leaves the rest
+    unlabelled rather than shifting them."""
+    seen = []
+
+    async def _lookup(client, message, query_id, ara, logger, span_name, level, label):
+        seen.append((message["message"]["id"], label))
+        return AsyncResponse(
+            status_code=200, success=True, callback_id="cb", label=label
+        )
+
+    mocker.patch.object(lk, "run_async_lookup", new=_lookup)
+    messages = [{"message": {"id": index}} for index in range(3)]
+    await lk.submit_lookups(messages, "qid", "bte", logger, labels=["direct", "tpl-a"])
+    assert sorted(seen) == [(0, "direct"), (1, "tpl-a"), (2, None)]

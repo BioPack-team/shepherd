@@ -79,6 +79,9 @@ class AsyncResponse:
     # callback later, so the callback id must be kept or the results will be
     # rejected on arrival. False means the request never reached the service.
     in_flight: bool = False
+    # What this submission came from, when the caller knows: a BTE template
+    # name, say. Carried only so the logs can name it.
+    label: Optional[str] = None
 
 
 async def run_async_lookup(
@@ -89,14 +92,22 @@ async def run_async_lookup(
     logger: logging.Logger,
     span_name: str = "lookup",
     log_level: int = logging.INFO,
+    label: Optional[str] = None,
 ) -> AsyncResponse:
     """Register a callback for ``message`` and submit it.
 
     ``ara`` picks the callback route (``/<ara>/callback/<id>``).
+
+    ``label`` names where the message came from (a BTE template, for one) and
+    is only used in logging and tracing: an inferred query fans out to several
+    lookups and, without it, a response big or slow enough to matter can't be
+    traced back to the expansion that produced it.
     """
     callback_id = new_id()
     with tracer.start_as_current_span(span_name) as span:
         span.set_attribute("callback.id", callback_id)
+        if label:
+            span.set_attribute("lookup.label", label)
         lookup_carrier = {}
         inject(lookup_carrier)
         # Put callback UID and query ID in postgres
@@ -106,10 +117,15 @@ async def run_async_lookup(
 
         # Tagged with the callback id: this is the head of the trail for one
         # retrieval, and the callback handler, the retrieval's own logs and the
-        # merge all carry the same tag on the way back.
+        # merge all carry the same tag on the way back. The label rides on this
+        # line alone; everything downstream is keyed by the callback id, so a
+        # fat or slow lookup is attributed by grepping the query's logs for its
+        # id and reading this line.
         logger.log(
             log_level,
-            f"[{callback_id}] Sending lookup query to {settings.kg_retrieval_url}",
+            f"[{callback_id}] Sending lookup query"
+            f"{f' ({label})' if label else ''}"
+            f" to {settings.kg_retrieval_url}",
         )
         try:
             response = await client.post(settings.kg_retrieval_url, json=message)
@@ -122,6 +138,7 @@ async def run_async_lookup(
                     if response.status_code == 200
                     else f"HTTP {response.status_code}"
                 ),
+                label=label,
             )
         except httpx.ReadTimeout as e:
             # The request went out and the service just didn't ACK in time.
@@ -134,6 +151,7 @@ async def run_async_lookup(
                 callback_id=callback_id,
                 error=f"{type(e).__name__}: no ACK within {client.timeout.read}s",
                 in_flight=True,
+                label=label,
             )
         except Exception as e:
             span.record_exception(e)
@@ -142,13 +160,16 @@ async def run_async_lookup(
                 success=False,
                 callback_id=callback_id,
                 error=f"{type(e).__name__}: {e}",
+                label=label,
             )
 
 
-async def _bounded_lookup(client, message, query_id, ara, logger, span_name, level):
+async def _bounded_lookup(
+    client, message, query_id, ara, logger, span_name, level, label=None
+):
     async with _slots():
         return await run_async_lookup(
-            client, message, query_id, ara, logger, span_name, level
+            client, message, query_id, ara, logger, span_name, level, label
         )
 
 
@@ -159,25 +180,36 @@ async def submit_lookups(
     logger: logging.Logger,
     span_name: str = "lookup",
     log_level: int = logging.INFO,
+    labels: Optional[Iterable[Optional[str]]] = None,
 ) -> List[AsyncResponse]:
     """Submit every message, ``MAX_LOOKUPS_IN_FLIGHT`` per process at a time.
 
     Drops the callback ids of submissions that failed outright. Raises a 502
     ``QueryError`` when there were lookups to send and none of them reached
     the retrieval service.
+
+    ``labels``, when given, names each message in order (see
+    :func:`run_async_lookup`); a short list leaves the rest unlabelled.
     """
     messages = list(messages)
     if not messages:
         return []
+    label_list: List[Optional[str]] = list(labels or [])
+    if len(label_list) > len(messages):
+        logger.warning(
+            f"Got {len(label_list)} lookup labels for {len(messages)} "
+            "message(s); ignoring the extras."
+        )
+    label_list += [None] * (len(messages) - len(label_list))
     async with httpx.AsyncClient(
         timeout=settings.kg_retrieval_submit_timeout
     ) as client:
         responses = await asyncio.gather(
             *(
                 _bounded_lookup(
-                    client, message, query_id, ara, logger, span_name, log_level
+                    client, message, query_id, ara, logger, span_name, log_level, label
                 )
-                for message in messages
+                for message, label in zip(messages, label_list)
             ),
             return_exceptions=True,
         )
@@ -198,14 +230,17 @@ async def submit_lookups(
         if response.in_flight:
             accepted += 1
             logger.warning(
-                f"[{response.callback_id}] Lookup submitted but not "
-                f"acknowledged, waiting for its callback anyway: {response.error}"
+                f"[{response.callback_id}] Lookup"
+                f"{f' ({response.label})' if response.label else ''}"
+                " submitted but not acknowledged, waiting for its callback "
+                f"anyway: {response.error}"
             )
             continue
         errors.append(response.error or f"HTTP {response.status_code}")
         logger.error(
-            f"[{response.callback_id}] Failed to do lookup, "
-            f"removing callback id: {response.error}"
+            f"[{response.callback_id}] Failed to do lookup"
+            f"{f' ({response.label})' if response.label else ''}"
+            f", removing callback id: {response.error}"
         )
         await remove_callback_id(response.callback_id, logger)
     if not accepted:

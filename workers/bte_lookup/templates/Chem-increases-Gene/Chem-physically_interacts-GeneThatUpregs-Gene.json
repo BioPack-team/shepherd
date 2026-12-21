@@ -18,7 +18,7 @@
       "eA": {
         "subject": "$source",
         "object": "nA",
-        "predicates": ["biolink:physically_interacts_with"]
+        "predicates": ["biolink:directly_physically_interacts_with"]
       },
       "eB": {
         "subject": "nA",

@@ -13,7 +13,10 @@ import pytest
 
 from tests.helpers.generate_messages import creative_query
 from shepherd_utils.lookups import AsyncResponse
+from workers.bte_lookup import worker
 from workers.bte_lookup.worker import (
+    DIRECT_LABEL,
+    TEMPLATE_KEY,
     bte_lookup,
     examine_query,
     expand_bte_query,
@@ -387,3 +390,88 @@ async def test_bte_lookup_rejects_pathfinder_query(redis_mock, mocker):
     with pytest.raises(UnsupportedQueryError, match="does not support Pathfinder") as e:
         await bte_lookup(_make_task(), logger)
     assert e.value.status_code == 501
+
+
+# --- template labels -------------------------------------------------------
+
+
+def test_fill_templates_labels_each_message_with_its_template():
+    """Every filled template says which file it came from, so a lookup that
+    comes back huge can be traced back to the template that produced it."""
+    paths = match_templates(
+        subject_type="biolink:Drug",
+        object_type="biolink:Disease",
+        predicate="biolink:treats",
+        qualifiers={},
+        logger=logger,
+    )
+    assert paths
+    filled = fill_templates(
+        paths=paths,
+        query_body={"parameters": {"timeout": 60}, "submitter": "test"},
+        subject_key="SN",
+        subject_curie="CHEBI:1",
+        object_key="ON",
+        object_curie=None,
+    )
+    labels = [message[TEMPLATE_KEY] for message in filled]
+    assert sorted(labels) == sorted(path.stem for path in paths)
+    assert all(not label.endswith(".json") for label in labels)
+
+
+def test_expand_bte_query_labels_direct_query_and_templates():
+    msg = copy.deepcopy(creative_query)
+    msg["message"]["query_graph"]["nodes"]["SN"]["categories"] = ["biolink:Drug"]
+    msg["message"]["query_graph"]["nodes"]["ON"]["categories"] = ["biolink:Disease"]
+    msg["parameters"] = {"timeout": 60}
+    msg["submitter"] = "test"
+    out = expand_bte_query(msg, logger)
+    assert len(out) > 1
+    assert out[0][TEMPLATE_KEY] == DIRECT_LABEL
+    # Every expansion is labelled, and the template ones are all distinct.
+    labels = [expanded[TEMPLATE_KEY] for expanded in out]
+    assert all(labels)
+    assert len(set(labels)) == len(labels)
+
+
+@pytest.mark.asyncio
+async def test_bte_lookup_passes_labels_and_strips_them_from_messages(
+    redis_mock, mocker
+):
+    """The label is a side channel for the logs: it reaches submit_lookups as
+    ``labels`` and is gone from the message that gets POSTed."""
+    msg = {
+        "message": {
+            "query_graph": {
+                "nodes": {
+                    "a": {"ids": ["X:1"], "categories": ["biolink:Drug"]},
+                    "b": {"categories": ["biolink:Disease"]},
+                },
+                "edges": {
+                    "e0": {
+                        "subject": "a",
+                        "object": "b",
+                        "knowledge_type": "inferred",
+                        "predicates": ["biolink:treats"],
+                    }
+                },
+            }
+        },
+        "parameters": {"timeout": 5},
+    }
+    mocker.patch.object(
+        worker, "get_message", new_callable=mocker.AsyncMock, return_value=msg
+    )
+    submit = mocker.patch.object(
+        worker, "submit_lookups", new_callable=mocker.AsyncMock, return_value=[]
+    )
+    mocker.patch.object(worker, "wait_for_callbacks", new_callable=mocker.AsyncMock)
+    await bte_lookup(_make_task(), logger)
+
+    lookups = submit.call_args.args[0]
+    labels = submit.call_args.kwargs["labels"]
+    assert len(labels) == len(lookups)
+    assert labels[0] == DIRECT_LABEL
+    assert all(labels)
+    for lookup in lookups:
+        assert TEMPLATE_KEY not in lookup
