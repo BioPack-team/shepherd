@@ -296,8 +296,12 @@ async def test_a_task_whose_save_is_refused_stops_without_handing_the_query_on(
     assert await _stored("r1") == before
     lifecycle["wrap"].assert_not_awaited()
     lifecycle["fail"].assert_not_awaited()
-    lifecycle["ack"].assert_awaited_once_with(
-        "some_stream", "consumer", "msg-1", logger
+    lifecycle["ack"].assert_awaited_once()
+    assert lifecycle["ack"].await_args.args == (
+        "some_stream",
+        "consumer",
+        "msg-1",
+        logger,
     )
     # Not flushed into the finished query's (delivered, archived) log list.
     lifecycle["save_logs"].assert_not_awaited()

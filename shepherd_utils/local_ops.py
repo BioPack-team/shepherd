@@ -1,7 +1,9 @@
 """Workflow operations cheap enough to run back to back in one pass (#219).
 
 Every default ARAGORN/BTE workflow ends ``sort_results_score`` ->
-``filter_results_top_n`` -> ``filter_kgraph_orphans``. Run as three workers,
+``filter_results_top_n`` -> ``filter_kgraph_orphans`` (the pathfinder one
+``sort_results_score`` -> ``filter_analyses_top_n`` ->
+``filter_kgraph_orphans``). Run as three workers,
 that was three broker hops, and three full load (decompress, parse) / save
 (serialize, compress) cycles of the whole response, for work that takes
 milliseconds. Now whichever of these workers gets the task applies its own
@@ -75,6 +77,30 @@ def filter_top_n(message: Dict[str, Any], operation: Dict[str, Any], logger) -> 
     logger.info("Returning filtered results.")
 
 
+def filter_analyses(message: Dict[str, Any], operation: Dict[str, Any], logger) -> None:
+    """``filter_analyses_top_n``: keep each result's first ``max_analyses``
+    analyses. Run after ``sort_results_score``, those are its best ones.
+
+    Leaves the knowledge graph alone: the workflows follow it with
+    ``filter_kgraph_orphans``.
+    """
+    results = message["message"].get("results") or []
+    n = operation_parameters(operation).get("max_analyses", 500)
+    logger.info(f"Filtering top {n} analyses.")
+    # Truncate each analyses list in place (del ...[n:]) instead of binding an
+    # ``analyses[:n]`` slice, so the dropped analyses are freed now rather than
+    # allocating a parallel list and holding the originals until save.
+    for result in results:
+        analyses = result.get("analyses")
+        if analyses is None:
+            continue
+        del analyses[n:]
+        if not analyses:
+            # TRAPI 2.0: Result.analyses has minItems 1, so omit it when empty.
+            del result["analyses"]
+    logger.info("Returning filtered analyses.")
+
+
 def remove_orphans(message: Dict[str, Any], operation: Dict[str, Any], logger) -> None:
     """``filter_kgraph_orphans``: drop knowledge-graph elements no result uses."""
     filter_kgraph_orphans(message, logger)
@@ -83,6 +109,7 @@ def remove_orphans(message: Dict[str, Any], operation: Dict[str, Any], logger) -
 LOCAL_OPERATIONS: Dict[str, Callable[[Dict[str, Any], Dict[str, Any], Any], None]] = {
     "sort_results_score": sort_results,
     "filter_results_top_n": filter_top_n,
+    "filter_analyses_top_n": filter_analyses,
     "filter_kgraph_orphans": remove_orphans,
 }
 

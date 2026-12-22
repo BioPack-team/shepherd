@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 import httpx
+import orjson
 import numpy as np
 
 from shepherd_utils.config import settings
@@ -27,7 +28,7 @@ from shepherd_utils.db import (
 from shepherd_utils.lookups import submit_lookups, wait_for_callbacks
 from shepherd_utils.logger import QueryLogger, get_query_handler, get_worker_logger
 from shepherd_utils.otel import setup_tracer
-from shepherd_utils.process_pool import ProcessPoolManager
+from shepherd_utils.process_pool import ProcessPoolManager, prewarm
 from shepherd_utils.shared import (
     run_poll_loop,
     filter_kgraph_orphans,
@@ -393,12 +394,16 @@ async def shadowfax(task, logger: logging.Logger) -> str:
             span.set_attribute("query.id", query_id)
             async with httpx.AsyncClient(timeout=210) as client:
                 # send a sync rehydrate query that "should" be very quick
+                # orjson both ways: httpx's ``json=`` and ``.json()`` are the
+                # stdlib's, several times slower on a response this size.
                 rehydrated_response = await client.post(
                     settings.kg_rehydrate_url,
-                    json=response,
+                    content=orjson.dumps(response),
+                    headers={"Content-Type": "application/json"},
                 )
+                del response
                 rehydrated_response.raise_for_status()
-                response_json = rehydrated_response.json()
+                response_json = orjson.loads(rehydrated_response.content)
                 await save_response(response_id, response_json, logger)
                 return json.dumps({})
 
@@ -534,6 +539,7 @@ async def poll_for_tasks():
         max_tasks_per_child=settings.pool_max_tasks_per_child,
         name="aragorn.pathfinder process pool",
         task_timeout=settings.pool_task_timeout_sec,
+        warmup=prewarm(),
     )
     await run_poll_loop(STREAM, GROUP, CONSUMER, TASK_LIMIT, process_task)
 

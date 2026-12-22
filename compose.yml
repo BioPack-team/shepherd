@@ -635,9 +635,9 @@ services:
     init: true
     environment:
       <<: *postgres_budget
-      # python (default) | rust | shadow -- see ARAGORN_SCORER in
+      # rust (default) | python | shadow -- see ARAGORN_SCORER in
       # shepherd_utils/config.py. Set it in .env to switch.
-      ARAGORN_SCORER: ${ARAGORN_SCORER:-python}
+      ARAGORN_SCORER: ${ARAGORN_SCORER:-rust}
       # In shadow mode, where to save the input of each query the two
       # scorers disagree on (empty: don't). /app/logs is ./logs on the host.
       ARAGORN_SHADOW_DUMP_DIR: ${ARAGORN_SHADOW_DUMP_DIR:-}

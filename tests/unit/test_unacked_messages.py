@@ -308,7 +308,7 @@ async def test_a_merge_setup_error_releases_the_lock_and_retries(
     monkeypatch.setattr(merge, "_reenqueue_wake_task", reenqueued)
     acked = asyncio.get_running_loop().create_future()
 
-    async def _ack(stream, group, msg_id, _logger, *args):
+    async def _ack(stream, group, msg_id, _logger, *args, **kwargs):
         if not acked.done():
             acked.set_result(msg_id)
 

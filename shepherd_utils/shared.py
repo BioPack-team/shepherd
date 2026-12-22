@@ -19,7 +19,6 @@ from opentelemetry.trace import Status, StatusCode
 
 from .broker import (
     add_task,
-    broker_client,
     broker_health,
     get_task,
     mark_task_as_complete,
@@ -49,53 +48,6 @@ from .task_deadline import (
     carry_deadline,
     seconds_overdue,
 )
-
-# Cap each per-stream duration queue so a stopped monitor can't OOM the broker.
-# 10k entries per stream is well above what we'd accumulate in a 30s drain
-# window even at peak load.
-_DURATION_QUEUE_CAP = 10000
-
-
-def _duration_key(stream: str) -> str:
-    return f"monitor:task_durations:{stream}"
-
-
-async def _record_task_duration(
-    stream: str,
-    started_at_str: str,
-    logger: logging.Logger,
-) -> None:
-    """Push ``ms_elapsed`` onto the per-stream duration list for the monitor."""
-    if not started_at_str:
-        return
-    try:
-        duration_ms = max(0, int((time.time() - float(started_at_str)) * 1000))
-    except (TypeError, ValueError):
-        return
-    try:
-        pipe = broker_client.pipeline()
-        pipe.lpush(_duration_key(stream), str(duration_ms))
-        pipe.ltrim(_duration_key(stream), 0, _DURATION_QUEUE_CAP - 1)
-        await pipe.execute()
-    except Exception as e:
-        logger.debug(f"Failed to record task duration for {stream}: {e}")
-
-
-async def record_task_duration(
-    stream: str,
-    task: Tuple[str, dict],
-    logger: logging.Logger,
-) -> None:
-    """Report a finished task's latency to the monitor.
-
-    ``wrap_up_task`` / ``handle_task_failure`` do this for the standard
-    workers. Workers that hand-roll their lifecycle and ACK directly
-    (finish_query, merge_message, the ars.* workers) call this after their
-    ACK, or they never show up in the monitor's per-worker latency charts.
-    """
-    fields = task[1] if len(task) > 1 and isinstance(task[1], dict) else {}
-    await _record_task_duration(stream, fields.get("_started_at", ""), logger)
-
 
 setup_logging()
 
@@ -977,9 +929,10 @@ async def wrap_up_task(
         raise_on_failure=True,
     )
 
-    await mark_task_as_complete(stream, group, task[0], logger)
+    await mark_task_as_complete(
+        stream, group, task[0], logger, started_at=task[1].get("_started_at", "")
+    )
     await save_logs(task[1]["response_id"], logger)
-    await _record_task_duration(stream, task[1].get("_started_at", ""), logger)
 
 
 async def handle_task_failure(
@@ -1030,9 +983,10 @@ async def handle_task_failure(
         )
         await save_logs(task[1]["response_id"], logger)
         return
-    await mark_task_as_complete(stream, group, task[0], logger)
+    await mark_task_as_complete(
+        stream, group, task[0], logger, started_at=task[1].get("_started_at", "")
+    )
     await save_logs(task[1]["response_id"], logger)
-    await _record_task_duration(stream, task[1].get("_started_at", ""), logger)
 
 
 # Proxy tracer: resolves to whatever provider the worker process set up via
@@ -1124,8 +1078,9 @@ async def stop_task_for_finished_query(
         f"{stream}: query {fields.get('query_id')} has already finished; "
         f"stopping task {task[0]} without handing the query on ({error})."
     )
-    await mark_task_as_complete(stream, group, task[0], logger)
-    await _record_task_duration(stream, fields.get("_started_at", ""), logger)
+    await mark_task_as_complete(
+        stream, group, task[0], logger, started_at=fields.get("_started_at", "")
+    )
 
 
 async def run_task_lifecycle(
@@ -1389,12 +1344,19 @@ def merge_kgraph(og_message, new_message, source, logger: logging.Logger):
         if existing is None:
             og_edges[key] = value
             sources = value.get("sources")
-            if sources and not is_support_edge(value):
-                # Append the aggregator source if it isn't already present.
-                # Avoids the heavy combine_unique_dicts hashing for what is
-                # almost always a 3-element list.
-                if aggregator_source not in sources:
-                    sources.append(aggregator_source)
+            # Append the aggregator source if it isn't already present.
+            # Avoids the heavy combine_unique_dicts hashing for what is
+            # almost always a 3-element list. The presence check goes first:
+            # it is the cheap one, and it settles every edge of a graph
+            # being re-adopted (merge_message re-adopts its accumulated graph
+            # each pass), so the attribute scan in is_support_edge only runs
+            # for edges that may need the source.
+            if (
+                sources
+                and aggregator_source not in sources
+                and not is_support_edge(value)
+            ):
+                sources.append(aggregator_source)
             continue
         # Overlapping edge: merge attributes and sources. Same as for nodes,
         # read optional fields with .get() rather than subscripting. The
