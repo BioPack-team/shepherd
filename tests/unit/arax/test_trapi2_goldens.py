@@ -27,6 +27,8 @@ import trapi2_goldens as T  # noqa: E402
 pytest.importorskip("translator_tom")
 from translator_tom import v2_0  # noqa: E402
 
+from tests.helpers.trapi import check_undelivered_response  # noqa: E402
+
 
 def _json(obj):
     return json.loads(json.dumps(obj, sort_keys=True))
@@ -138,7 +140,7 @@ def test_mock_retriever_answers_are_the_translation_of_its_recorded_answers():
             continue
         want = T.response(answer16, produced=False)
         assert _json(answer20) == _json(want), where
-        v2_0.Response.from_dict(answer20)
+        check_undelivered_response(answer20)
         n += 1
     assert n > 100
 

@@ -7,7 +7,8 @@ TOM's own 2.0 ``Response`` model -- the same object model the rest of the
 Translator (and ``shepherd_utils.trapi``) uses -- rather than a hand-kept copy.
 
 What the verdict enforces (TOM's pydantic models, i.e. TRAPI 2.0 structure):
-  - required members: ``Response.message``; ``Edge.subject/object/predicate/
+  - required members: ``Response.message`` and ``schema_version`` (see
+    ``validate_stored``); ``Edge.subject/object/predicate/
     sources/knowledge_level/agent_type``; ``Node.categories``;
     ``Result.node_bindings``; ``Analysis.resource_id``;
     ``AuxiliaryGraph.edges``; ``LogEntry.timestamp`` (RFC 3339, zoned) and
@@ -46,9 +47,11 @@ from typing import Any
 from pydantic import ValidationError
 from translator_tom import Response
 
+from shepherd_utils.trapi import SCHEMA_VERSION
+
 logger = logging.getLogger(__name__)
 
-__all__ = ["count_stripped_nulls", "strip_nulls", "validate"]
+__all__ = ["count_stripped_nulls", "strip_nulls", "validate", "validate_stored"]
 
 # Members whose content is free-form JSON (Attribute.value, a constraint's
 # value): a null nested inside them is data, not an absent TRAPI member.
@@ -139,3 +142,16 @@ def validate(response: Any) -> bool:
     except Exception as e:
         logger.debug(f"error: {e}")
         return False
+
+
+def validate_stored(response: Any) -> bool:
+    """``validate``, for a response in the form Shepherd stores it in.
+
+    ``Response.schema_version`` is required, but a stored response doesn't
+    carry it: it is added on delivery (``shepherd_utils.trapi``'s
+    ``prepare_stored_response`` / ``wrap_stored_response``). So the verdict is
+    on the response as it would be delivered. Pure, like ``validate``.
+    """
+    if isinstance(response, dict):
+        response = {"schema_version": SCHEMA_VERSION, **response}
+    return validate(response)
