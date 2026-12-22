@@ -21,7 +21,10 @@ a size cap tripped before a load, or a merge that keeps crashing the worker):
   the response again, and ``finish_query`` records the ``RESPONSE_TOO_LARGE``
   status and delivers the empty message;
 * the query's outstanding callbacks are cleared so the lookup worker stops
-  waiting and the workflow runs to ``finish_query`` promptly;
+  waiting and the workflow runs to ``finish_query`` promptly. The marker is
+  what gets it there: the operations still queued behind the lookup (scoring,
+  sorting, filtering, ...) check it in ``shared._guard_response_size`` and
+  stand down rather than running their whole job over the empty message;
 * the event is logged at CRITICAL, in the worker's own output and in the
   query's log list, so it is impossible to miss.
 """
