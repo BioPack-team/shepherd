@@ -55,7 +55,6 @@ from shepherd_utils.arax.ARAX_expander import ARAXExpander  # noqa: E402
 import shepherd_utils.arax.Expand.kp_selector as ks  # noqa: E402
 from runner_common import run_all  # noqa: E402
 
-ks.get_smartapi_kp_names = lambda log: set(F.OTHER_KPS)
 F.patch_synonymizer_classes()
 
 from cases import PORT_ONLY_CASES, TRAPI2_PORT_ONLY_CASES  # noqa: E402

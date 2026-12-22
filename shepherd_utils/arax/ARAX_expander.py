@@ -1,7 +1,7 @@
 # Ported from RTXteam/RTX @ 9485431, code/ARAX/ARAXQuery/ARAX_expander.py.
 # Changes from upstream:
 #   - import paths / sys.path hacks only
-#   - every KP query goes to infores:retriever (DEC-4); with a user-specified kp list, Retriever is queried with that list forwarded as parameters.kp (DEC-10), and every other valid KP is marked Skipped in the query plan (DEC-12)
+#   - every KP query goes to infores:retriever (DEC-4); with a user-specified kp list, Retriever is queried with that list forwarded as parameters.kp (DEC-10), and the query plan names only Retriever (DEC-12 as changed by DEC-35: valid_kps holds no other KP)
 #   - the kp parameter is no longer validated against valid_kps (InvalidKP); it is kept exactly as given, since Retriever decides what is valid (DEC-10)
 #   - the FDA-approved-drugs pickle path comes from RTXConfiguration.fda_approved_drugs_path (DEC-6)
 #   - the unused plover_url attribute is dropped (dead code, DEC-5)
@@ -475,7 +475,7 @@ class ARAXExpander:
 
                     log.info(f"Expand decided to use {len(kps_to_query)} KPs to answer {qedge_key}: {kps_to_query}")
                 else:
-                    # Query Retriever, forwarding the user's kp list (DEC-10); all others are Skipped (DEC-12)
+                    # Query Retriever, forwarding the user's kp list (DEC-10); valid_kps holds no other KP (DEC-35)
                     kps_to_query = {RETRIEVER_INFORES}
                     for kp in kp_selector.valid_kps.difference(kps_to_query):
                         response.update_query_plan(qedge_key, kp, "Skipped", SKIPPED_NOT_RETRIEVER_MESSAGE)

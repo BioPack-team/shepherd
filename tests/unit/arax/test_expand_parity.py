@@ -199,20 +199,14 @@ def test_kp_list_is_forwarded_to_retriever(outputs, case, expected_kp):
     assert request["body"]["parameters"] == {"tiers": [0], "kp": expected_kp}
 
 
-def test_kp_list_leaves_every_other_kp_skipped(outputs):
-    """DEC-12: with a kp list, only Retriever is queried; every other KP is Skipped."""
+def test_the_query_plan_names_only_retriever(outputs):
+    """DEC-35: with a kp list too, only Retriever is queried, and the plan
+    lists no other KP (the SmartAPI KP list is not fetched)."""
     _, port = outputs
     plan = port["_port_only"]["kp_forwarded"]["plan"]["e0"]
     # "Warning" when ARAX dropped a NaN-valued attribute from the answer
     assert plan["infores:retriever"]["status"] in ("Done", "Warning")
-    assert {
-        kp: v["status"]
-        for kp, v in plan.items()
-        if kp not in ("edge_properties", "infores:retriever")
-    } == {
-        "infores:rtx-kg2": "Skipped",
-        "infores:spoke": "Skipped",
-    }
+    assert [kp for kp in plan if kp.startswith("infores:")] == ["infores:retriever"]
 
 
 @pytest.mark.parametrize("case", QUERY_ID_LOST["expand_parity"])

@@ -173,6 +173,10 @@ Hand rules on top (what TOM does not own):
     ``biolink_model_4.4.4.yaml.gz``); no recorded case depends on a part of
     the hierarchy that differs between 4.2.5 and 4.4.4, so nothing else
     changes.
+  - H25 the query plan names only ``infores:retriever`` (DEC-35): the port no
+    longer fetches SmartAPI's KP list to show every other KP as "Skipped", so
+    those ``infores:*`` entries (upstream's, and the earlier port's) are left
+    out of the plan (expand_parity, query_parity).
   - H15 the Jaccard virtual edges ARAX makes (and their virtual qedge) use
     ``biolink:similar_to`` (DEC-28, upstream ``trapi2.0``: Biolink 4.4.4 has no
     ``has_jaccard_index_with``).
@@ -485,6 +489,9 @@ def query_plan(plan: Any) -> Any:
         return copy.deepcopy(plan)
     out = copy.deepcopy(plan)
     for entries in out.values():
+        for kp in list(entries):
+            if kp.startswith("infores:") and kp != "infores:retriever":
+                del entries[kp]  # H25
         for entry in entries.values():
             if isinstance(entry, dict) and isinstance(entry.get("query"), dict):
                 entry["query"] = query(entry["query"])
