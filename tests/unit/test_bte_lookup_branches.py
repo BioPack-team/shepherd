@@ -733,3 +733,28 @@ async def test_submit_lookups_pairs_labels_with_messages(redis_mock, mocker):
     messages = [{"message": {"id": index}} for index in range(3)]
     await lk.submit_lookups(messages, "qid", "bte", logger, labels=["direct", "tpl-a"])
     assert sorted(seen) == [(0, "direct"), (1, "tpl-a"), (2, None)]
+
+
+@pytest.mark.asyncio
+async def test_submit_lookups_warns_when_given_more_labels_than_messages(
+    redis_mock, mocker, caplog
+):
+    """More labels than messages is a caller bug: say so rather than pairing
+    them off silently, and submit the messages anyway."""
+
+    async def _lookup(client, message, query_id, ara, logger, span_name, level, label):
+        return AsyncResponse(
+            status_code=200, success=True, callback_id="cb", label=label
+        )
+
+    mocker.patch.object(lk, "run_async_lookup", new=_lookup)
+    with caplog.at_level(logging.WARNING):
+        out = await lk.submit_lookups(
+            [{"message": {}}], "qid", "bte", logger, labels=["direct", "tpl-a", "tpl-b"]
+        )
+    assert len(out) == 1
+    assert out[0].label == "direct"
+    assert any(
+        "3 lookup labels for 1 message(s)" in record.message
+        for record in caplog.records
+    )
