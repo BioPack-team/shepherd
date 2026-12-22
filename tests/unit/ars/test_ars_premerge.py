@@ -410,7 +410,9 @@ async def test_premerge_crash_is_500_with_log_entry(env, mocker, redis_mock, cap
     callback handler did. Upstream also wrote an 'Internal ARS Server Error'
     entry into the payload; the child's payload is its ARA's response, which
     the ARS never writes, so the entry goes to the ARS query's logs."""
-    mocker.patch.object(pm, "validate_stored", side_effect=RuntimeError("validate boom"))
+    mocker.patch.object(
+        pm, "validate_stored", side_effect=RuntimeError("validate boom")
+    )
     with caplog.at_level(logging.ERROR):
         await pm.ars_premerge(_task(env), LOGGER)
 
