@@ -145,6 +145,60 @@ async def test_mark_task_as_complete_acks_message(redis_mock):
 
 
 @pytest.mark.asyncio
+async def test_mark_task_as_complete_deletes_and_records_duration(redis_mock):
+    """One pipelined round trip: ACK, XDEL, and the duration sample."""
+    import time
+
+    await add_task("durstream", {"q": "1"}, logger)
+    msg_id, _ = await get_task("durstream", "consumer", "tester", logger)
+
+    await mark_task_as_complete(
+        "durstream", "consumer", msg_id, logger, started_at=str(time.time() - 2)
+    )
+
+    assert (await redis_mock["broker"].xpending("durstream", "consumer"))[
+        "pending"
+    ] == 0
+    assert await redis_mock["broker"].xlen("durstream") == 0
+    durations = await redis_mock["broker"].lrange(
+        "monitor:task_durations:durstream", 0, -1
+    )
+    assert len(durations) == 1 and 1900 <= int(durations[0]) <= 10000
+
+
+@pytest.mark.asyncio
+async def test_mark_task_as_complete_without_a_stamp_records_nothing(redis_mock):
+    await add_task("nostamp", {"q": "1"}, logger)
+    msg_id, _ = await get_task("nostamp", "consumer", "tester", logger)
+    await mark_task_as_complete("nostamp", "consumer", msg_id, logger)
+    assert await redis_mock["broker"].exists("monitor:task_durations:nostamp") == 0
+
+
+@pytest.mark.asyncio
+async def test_get_task_creates_the_group_once(redis_mock, mocker):
+    """The group is created on the first poll only, not before every read."""
+    spy = mocker.spy(broker_module.broker_client, "xgroup_create")
+    broker_module._known_groups.discard(("oncestream", "consumer"))
+    for _ in range(3):
+        await get_task("oncestream", "consumer", "tester", logger)
+    assert spy.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_get_task_recreates_a_group_that_went_away(redis_mock):
+    """A deleted stream (NOGROUP on read) gets its group back, and the task
+    added afterwards is still delivered."""
+    await get_task("gonestream", "consumer", "tester", logger)
+    assert ("gonestream", "consumer") in broker_module._known_groups
+    await redis_mock["broker"].delete("gonestream")
+
+    assert await get_task("gonestream", "consumer", "tester", logger) is None
+    await add_task("gonestream", {"q": "1"}, logger)
+    msg_id, fields = await get_task("gonestream", "consumer", "tester", logger)
+    assert fields == {"q": "1"}
+
+
+@pytest.mark.asyncio
 async def test_acquire_lock_returns_true_when_lock_is_free(redis_mock):
     got = await acquire_lock("resource-1", "consumer-A", logger)
     assert got is True

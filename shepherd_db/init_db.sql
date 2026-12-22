@@ -88,6 +88,11 @@ CREATE INDEX IF NOT EXISTS idx_ars_message_agent ON ars_message (agent, ts);
 ALTER TABLE ars_message ADD COLUMN IF NOT EXISTS data_size BIGINT;
 CREATE INDEX IF NOT EXISTS idx_ars_message_stored ON ars_message (ref)
   WHERE data IS NOT NULL OR data_size IS NOT NULL;
+-- Retained trees (the ARS retain endpoint), which retention's
+-- retained_bytes starts from on every watchdog sweep; also the schema-upgrade
+-- marker for this index.
+CREATE INDEX IF NOT EXISTS idx_ars_message_retained
+  ON ars_message ((COALESCE(ref, id))) WHERE retain;
 -- Payloads that do stay in Postgres are large TOAST values: vacuum the TOAST
 -- table early so space freed by retention is reused instead of growing it.
 ALTER TABLE ars_message SET (toast.autovacuum_vacuum_scale_factor = 0.02);

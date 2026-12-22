@@ -165,3 +165,60 @@ async def test_unscored_results_sort_last_in_either_direction(redis_mock):
         )
         message = await get_message("r", logger)
         assert [r["tag"] for r in message["message"]["results"]] == expected
+
+
+PATHFINDER_TAIL = [
+    {"id": "sort_results_score"},
+    {"id": "filter_analyses_top_n", "parameters": {"max_analyses": 1}},
+    {"id": "filter_kgraph_orphans"},
+    {"id": "aragorn.pathfinder"},
+]
+
+
+async def test_the_pathfinder_tail_runs_in_one_pass(redis_mock, mocker):
+    """The pathfinder workflow's sort -> filter_analyses_top_n -> orphans is
+    one load/save too, and hands the query on to the step after it."""
+    response = _response()
+    # One result with two analyses: the lower-scored one, and the edge only
+    # it used, are dropped.
+    first, second = response["message"]["results"]
+    first["analyses"].append(second["analyses"][0])
+    response["message"]["results"] = [first]
+    await save_message("r", response, logger)
+    saves = mocker.spy(
+        __import__("workers.sort_results_score.worker", fromlist=["x"]),
+        "save_response",
+    )
+    task = _task(PATHFINDER_TAIL)
+
+    await sort_results_score(task, logger)
+
+    assert saves.call_count == 1
+    message = await get_message("r", logger)
+    (result,) = message["message"]["results"]
+    assert [a["score"] for a in result["analyses"]] == [0.9]
+    assert set(message["message"]["knowledge_graph"]["edges"]) == {"ab"}
+    assert json.loads(task[1]["workflow"]) == [
+        {"id": "sort_results_score"},
+        {"id": "aragorn.pathfinder"},
+    ]
+
+
+async def test_filter_analyses_worker_chains_the_steps_after_it(redis_mock):
+    from workers.filter_analyses_top_n.worker import filter_analyses_top_n
+
+    response = _response()
+    first, second = response["message"]["results"]
+    second["analyses"].append(first["analyses"][0])
+    response["message"]["results"] = [second]
+    await save_message("r", response, logger)
+    task = _task(PATHFINDER_TAIL[1:])
+
+    await filter_analyses_top_n(task, logger)
+
+    message = await get_message("r", logger)
+    assert set(message["message"]["knowledge_graph"]["edges"]) == {"ab"}
+    assert json.loads(task[1]["workflow"]) == [
+        PATHFINDER_TAIL[1],
+        {"id": "aragorn.pathfinder"},
+    ]

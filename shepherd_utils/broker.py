@@ -79,16 +79,30 @@ class BrokerHealth:
 broker_health = BrokerHealth()
 
 
-async def create_consumer_group(stream, group, logger: logging.Logger):
-    """Ensure a redis consumer group exists."""
+# (stream, group) pairs this process has already created (or found). get_task
+# polls in a loop, so creating the group before every read was one extra
+# round trip per poll; it is now created once, and again only if a read says
+# the group is gone (NOGROUP: the stream key was deleted or the broker lost
+# its data).
+_known_groups: set = set()
+
+
+async def create_consumer_group(stream, group, logger: logging.Logger) -> bool:
+    """Ensure a redis consumer group exists. True once it does."""
     try:
         await broker_client.xgroup_create(stream, group, "0", mkstream=True)
     except ResponseError:
-        # this gets called every time we poll for new tasks and will throw an error if the group already exists
+        # BUSYGROUP: it already exists
         pass
     except Exception as e:
         logger.warning(f"Failed to create consumer group: {e}")
-        pass
+        return False
+    _known_groups.add((stream, group))
+    return True
+
+
+def _is_nogroup(e: Exception) -> bool:
+    return isinstance(e, ResponseError) and str(e).startswith("NOGROUP")
 
 
 # Attempts for a strict (``raise_on_failure``) enqueue: rides out a brief
@@ -133,11 +147,21 @@ GET_TASK_BLOCK_MS = 5000
 async def get_task(stream, group, consumer, logger: logging.Logger):
     """Get an ara task from the queue."""
     try:
-        await create_consumer_group(stream, group, logger)
-        # logger.info(f"Getting task for {ara_target}")
-        messages = await broker_client.xreadgroup(
-            group, consumer, {stream: ">"}, count=1, block=GET_TASK_BLOCK_MS
-        )
+        if (stream, group) not in _known_groups:
+            await create_consumer_group(stream, group, logger)
+        try:
+            messages = await broker_client.xreadgroup(
+                group, consumer, {stream: ">"}, count=1, block=GET_TASK_BLOCK_MS
+            )
+        except ResponseError as e:
+            if not _is_nogroup(e):
+                raise
+            # the group went away under us: make it again and read once more
+            _known_groups.discard((stream, group))
+            await create_consumer_group(stream, group, logger)
+            messages = await broker_client.xreadgroup(
+                group, consumer, {stream: ">"}, count=1, block=GET_TASK_BLOCK_MS
+            )
         # The broker answered -- an empty read is still a healthy read.
         broker_health.record_success()
         if messages:
@@ -154,8 +178,28 @@ async def get_task(stream, group, consumer, logger: logging.Logger):
     return None
 
 
+# Cap each per-stream duration queue so a stopped monitor can't OOM the broker.
+# 10k entries per stream is well above what we'd accumulate in a 30s drain
+# window even at peak load.
+_DURATION_QUEUE_CAP = 10000
+
+
+def _duration_key(stream: str) -> str:
+    return f"monitor:task_durations:{stream}"
+
+
+def _duration_ms(started_at) -> "int | None":
+    """Milliseconds since a task's ``_started_at`` stamp, or None without one."""
+    if not started_at:
+        return None
+    try:
+        return max(0, int((time.time() - float(started_at)) * 1000))
+    except (TypeError, ValueError):
+        return None
+
+
 async def mark_task_as_complete(
-    stream, group, msg_id, logger: logging.Logger, retries=0
+    stream, group, msg_id, logger: logging.Logger, retries=0, started_at=""
 ):
     """Send ACK message back to queue, then delete the entry.
 
@@ -163,13 +207,29 @@ async def mark_task_as_complete(
     successfully processed we delete it to keep ``XLEN`` bounded. The XDEL is
     best-effort: a failure leaves the message acked-but-present, which a
     periodic janitor in the monitor cleans up.
+
+    With ``started_at`` (the task's ``_started_at`` stamp) the task's
+    duration is pushed onto ``monitor:task_durations:{stream}`` for the
+    monitor's latency charts, also best-effort. All of it goes in one
+    pipelined round trip; only a failed XACK is retried.
     """
+    duration_ms = _duration_ms(started_at)
     try:
-        await broker_client.xack(stream, group, msg_id)
-        try:
-            await broker_client.xdel(stream, msg_id)
-        except Exception as e:
-            logger.debug(f"XDEL failed for {msg_id} in {stream}: {e}")
+        pipe = broker_client.pipeline(transaction=False)
+        pipe.xack(stream, group, msg_id)
+        pipe.xdel(stream, msg_id)
+        if duration_ms is not None:
+            pipe.lpush(_duration_key(stream), str(duration_ms))
+            pipe.ltrim(_duration_key(stream), 0, _DURATION_QUEUE_CAP - 1)
+        results = await pipe.execute(raise_on_error=False)
+        if isinstance(results[0], Exception):
+            raise results[0]
+        if isinstance(results[1], Exception):
+            logger.debug(f"XDEL failed for {msg_id} in {stream}: {results[1]}")
+        for r in results[2:]:
+            if isinstance(r, Exception):
+                logger.debug(f"Failed to record task duration for {stream}: {r}")
+                break
 
     except Exception as e:
         retries += 1
@@ -177,6 +237,8 @@ async def mark_task_as_complete(
             f"Failed to mark task {msg_id} in stream {stream} as complete. Try #{retries}. Trying again, {e}"
         )
         if retries < 5:
+            # the duration was pushed only if the pipeline got that far; a
+            # lost sample is fine, a doubled one would skew the percentiles
             await mark_task_as_complete(stream, group, msg_id, logger, retries)
         else:
             logger.error(

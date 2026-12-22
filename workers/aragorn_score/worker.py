@@ -26,7 +26,7 @@ from shepherd_utils.logger import (
     pool_task_logger,
 )
 from shepherd_utils.otel import setup_tracer
-from shepherd_utils.process_pool import ProcessPoolManager
+from shepherd_utils.process_pool import ProcessPoolManager, prewarm
 from shepherd_utils.shared import run_task_lifecycle, run_poll_loop
 from shepherd_utils.trapi import binding_ids, edge_support_graphs
 
@@ -65,10 +65,10 @@ def _warn_once(message: str) -> None:
 
 
 def scorer_mode() -> str:
-    """The scorer to run (``settings.aragorn_scorer``): "python", "rust" or
-    "shadow". Falls back to "python" for a value it doesn't know, or when the
-    Rust module isn't installed."""
-    mode = str(settings.aragorn_scorer or "python").strip().lower()
+    """The scorer to run (``settings.aragorn_scorer``): "rust" (the default),
+    "python" or "shadow". Falls back to "python" for a value it doesn't know,
+    or when the Rust module isn't installed."""
+    mode = str(settings.aragorn_scorer or "rust").strip().lower()
     if mode not in SCORERS:
         _warn_once(
             f"Unknown ARAGORN_SCORER {settings.aragorn_scorer!r} (expected one of "
@@ -1783,6 +1783,7 @@ async def poll_for_tasks():
         max_tasks_per_child=settings.pool_max_tasks_per_child,
         name="aragorn.score process pool",
         task_timeout=settings.pool_task_timeout_sec,
+        warmup=prewarm(),
     )
     await run_poll_loop(
         STREAM,
