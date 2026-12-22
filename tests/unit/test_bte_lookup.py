@@ -171,7 +171,6 @@ def test_match_templates_matches_prefixed_query_qualifiers():
     assert {p.name for p in increases} == {
         "Chem-IncreaseAnotherGeneThatUpregs-Gene.json",
         "Chem-DecreaseAnotherGeneThatDownregs-Gene.json",
-        "Chem-physically_interacts-GeneThatUpregs-Gene.json",
     }
     mismatched = match_templates(
         subject_type="biolink:SmallMolecule",
@@ -197,7 +196,7 @@ def test_templates_are_trapi_2_query_graphs():
     paths = list(
         (Path(bte_lookup_worker.__file__).parent / "templates").rglob("*.json")
     )
-    assert len(paths) == 10
+    assert len(paths) == 8
     for path in paths:
         text = path.read_text()
         assert "qualifier_constraints" not in text
