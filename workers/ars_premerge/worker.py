@@ -98,7 +98,7 @@ from shepherd_utils.ars.premerge import (
     response_results,
 )
 from shepherd_utils.ars.statuses import coerce_status
-from shepherd_utils.ars.trapi import count_stripped_nulls, validate
+from shepherd_utils.ars.trapi import count_stripped_nulls, validate_stored
 from shepherd_utils.ars.validation import validation_requested
 from shepherd_utils.broker import add_task, mark_task_as_complete
 from shepherd_utils.config import settings
@@ -226,7 +226,7 @@ def _premerge_stages(
     # Upstream no longer runs pre_merge_process (score normalization) or
     # remove_phantom_support_graphs on an arriving response (Relay PR #898):
     # the response goes to validation, and on to the merge, as sent.
-    valid = validate(data) if do_validate else True
+    valid = validate_stored(data) if do_validate else True
     if annotate and valid:
         _annotate_in_child(data, agent_name, child_pk)
     return bool(valid)

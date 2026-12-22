@@ -46,8 +46,9 @@ if "biolink_helper_pkg" not in sys.modules:
     _biolink_mod.BiolinkHelper = MagicMock(name="BiolinkHelper")
     sys.modules["biolink_helper_pkg"] = _biolink_mod
 
-from translator_tom import Message, Response  # noqa: E402
+from translator_tom import Message  # noqa: E402
 
+from tests.helpers.trapi import check_undelivered_response  # noqa: E402
 from workers.arax_pathfinder import worker as pf_worker  # noqa: E402
 
 LOGGER = logging.getLogger(__name__)
@@ -181,7 +182,7 @@ def test_pathfinder_task_searches_rehydrates_and_saves(mocker):
         "upstream_resource_ids": ["infores:arax"],
     }
     Message.from_dict(message["message"])
-    Response.from_dict(message)
+    check_undelivered_response(message)
     # Defaults are filled in on the message that gets saved.
     assert message["parameters"]["tiers"] == [0]
 
