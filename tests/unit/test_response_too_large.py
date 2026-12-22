@@ -265,6 +265,50 @@ async def test_lifecycle_fails_an_oversized_response_before_the_worker_runs(
     assert (await get_message("r1", logger))["message"]["results"] == []
 
 
+async def test_lifecycle_skips_every_operation_after_a_discard(
+    redis_mock, no_postgres, mocker, monkeypatch
+):
+    """The discard leaves a small tombstone, so the size check alone would let
+    the rest of the workflow run its whole job over an empty message. The
+    marker stops each one at the door instead, and the query goes to
+    finish_query, which ends it RESPONSE_TOO_LARGE."""
+    monkeypatch.setattr(settings, "max_response_size", "100M")
+    await save_message("q1", QUERY, logger)
+    await save_message("r1", _big_message(), logger)
+    await fail_response_too_large("q1", "r1", "merge_message: too big", logger)
+    # What is stored now is the tombstone: well under the cap.
+    worker_fn = mocker.AsyncMock()
+    wrap = mocker.patch.object(shared, "wrap_up_task", new_callable=mocker.AsyncMock)
+    fail = mocker.patch.object(
+        shared, "handle_task_failure", new_callable=mocker.AsyncMock
+    )
+    limiter = _Limiter()
+
+    await shared.run_task_lifecycle(
+        "aragorn.omnicorp",
+        "consumer",
+        _lifecycle_task(),
+        None,
+        logger,
+        limiter,
+        worker_fn,
+    )
+
+    worker_fn.assert_not_awaited()
+    assert not wrap.called
+    assert fail.called
+    assert limiter.released
+    # The reason is the merge's, not rewritten by the guard it just stopped.
+    assert await get_too_large_reason("r1") == "merge_message: too big"
+
+
+async def test_lifecycle_guard_ignores_the_marker_when_the_cap_is_off(monkeypatch):
+    """Cap off means neither check runs, marker included -- no datastore, so
+    this test deliberately has no redis_mock."""
+    monkeypatch.setattr(settings, "max_response_size", "0")
+    await shared._guard_response_size("some_stream", _lifecycle_task(), logger)
+
+
 async def test_lifecycle_runs_a_response_under_the_cap(redis_mock, mocker, monkeypatch):
     monkeypatch.setattr(settings, "max_response_size", "100M")
     await save_message("r1", _big_message(), logger)
