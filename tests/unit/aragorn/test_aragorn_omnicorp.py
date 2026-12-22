@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from shepherd_utils.config import settings
+from tests.helpers.trapi import check_undelivered_response
 from workers.aragorn_omnicorp import worker
 
 
@@ -741,10 +742,8 @@ def test_omnicorp_overlay_output_is_valid_trapi_2(lmdb_envs):
     """The overlaid message validates as TRAPI 2.0: co-occurrence edges carry
     knowledge_level / agent_type as top-level properties (not attributes) and
     auxiliary graphs are ``{"edges": [...]}`` only."""
-    from translator_tom import Response
-
     out = worker.omnicorp_overlay(_valid_2_0_message(), logging.getLogger(__name__))
-    Response.from_dict(out)
+    check_undelivered_response(out)
 
     co_occurrence = [
         e
