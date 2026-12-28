@@ -252,7 +252,7 @@ Status (2026-11-23):
 - **Data (items 35-37 and 43-46)** done for the ARAX files (DEC-30). Item 35 is done in
   `infer_utilities` here and in `ARAX_infer` with items 31-35. Item 46 (the config rename) is done
   below. The pathfinder files (`curie_ngd`, tier0-info-for-overlay) move in a separate PR.
-- **D9** decided: read both sources (DEC-29b). **D10** decided: keep Shepherd's (DEC-29c). **D11** decided: keep the local offset; the heartbeat now has one (DEC-29d).
+- **D9** decided: read both sources (DEC-29b). Changed later: only `constraints.sources`, as upstream (item 64). **D10** decided: keep Shepherd's (DEC-29c). **D11** decided: keep the local offset; the heartbeat now has one (DEC-29d).
 - **D5** done (DEC-24).
 - **D6** done (DEC-26). A qnode `name` is still resolved (D-25).
 - **D7** done (DEC-27).
@@ -265,8 +265,7 @@ Status (2026-11-23):
   `test_connect_knodes_runs_upstream_trapi2_translation`). Item 8 reads `additional_properties` and
   the legacy `query_options` (merged, `additional_properties` wins), and the response still carries
   `query_options`. `bypass_cache` in Connect is item 22.
-- **Items 9-16** done (Expand; item 17 was DEC-27). Item 9 keeps DEC-29b: the allow/deny lists merge
-  `constraints.sources` and the knowledge-source attribute constraints, and only a DENY list removes
+- **Items 9-16** done (Expand; item 17 was DEC-27). Item 9: only a DENY list removes
   KPs. Item 12 reads `AgentTypeEnum` from BiolinkHelper's cached Biolink model YAML, as item 2 does;
   the request-body stripping is golden rule H19. Items 14-16 fix D-23 and D-30: six query-parity cases
   that crashed upstream @ 9485431 on support-graph edges without `qedge_keys` now run
@@ -454,15 +453,15 @@ The item numbers go on from section 2.
 63. **Upstream's tests**: three new messenger tests (98 offline upstream tests now), and
     `constraints.sources` instead of `knowledge_source` attribute constraints in
     `test_ARAX_expand.py`.
+64. **Knowledge sources in `constraints.attributes`** (7efb2b457). `knowledge_source`,
+    `primary_knowledge_source` and `aggregator_knowledge_source` are an
+    `UnsupportedConstraint` error, 400, with a hint to use `constraints.sources`
+    (DEC-29b). The port kept reading them at first, but Retriever refuses them, so the
+    query ended as a success with 0 results.
 
 No golden changes. What differs from the goldens (recorded from `9485431`) is listed in
-`test_query_parity.py` and `test_aux_parity.py`, each with a test of the new behavior:
-items 52, 54, 55 and 58.
-
-### Kept as Shepherd has it
-
-- **`knowledge_source` attribute constraints** (7efb2b457). Upstream now rejects them
-  with a hint to use `constraints.sources`. The port still reads both (DEC-29b).
+`test_query_parity.py`, `test_aux_parity.py` and `test_expand_parity.py`, each with a
+test of the new behavior: items 52, 54, 55, 58 and 64.
 
 ### Already there
 

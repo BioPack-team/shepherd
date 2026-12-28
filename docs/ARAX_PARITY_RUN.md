@@ -96,9 +96,6 @@ port defects:
 
 - **A qnode `name`** is resolved to ids by Shepherd (D-25). Upstream `trapi2.0`
   rejects it as an unknown property.
-- **Knowledge-source constraints** are read from both `constraints.sources` and
-  the knowledge-source attribute constraints (DEC-29b). Upstream reads only
-  `constraints.sources`.
 - **A multi-id qnode's subclass parent** is inferred from a `subclass_of` edge
   in the KP answer (DEC-29c). Upstream maps no parent.
 - **A `kp` list** is forwarded to Retriever as `parameters.kp` (DEC-10).

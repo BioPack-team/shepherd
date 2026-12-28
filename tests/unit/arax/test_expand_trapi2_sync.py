@@ -113,8 +113,60 @@ def test_evidence_count_constraint_is_supported():
     )
 
 
-def test_knowledge_source_constraints_remove_every_offending_edge():
-    """Item 10 (upstream 2f78aa95, de6863c3): no stray break after the first."""
+@pytest.mark.parametrize(
+    "constraint_id",
+    ["knowledge_source", "primary_knowledge_source", "aggregator_knowledge_source"],
+)
+def test_knowledge_source_attribute_constraints_are_refused(constraint_id):
+    """Item 64 (upstream 7efb2b457): Retriever refuses these ids, so ARAX answers
+    400 and names constraints.sources, the TRAPI 2.0 place for them."""
+    from shepherd_utils.arax.ARAX_query import ARAXQuery
+
+    constraint = {
+        "id": constraint_id,
+        "name": "knowledge source",
+        "operator": "==",
+        "value": ["infores:ctd"],
+    }
+    araxq = ARAXQuery()
+    araxq.query(
+        {
+            "message": {
+                "query_graph": {
+                    "nodes": {"n0": {"ids": ["CHEBI:1"]}, "n1": {}},
+                    "edges": {
+                        "e0": {
+                            "subject": "n0",
+                            "object": "n1",
+                            "constraints": {"attributes": [constraint]},
+                        }
+                    },
+                }
+            },
+            "operations": {"actions": ["expand()", "return(store=false)"]},
+        }
+    )
+    response = araxq.response
+    assert (response.status, response.http_status) == ("ERROR", 400)
+    assert response.error_code == "UnsupportedConstraint"
+    assert response.message.endswith(
+        " In TRAPI 2.0, knowledge source constraints go in constraints.sources "
+        "(behavior ALLOW or DENY), not in constraints.attributes."
+    )
+
+
+@pytest.mark.parametrize(
+    "behavior,source,kept",
+    [
+        ("ALLOW", "infores:chembl", 0),
+        ("ALLOW", "infores:ctd", 3),
+        ("DENY", "infores:ctd", 0),
+        ("DENY", "infores:chembl", 3),
+    ],
+)
+def test_sources_constraint_removes_every_offending_edge(behavior, source, kept):
+    """Item 10 (upstream 2f78aa95, de6863c3): no stray break after the first. The
+    edges' only source is infores:ctd."""
     qg = QueryGraph.from_dict(
         {
             "nodes": {"n0": {"ids": ["A"]}, "n1": {}},
@@ -123,7 +175,7 @@ def test_knowledge_source_constraints_remove_every_offending_edge():
                     "subject": "n0",
                     "object": "n1",
                     "constraints": {
-                        "sources": {"behavior": "ALLOW", "values": ["infores:chembl"]}
+                        "sources": {"behavior": behavior, "values": [source]}
                     },
                 }
             },
@@ -132,7 +184,7 @@ def test_knowledge_source_constraints_remove_every_offending_edge():
     edges = {f"x{i}": _edge(subject=f"S{i}") for i in range(3)}
     kg = QGOrganizedKnowledgeGraph(edges={"e0": dict(edges)})
     ARAXExpander()._apply_knowledge_source_constraints("e0", qg, kg, ARAXResponse())
-    assert kg.edges_by_qg_id["e0"] == {}
+    assert len(kg.edges_by_qg_id["e0"]) == kept
 
 
 def test_request_body_leaves_out_arax_post_filters():
@@ -145,7 +197,7 @@ def test_request_body_leaves_out_arax_post_filters():
         "operator": "==",
         "value": "regular approval",
     }
-    other = {"id": "knowledge_source", "name": "ks", "operator": "==", "value": ["x"]}
+    other = {"id": "biolink:p_value", "name": "p", "operator": "<", "value": 0.05}
     qg = QueryGraph.from_dict(
         {
             "nodes": {
@@ -179,7 +231,7 @@ def test_request_body_leaves_out_arax_post_filters():
     assert "constraints" not in sent["edges"]["e0"]
     (kept,) = sent["edges"]["e1"]["constraints"]["attributes"]
     assert set(sent["edges"]["e1"]["constraints"]) == {"attributes"}
-    assert kept["id"] == "knowledge_source"
+    assert kept["id"] == "biolink:p_value"
     # the caller's query graph is unchanged
     assert qg.nodes["n0"].constraints[0].id == fda["id"]
 

@@ -24,10 +24,12 @@
 #     heuristic prediction edges remain
 #   - from upstream trapi2.0 (2f78aa95): a knowledge-source ALLOW list no longer filters the KPs
 #     queried (it would drop Retriever, so nothing was queried); it is applied only to the returned
-#     edges (_apply_knowledge_source_constraints). A DENY list still removes KPs. The lists merge
-#     constraints.sources and the knowledge_source attribute constraints (DEC-29b)
+#     edges (_apply_knowledge_source_constraints). A DENY list still removes KPs
 #   - from upstream trapi2.0 (2f78aa95, de6863c3): _apply_knowledge_source_constraints removes every
 #     offending edge, not just the first (the stray breaks are gone)
+#   - from upstream master (7efb2b457): knowledge_source, primary_knowledge_source and
+#     aggregator_knowledge_source attribute constraints are unsupported (UnsupportedConstraint, with a
+#     hint to use constraints.sources; DEC-29b)
 #   - from upstream trapi2.0 (2f78aa95): a qedge biolink:evidence_count attribute constraint (>, <, ==,
 #     with not) is supported, applied as a post-filter (_apply_qedge_attribute_post_filters,
 #     _edge_satisfies_numeric_constraint); the port's AttributeConstraint names its negation _not
@@ -93,10 +95,8 @@ class ARAXExpander:
         self.rtxc = RTXConfiguration()
         # Keep record of which constraints we support (format is: {constraint_id: {operator: {values}}})
         self.supported_qnode_attribute_constraints = {"biolink:highest_FDA_approval_status": {"==": {"regular approval"}}}
-        self.supported_qedge_attribute_constraints = {"biolink:evidence_count": {">": "*", "<": "*", "==": "*"},
-                                                      "knowledge_source": {"==": "*"},
-                                                      "primary_knowledge_source": {"==": "*"},
-                                                      "aggregator_knowledge_source": {"==": "*"}}
+        # Knowledge source constraints are given via QEdge.constraints.sources (ALLOW/DENY) in TRAPI 2.0
+        self.supported_qedge_attribute_constraints = {"biolink:evidence_count": {">": "*", "<": "*", "==": "*"}}
         # NOTE: nothing in the code-base seems to reference self.supported_qedge_qualifier_constraints;
         #       that makes me wonder if there is a bug, and if we should be using this attribute, somewhere? (SAR):
         self.supported_qedge_qualifier_constraints = {"biolink:qualified_predicate", "biolink:object_direction_qualifier",
@@ -289,9 +289,14 @@ class ARAXExpander:
             if qedge.constraints and qedge.constraints.attributes:
                 for constraint in qedge.constraints.attributes:
                     if not self.is_supported_constraint(constraint, self.supported_qedge_attribute_constraints):
+                        hint = ""
+                        if constraint.id in {"knowledge_source", "primary_knowledge_source",
+                                             "aggregator_knowledge_source"}:
+                            hint = (" In TRAPI 2.0, knowledge source constraints go in constraints.sources "
+                                    "(behavior ALLOW or DENY), not in constraints.attributes.")
                         log.error(f"Unsupported constraint(s) detected on qedge {qedge_key}: \n{constraint}\n"
                                   f"Don't know how to handle! Supported qedge constraints are: "
-                                  f"{self.supported_qedge_attribute_constraints}", error_code="UnsupportedConstraint")
+                                  f"{self.supported_qedge_attribute_constraints}.{hint}", error_code="UnsupportedConstraint")
 
         if response.status != 'OK':
             return response
