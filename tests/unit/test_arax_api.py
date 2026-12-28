@@ -207,18 +207,26 @@ async def test_stream_without_worker_progress_ends_when_the_query_does(mocker):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("timeout, wait", [(30, 360), (600, 600), (-1, 360)])
+async def test_a_streamed_querys_timeout_only_lengthens_the_wait(mocker, timeout, wait):
+    """DEC-40: it is ARAX's per-KP limit, 30 seconds from the ARAX UI."""
+    FakeShepherd(mocker, {})
+    stream = mocker.patch.object(api, "stream_query_progress")
+    await api.arax_stream_query(
+        {"stream_progress": True, "parameters": {"timeout": timeout}}
+    )
+    assert stream.call_args.args[3] == wait
+
+
+@pytest.mark.asyncio
 async def test_stream_times_out(mocker):
     FakeShepherd(mocker, {})
     mocker.patch.object(api, "DEFAULT_SYNC_TIMEOUT", 0)
-    stream = mocker.spy(api, "stream_query_progress")
     lines = await _collect(
         await api.arax_stream_query(
-            {"stream_progress": True, "parameters": {"timeout": 1}}
+            {"stream_progress": True, "parameters": {"timeout": 0}}
         )
     )
-    # The wait is Shepherd's own: a streamed query's timeout is ARAX's per-KP
-    # limit (DEC-40)
-    assert stream.call_args.args[3] == 0
     assert json.loads(lines[-1]) == {
         "status": "TIMEOUT",
         "description": "Query timeout",

@@ -294,7 +294,8 @@ async def _relay_progress(
 async def arax_stream_query(query: dict) -> Response:
     """ARAX's streaming ``/query`` (API-02).
 
-    It waits Shepherd's default time, not ``parameters.timeout``: this is how
+    ``parameters.timeout`` can only lengthen its wait past Shepherd's default,
+    as it does the worker's budget (``task_deadline.query_budget``): this is how
     the ARAX UI calls, and the UI (as ARAX itself) means the time limit of each
     KP request by it, which ARAX applies in Expand (DEC-40).
     """
@@ -308,7 +309,11 @@ async def arax_stream_query(query: dict) -> Response:
     # ARAX streams with HTTP 200 whatever happens; the outcome is in the body
     return StreamingResponse(
         stream_query_progress(
-            query_id, response_id, logger, float(DEFAULT_SYNC_TIMEOUT), query
+            query_id,
+            response_id,
+            logger,
+            max(float(DEFAULT_SYNC_TIMEOUT), query_timeout(query)),
+            query,
         ),
         media_type="text/event-stream",
     )

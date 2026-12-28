@@ -452,6 +452,11 @@ def test_expand_options_come_from_additional_properties_and_query_options(
             },
             7,
         ),
+        ({"stream_progress": True, "parameters": {"timeout": "30"}}, 30),
+        ({"stream_progress": True, "parameters": {"timeout": "soon"}}, None),
+        ({"stream_progress": True, "parameters": {"timeout": True}}, None),
+        ({"stream_progress": True, "parameters": {"timeout": float("inf")}}, None),
+        ({"stream_progress": True, "parameters": {"timeout": None}}, None),
         ({"stream_progress": True, "parameters": {"timeout": 0}}, None),
         ({"stream_progress": True, "parameters": {"timeout": -1}}, None),
         # not streamed: TRAPI's time to wait for the whole Response

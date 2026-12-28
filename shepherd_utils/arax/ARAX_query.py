@@ -569,8 +569,12 @@ class ARAXQuery:
         #### A stream_progress query's parameters.timeout is the per-KP timeout (rounded up to whole seconds)
         if query.get('stream_progress') and response.envelope.parameters:
             timeout = response.envelope.parameters.get('timeout')
-            if timeout is not None and timeout > 0:
-                response.expand_settings.setdefault('kp_timeout', math.ceil(timeout))
+            try:
+                kp_timeout = 0 if isinstance(timeout, bool) else math.ceil(float(timeout))
+            except (TypeError, ValueError, OverflowError):  # none given, not a number, NaN or infinity
+                kp_timeout = 0
+            if kp_timeout > 0:
+                response.expand_settings.setdefault('kp_timeout', kp_timeout)
 
         #### If a submitter came in, reflect that back into the response
         if "callback" in query and query['callback'] is not None and query['callback'].startswith('http://localhost:8000/ars/'):
