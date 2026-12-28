@@ -391,20 +391,14 @@ def test_node_only_query_graph_is_rejected(outputs, case):
 def test_filters_run_on_support_graph_edges(outputs, case):
     """D-23 is fixed (upstream trapi2.0 2add4986): upstream 9485431 crashed on
     a support-graph edge without qedge_keys; the port gets past the filters.
-    wf_filter_kgraph_numeric then stops at D-20 (the ranker's KeyError on a
-    result binding an edge the KG filters removed), as upstream trapi2.0's
-    ranker would."""
+    wf_filter_kgraph_numeric ranks results that bind edges the KG filters
+    removed (RTX 7efb2b457; its ranker raised a KeyError before, D-20)."""
     upstream, port = outputs
     assert "has no attribute 'qedge_keys'" in upstream[case]["message"]
     rec = port[case]
     assert "qedge_keys" not in (rec["message"] or "")
-    if case == "wf_filter_kgraph_numeric":
-        assert rec["status"] == "ERROR"
-        assert "ranker.aggregate_scores_dmk" in rec["message"]
-        assert "KeyError" in rec["message"]
-    else:
-        assert rec["status"] == "OK", rec["message"]
-        assert rec["envelope"]["message"]["results"]
+    assert rec["status"] == "OK", rec["message"]
+    assert rec["envelope"]["message"]["results"]
 
 
 @pytest.mark.parametrize("case", EXCLUDE_SWEEP)

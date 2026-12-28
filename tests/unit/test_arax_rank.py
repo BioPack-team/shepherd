@@ -285,13 +285,15 @@ def test_empty_semmeddb_publications_raise_like_arax():
         arax_rank(envelope, logger)
 
 
-def test_dangling_edge_binding_raises_like_arax():
+def test_a_bound_edge_missing_from_the_kg_is_skipped_like_arax():
+    """RTX 7efb2b457: a KG filter can remove edges that results still bind."""
     envelope = golden_envelope()
     envelope["message"]["results"][0]["analyses"][0]["edge_bindings"]["e0"] = {
-        "ids": ["not-in-kg"]
+        "ids": ["not-in-kg", SEMMED_1]
     }
-    with pytest.raises(KeyError):
-        arax_rank(envelope, logger)
+    results = arax_rank(envelope, logger)["message"]["results"]
+    assert [r["essence"] for r in results] == ["drug 1", "drug 2", "drug 4", "drug 3"]
+    assert [r["analyses"][0]["score"] for r in results] == [1.0, 0.75, 0.5, 0.25]
 
 
 def test_result_with_an_empty_analyses_list_raises_like_arax():

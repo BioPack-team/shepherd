@@ -13,6 +13,8 @@
 #   - from upstream trapi2.0 (2f78aa95): the final KG cleanup passes
 #     apply_both_endpoints_rule=False, so a KG edge that no result or support graph references
 #     is dropped even when both its nodes are referenced (DEC-31)
+#   - from upstream master (7efb2b457): _prune_orphan_node_bindings ignores a bound edge that a KG
+#     filter removed from the KG (was a KeyError)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import os
 import sys
@@ -36,6 +38,7 @@ def _prune_orphan_node_bindings(node_bindings: dict, edge_bindings: dict, qnode_
     """
     node_keys_used_by_result_edges = {node_key for edge_binding in edge_bindings.values()
                                       for edge_key in edge_binding.ids
+                                      if edge_key in kg_edges  # a KG filter can remove edges results still bind
                                       for node_key in (kg_edges[edge_key].subject, kg_edges[edge_key].object)}
     for qnode_key in qnode_keys:
         node_binding = node_bindings.get(qnode_key)

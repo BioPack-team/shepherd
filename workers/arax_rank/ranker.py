@@ -27,14 +27,18 @@ recording a deviation in the baseline doc:
 - Attribute min/max stats use a falsy test, so a 0 is treated as unset.
 - An existing truthy ``confidence`` attribute overrides the computed one.
 - Errors propagate exactly where ARAX would raise (a missing analysis, a
-  dangling edge binding, publications normalizing a count of zero, ...).
+  publications list that normalizes a count of zero, ...).
 - Edge confidences are internal only. ARAX stores them as a non-model
   attribute that is never serialized, so they are not written to the KG here.
 
-One change follows upstream's ``trapi2.0`` branch rather than 9485431
-(b5d02852, #2904): TRAPI 2.0 forbids ``null`` in ``row_data``, so a missing
-score, essence or essence_category is written as ``""``
-(``_make_row_data_item``), as ARAX's ranker now does.
+Two changes follow later upstream commits rather than 9485431, as ARAX's
+ranker now does:
+
+- b5d02852, #2904: TRAPI 2.0 forbids ``null`` in ``row_data``, so a missing
+  score, essence or essence_category is written as ``""``
+  (``_make_row_data_item``).
+- 7efb2b457: a bound edge that is not in the KG (a KG filter can remove edges
+  that results still bind) is skipped, no longer a ``KeyError``.
 
 The one piece of ARAX's ``aggregate_scores_dmk`` not carried over is its
 ``QueryGraphInfo().assess(message)`` call, whose result ARAX discards (the
@@ -103,6 +107,8 @@ def _process_valid_edge_ids(
         # TRAPI 2.0: one EdgeBinding per qedge, its "ids" in the order of
         # ARAX's 1.x list of EdgeBinding objects
         for kg_edge_id in edge_info["edge_binding"]["ids"]:
+            if kg_edge_id not in edge_confidences:
+                continue
             edge_id = kg_edge_id.split(":", 2)[-1]
             if edge_id not in same_edge_ids:
                 same_edge_ids[edge_id] = []
