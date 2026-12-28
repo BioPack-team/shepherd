@@ -13,6 +13,10 @@ is made read-only as well.
 import os
 import sqlite3
 import stat
+import subprocess
+import sys
+from importlib import resources
+from pathlib import Path
 
 import pytest
 
@@ -21,6 +25,7 @@ from shepherd_utils.config import settings
 from shepherd_utils.data_download import (
     ARAX_AUTOCOMPLETE,
     ARAX_COHD,
+    ARAX_CURIE_TO_PMIDS,
     ARAX_EXPLAINABLE_DTD,
     arax_biolink_cache_path,
     arax_cache_path,
@@ -69,13 +74,15 @@ def dirs(read_only_dirs, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "arax_pathfinder_dbs_dir", pathfinder)
     monkeypatch.setattr(settings, "arax_cache_dir", str(tmp_path / "cache"))
     monkeypatch.setattr(settings, "arax_biolink_cache_dir", "")
-    yield arax, pathfinder
     for directory in (arax, pathfinder):
-        assert not [
-            name
-            for name in os.listdir(directory)
-            if name.endswith(("-shm", "-wal", "-journal"))
-        ], f"a reader wrote beside the databases in {directory}"
+        os.utime(directory, (0, 0))
+    yield arax, pathfinder
+    # A plain connect removes its -shm file when it closes, so looking for the file is
+    # not enough. Adding or removing any file changes the directory's modification time.
+    for directory in (arax, pathfinder):
+        assert (
+            os.stat(directory).st_mtime == 0
+        ), f"a reader wrote beside the databases in {directory}"
 
 
 def test_wal_database_in_a_read_only_directory_needs_the_read_only_open(dirs):
@@ -143,15 +150,14 @@ def test_cohd_index(dirs):
 
 
 def test_fisher_exact_test_reads_the_tier0_database(dirs):
-    from shepherd_utils.arax.util import connect_to_sqlite_read_only
+    from shepherd_utils.arax.Overlay.fisher_exact_test import ComputeFTEST
 
-    # ComputeFTEST opens self.sqlite_file_path through the helper; check the same file
     _, tier0 = arax_pathfinder_sqlite_paths()
-    con = connect_to_sqlite_read_only(tier0)
-    try:
-        assert con.execute("SELECT count(*) FROM neighbors").fetchone()[0] > 0
-    finally:
-        con.close()
+    fisher = ComputeFTEST.__new__(
+        ComputeFTEST
+    )  # skip the constructor's NodeSynonymizer
+    fisher.sqlite_file_path = tier0
+    assert fisher.size_of_given_type_in_KP("biolink:Drug") > 0
 
 
 def test_autocomplete_keeps_its_cache_out_of_the_database_directory(dirs, tmp_path):
@@ -180,6 +186,51 @@ def test_pathfinder_repositories(dirs):
     assert NodeDegreeRepo(tier0).get_node_degree("CHEBI:6801") > 0
 
 
+def test_xcrg_readers(dirs):
+    from xcrg import ngd, pmid
+
+    from shepherd_utils.arax.util import XCRG_SQLITE_READERS, use_read_only_sqlite
+
+    use_read_only_sqlite(*XCRG_SQLITE_READERS)
+    curie_ngd, _ = arax_pathfinder_sqlite_paths()
+    curie_to_pmids = arax_db_path(ARAX_CURIE_TO_PMIDS)
+    # xCRG keeps these connections open for the life of the process. It only logs a
+    # failed read, so query the connections directly.
+    ngd_connection = ngd.get_ngd_connection(Path(curie_ngd), reporter=None)
+    pmid_connection = pmid.get_pmid_connection(Path(curie_to_pmids), reporter=None)
+    assert ngd_connection.execute("SELECT count(*) FROM curie_ngd").fetchone()[0] > 0
+    assert (
+        pmid_connection.execute("SELECT count(*) FROM curie_to_pmids").fetchone()[0] > 0
+    )
+
+
+def test_every_third_party_sqlite_module_is_known():
+    """A new release can move its database code to another module, as xcrg did from
+    xcrg.runner. use_read_only_sqlite() would then change nothing and say nothing."""
+    from shepherd_utils.arax.util import PATHFINDER_SQLITE_READERS, XCRG_SQLITE_READERS
+
+    found = set()
+    for package in ("pathfinder", "xcrg"):
+        root = Path(str(resources.files(package)))
+        for path in root.rglob("*.py"):
+            if "sqlite3.connect(" in path.read_text(encoding="utf-8"):
+                found.add(".".join(path.relative_to(root.parent).with_suffix("").parts))
+    # xcrg.retriever writes to its own HTTP cache, so it has to keep the real sqlite3
+    assert found == {
+        *PATHFINDER_SQLITE_READERS,
+        *XCRG_SQLITE_READERS,
+        "xcrg.retriever",
+    }
+
+
+def test_pathfinder_worker_starts_without_xcrg():
+    """catrax-xcrg is not installed in the arax_pathfinder worker's image."""
+    code = (
+        "import sys; sys.modules['xcrg'] = None; import workers.arax_pathfinder.worker"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
 def test_read_only_stand_in_accepts_uri_connects(dirs):
     """xcrg opens its databases as file:...?mode=ro URIs."""
     from shepherd_utils.arax.util import _READ_ONLY_SQLITE3
@@ -204,3 +255,6 @@ def test_cache_dir_defaults_to_the_data_dir(monkeypatch):
     monkeypatch.setattr(settings, "arax_cache_dir", "/tmp/arax_cache")
     assert arax_cache_path() == "/tmp/arax_cache"
     assert arax_biolink_cache_path() == "/tmp/arax_cache/biolink"
+    monkeypatch.setattr(settings, "arax_biolink_cache_dir", "/data/biolink")
+    assert arax_cache_path() == "/tmp/arax_cache"
+    assert arax_biolink_cache_path() == "/data/biolink"
