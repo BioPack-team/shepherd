@@ -834,6 +834,10 @@ async def run_poll_loop(
     """
     poll_logger = logging.getLogger(f"shepherd.{stream}")
     inflight: set = set()
+    # The time before the first poll is not a broker outage: a worker that first
+    # downloads its data files can need longer than broker_unhealthy_exit_sec.
+    # Not in get_tasks, where each restart of the loop below would hide an outage.
+    broker_health.record_success()
     while True:
         try:
             async for task, parent_ctx, logger, limiter in get_tasks(
