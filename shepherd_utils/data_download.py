@@ -34,15 +34,22 @@ download, so production -- where the data is already mounted -- is
 unaffected.
 """
 
+import glob
 import logging
 import os
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from shepherd_utils.config import settings
+
+# The names of our temp files start with this, so that the cleanup in
+# _remove_stale_parts can't meet a file of another program.
+PART_PREFIX = "shepherd-download-"
+STALE_PART_SEC = 3600
 
 
 def _missing_files(target_dir: str, required_files: List[str]) -> List[str]:
@@ -212,6 +219,32 @@ def ensure_lmdb_dataset(
     logger.info(f"{name}: dataset ready in {target_dir}.")
 
 
+def _remove_stale_parts(target_dir: str, logger: logging.Logger) -> None:
+    """Delete the temp files that killed downloads left in ``target_dir``.
+
+    A worker that is stopped during a download (``docker stop``, out of memory)
+    can't clean up, and the next download starts a new temp file. So each such
+    stop would keep up to 39 GB (ExplainableDTD) on the volume.
+
+    Another container can download into the same folder right now. Its file
+    changes all the time, because a download without new data for
+    ``dataset_download_timeout_sec`` fails. With that limit off, a download can
+    be silent for any time, so nothing is deleted.
+    """
+    timeout = float(settings.dataset_download_timeout_sec)
+    if timeout <= 0:
+        return
+    pattern = os.path.join(glob.escape(target_dir), f"{PART_PREFIX}*.part")
+    for part in glob.glob(pattern):
+        try:
+            if time.time() - os.path.getmtime(part) > STALE_PART_SEC + timeout:
+                os.remove(part)
+                logger.info(f"Removed {part}, left by an interrupted download.")
+        # The folder is mounted read-only, or another worker removed the file first
+        except OSError as e:
+            logger.warning(f"Could not remove {part}: {e}")
+
+
 def ensure_http_files_dataset(
     name: str,
     target_dir: str,
@@ -232,6 +265,7 @@ def ensure_http_files_dataset(
     """
     logger = logger or logging.getLogger("shepherd.data_download")
     required_files = list(file_sources.keys())
+    _remove_stale_parts(target_dir, logger)
 
     missing = _missing_files(target_dir, required_files)
     if not missing:
@@ -260,7 +294,9 @@ def ensure_http_files_dataset(
         # Download to a temp file in the same dir first, then atomically rename,
         # so a partial/interrupted transfer is never mistaken for a complete
         # file (same reasoning as the tar.gz download above).
-        tmp_fd, tmp_path = tempfile.mkstemp(suffix=".part", dir=target_dir)
+        tmp_fd, tmp_path = tempfile.mkstemp(
+            prefix=PART_PREFIX, suffix=".part", dir=target_dir
+        )
         os.close(tmp_fd)
         try:
             _download(url, tmp_path, logger)
