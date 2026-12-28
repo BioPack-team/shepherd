@@ -16,6 +16,7 @@ from pathfinder.telemetry import child_bootstrap, flush_child, inject_context
 
 from shepherd_utils.config import settings
 from shepherd_utils.cpu import resolve_pool_workers
+from shepherd_utils.arax.NodeSynonymizer.node_synonymizer import NodeSynonymizer
 from shepherd_utils.data_download import (
     arax_blocked_list_path,
     arax_pathfinder_sqlite_paths,
@@ -202,6 +203,14 @@ def parse_query_graph(qgraph):
 def execute_pathfinding(
     pinned_node_ids, pinned_node_keys, intermediate_categories, logger
 ):
+    # As ARAX's connect_nodes does: Retriever and the data files know a node by its
+    # preferred id only. An id the Node Normalizer doesn't know is searched as it came.
+    canonical = NodeSynonymizer().get_canonical_curies(pinned_node_ids)
+    pinned_node_ids = [
+        canonical[curie]["preferred_curie"] if canonical[curie] else curie
+        for curie in pinned_node_ids
+    ]
+
     blocked_curies, blocked_synonyms = get_blocked_list(logger)
 
     curie_ngd_path, node_degree_path = arax_pathfinder_sqlite_paths()

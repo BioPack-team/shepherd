@@ -343,6 +343,31 @@ def test_unanswerable_query_graph_raises(mocker, qgraph, expected):
     save.assert_not_called()
 
 
+def test_paths_are_searched_between_preferred_ids(mocker):
+    """Retriever and the data files know a node by its preferred id only."""
+    synonymizer = "shepherd_utils.arax.NodeSynonymizer.node_synonymizer.NodeSynonymizer"
+    mocker.patch(f"{synonymizer}.__init__", return_value=None)
+    mocker.patch(
+        f"{synonymizer}.get_canonical_curies",
+        return_value={"CHEBI:31690": {"preferred_curie": "CHEBI:45783"}, "X:1": None},
+    )
+    mocker.patch.object(pf_worker, "get_blocked_list", return_value=(set(), set()))
+    mocker.patch.object(pf_worker, "get_descendants", return_value=[])
+    pathfinder = mocker.patch.object(pf_worker, "Pathfinder").return_value
+    pathfinder.get_paths.return_value = (None, {}, {})
+
+    pf_worker.execute_pathfinding(
+        ["CHEBI:31690", "X:1"], ["n0", "n1"], ["biolink:Protein"], mocker.Mock()
+    )
+
+    assert pathfinder.get_paths.call_args.args[:4] == (
+        "CHEBI:45783",
+        "X:1",
+        "n0",
+        "n1",
+    )
+
+
 def test_search_failure_propagates_instead_of_saving_error_blob(mocker):
     """A failed search raises rather than persisting a non-TRAPI error blob.
 

@@ -5,3 +5,6 @@ httpx==0.28.1
 # shepherd's own otel deps (sdk, otlp exporter) already cover the rest of
 # catrax-pathfinder's optional [otel] extra.
 opentelemetry-instrumentation-requests==0.66b0
+# For shepherd_utils.arax.NodeSynonymizer. Its other imports (bmt, pandas,
+# requests) come with the first two packages.
+aiohttp

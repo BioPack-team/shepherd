@@ -692,8 +692,8 @@ These were found while comparing the native workers with upstream. **C-1 and
 C-2 affect results today** and are worth fixing whether or not the full port
 goes ahead.
 
-**Since the port:** C-2 and C-10 are fixed (DEC-8). C-1 and C-3 to C-6 remain in
-the `arax.pathfinder` worker, which answers TRAPI pathfinder queries; under DEC-7
+**Since the port:** C-2 and C-10 are fixed (DEC-8). C-1 and C-3 to C-5 remain in
+the `arax.pathfinder` worker (C-6 is fixed), which answers TRAPI pathfinder queries; under DEC-7
 they are not parity gaps and wait for the bug-fix pass. C-7 now only affects that
 worker. C-8, C-9 and C-11 concern Shepherd's own workflow steps, which ARAX
 queries no longer use (ARAX runs its own actions in-process). C-12 still applies.
@@ -705,7 +705,7 @@ queries no longer use (ARAX runs its own actions in-process). C-12 still applies
 | C-3 | `workers/arax_pathfinder/worker.py:163-170` | Source/destination come from qgraph node order, not `path.subject`/`path.object`. `pinned_node_keys` includes unpinned nodes. | The odd-hop BFS split is direction-sensitive, so results can differ. |
 | C-4 | `workers/arax_pathfinder` | `max_path_length` and `max_pathfinder_paths` from `query_options` are ignored (hard-coded 4/500). No 1–5 range check. | Missing options. |
 | C-5 | `workers/arax_pathfinder` | Zero paths return one result with `analyses=[]`; ARAX returns no results. | Output difference. |
-| C-6 | `workers/arax_pathfinder` | No NodeNorm canonicalization of the pinned curies. | Different start nodes for non-canonical input. |
+| C-6 (fixed) | `workers/arax_pathfinder` | No NodeNorm canonicalization of the pinned curies. | Different start nodes for non-canonical input. |
 | C-7 | `shepherd_utils/data_download.py:392` | The block list comes from GitHub `master` once and is never refreshed. ARAX uses its repo copy at the deployed commit. | Version drift. |
 | C-8 | `shepherd_utils/shared.py` (`filter_kgraph_orphans`) | No "both-endpoints" edge retention. Dangling results are not dropped. Partial rather than whole-aux-graph rejection. Handles `path_bindings` (ARAX does not). | KG contents differ from FRS-07. |
 | C-9 | `filter_kgraph_orphans` op vs ARAX WF-12 | ARAX's `filter_kgraph_orphans` workflow op means `remove_orphaned_nodes` (no incident edge, ignores results). Shepherd's means "prune to referenced". | Same op id, different semantics. |
