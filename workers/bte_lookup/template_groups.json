@@ -35,8 +35,7 @@
     "object": ["Gene", "Protein"],
     "templates": [
       "Chem-IncreaseAnotherGeneThatUpregs-Gene.json",
-      "Chem-DecreaseAnotherGeneThatDownregs-Gene.json",
-      "Chem-physically_interacts-GeneThatUpregs-Gene.json"
+      "Chem-DecreaseAnotherGeneThatDownregs-Gene.json"
     ]
   },
   {
@@ -56,8 +55,7 @@
     "object": ["Gene", "Protein"],
     "templates": [
       "Chem-IncreaseAnotherGeneThatDownregs-Gene.json",
-      "Chem-DecreaseAnotherGeneThatUpregs-Gene.json",
-      "Chem-physically_interacts-GeneThatDownregs-Gene.json"
+      "Chem-DecreaseAnotherGeneThatUpregs-Gene.json"
     ]
   }
 ]

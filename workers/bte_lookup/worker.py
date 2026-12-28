@@ -29,6 +29,16 @@ STREAM = "bte.lookup"
 GROUP = "consumer"
 CONSUMER = str(uuid.uuid4())[:8]
 TASK_LIMIT = 100
+# Key an expanded message carries to say which template it came from, popped
+# off again in ``bte_lookup`` before anything is submitted (never sent to the
+# retrieval service). An inferred query fans out to the direct lookup plus one
+# message per matched template; when one of them comes back huge or slow, this
+# is what lets the logs name it. A side channel on the message rather than a
+# second return value because ``expand_bte_query`` is a documented list of
+# TRAPI messages.
+TEMPLATE_KEY = "_shepherd_template"
+# What the un-templated, direct version of the inferred query is called.
+DIRECT_LABEL = "direct"
 tracer = setup_tracer(STREAM)
 LOGGER = get_worker_logger(STREAM)
 
@@ -104,7 +114,10 @@ async def bte_lookup(task, logger: logging.Logger):
     else:
         lookups = expand_bte_query(message, logger)
         logger.info(f"Expanded to {len(lookups)} messages")
-    await submit_lookups(lookups, query_id, "bte", logger, span_name=STREAM)
+    labels = [lookup.pop(TEMPLATE_KEY, None) for lookup in lookups]
+    await submit_lookups(
+        lookups, query_id, "bte", logger, span_name=STREAM, labels=labels
+    )
 
     # this worker might have a timeout set for if the lookups don't finish within a certain
     # amount of time
@@ -284,6 +297,7 @@ def fill_templates(
         message["parameters"] = query_body["parameters"]
         message["workflow"] = [{"id": "lookup"}]
         message["submitter"] = query_body["submitter"]
+        message[TEMPLATE_KEY] = path.stem
         filled_templates.append(message)
 
     return filled_templates
@@ -335,6 +349,7 @@ def expand_bte_query(query_dict: dict[str, Any], logger: logging.Logger) -> list
             "message": {"query_graph": query_graph},
             "parameters": query_dict["parameters"],
             "submitter": query_dict["submitter"],
+            TEMPLATE_KEY: DIRECT_LABEL,
         }
     ]
     expanded_queries.extend(filled_templates)
