@@ -114,7 +114,8 @@ def get_descendants(category: str):
 
 
 def rehydrate(kg, rehydrate_url, logger):
-    """POST the knowledge graph to the retriever and return the rehydrated one.
+    """POST the knowledge graph to the retriever. Returns the rehydrated one and
+    the ``data_release_versions`` of the retriever's answer.
 
     Synchronous because it runs inside the process-pool child alongside the
     pathfinding, so the (potentially very large) knowledge graph never has to
@@ -131,7 +132,10 @@ def rehydrate(kg, rehydrate_url, logger):
         with httpx.Client(timeout=REHYDRATE_TIMEOUT_SEC) as client:
             res = client.post(rehydrate_url, headers=headers, json=payload)
         res.raise_for_status()
-        return res.json()["message"]["knowledge_graph"]
+        answer = res.json()
+        return answer["message"]["knowledge_graph"], (
+            answer.get("data_release_versions") or {}
+        )
 
     except httpx.HTTPStatusError as http_err:
         logger.error(f"HTTP error occurred: {http_err}")
@@ -351,7 +355,7 @@ def _arax_pathfinder_task(
         )
         with tracer.start_as_current_span("arax_pathfinder.rehydrate"):
             logger.info("Rehydrating knowledge graph with retriever")
-            knowledge_graph = rehydrate(
+            knowledge_graph, retriever_versions = rehydrate(
                 knowledge_graph, settings.kg_rehydrate_url, logger
             )
     except Exception as e:
@@ -378,6 +382,11 @@ def _arax_pathfinder_task(
         else:
             message["message"].pop("auxiliary_graphs", None)
         message["message"]["results"] = res
+        # As ARAX's connect does: its own databases' release and Retriever's
+        message["data_release_versions"] = {
+            "infores:arax": settings.arax_tier_version,
+            **retriever_versions,
+        }
 
         message = add_shepherd_arax_to_edge_sources(message)
 

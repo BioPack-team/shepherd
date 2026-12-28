@@ -139,7 +139,10 @@ def test_pathfinder_task_searches_rehydrates_and_saves(mocker):
     )
     rehydrate = mocker.patch(
         "workers.arax_pathfinder.worker.rehydrate",
-        return_value=copy.deepcopy(REHYDRATED_KG),
+        return_value=(
+            copy.deepcopy(REHYDRATED_KG),
+            {"infores:dogpark-tier0": "1.0.2"},
+        ),
     )
     save = mocker.patch("workers.arax_pathfinder.worker.save_response_sync")
 
@@ -183,6 +186,10 @@ def test_pathfinder_task_searches_rehydrates_and_saves(mocker):
     }
     Message.from_dict(message["message"])
     check_undelivered_response(message)
+    assert message["data_release_versions"] == {
+        "infores:arax": pf_worker.settings.arax_tier_version,
+        "infores:dogpark-tier0": "1.0.2",
+    }
     # Defaults are filled in on the message that gets saved.
     assert message["parameters"]["tiers"] == [0]
 
@@ -194,7 +201,7 @@ def test_pathfinder_task_saves_empty_graphs_when_no_paths_found(mocker):
         "workers.arax_pathfinder.worker.execute_pathfinding",
         return_value=(None, None, None),
     )
-    mocker.patch("workers.arax_pathfinder.worker.rehydrate", return_value=None)
+    mocker.patch("workers.arax_pathfinder.worker.rehydrate", return_value=(None, {}))
     save = mocker.patch("workers.arax_pathfinder.worker.save_response_sync")
 
     pf_worker.arax_pathfinder_task("query-2", "resp-2", {}, logging.INFO)
@@ -239,7 +246,10 @@ def test_kg_without_edges_is_saved_with_an_empty_edges_map(mocker):
     )
     mocker.patch(
         "workers.arax_pathfinder.worker.rehydrate",
-        return_value={"nodes": {"MONDO:0005148": {"categories": ["biolink:Disease"]}}},
+        return_value=(
+            {"nodes": {"MONDO:0005148": {"categories": ["biolink:Disease"]}}},
+            {},
+        ),
     )
     save = mocker.patch("workers.arax_pathfinder.worker.save_response_sync")
 
@@ -350,6 +360,19 @@ def test_search_failure_propagates_instead_of_saving_error_blob(mocker):
         pf_worker.arax_pathfinder_task("query-4", "resp-4", {}, logging.INFO)
 
     save.assert_not_called()
+
+
+@pytest.mark.parametrize("versions", [{"infores:dogpark-tier0": "1.0.2"}, None])
+def test_rehydrate_returns_the_graph_and_retrievers_data_versions(mocker, versions):
+    client = mocker.patch("workers.arax_pathfinder.worker.httpx.Client")
+    client.return_value.__enter__.return_value.post.return_value.json.return_value = {
+        "message": {"knowledge_graph": REHYDRATED_KG},
+        "data_release_versions": versions,
+    }
+    assert pf_worker.rehydrate({}, "http://retriever.test/rehydrate", logging) == (
+        REHYDRATED_KG,
+        versions or {},
+    )
 
 
 def test_rehydrate_failure_propagates(mocker):

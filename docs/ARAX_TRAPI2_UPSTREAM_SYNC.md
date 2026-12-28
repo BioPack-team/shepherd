@@ -422,7 +422,8 @@ The item numbers go on from section 2.
 51. **`data_release_versions` from the KPs** (9e2320ff2). The versions Retriever and
     xCRG report (e.g. `translator_kg`) are added to ARAX's own in the envelope, from
     Expand, Connect and the cached Connect answers. ARAX's own schema and Biolink
-    version stay when xCRG reports none.
+    version stay when xCRG reports none. Shepherd only: the `arax_pathfinder` worker adds
+    ARAX's and Retriever's too, as Connect does.
 52. **Results that bind a removed edge** (7efb2b457). Both rankers and the
     ResultTransformer skip a bound edge that a `filter_kgraph_*` step took out of the
     KG, where they raised `KeyError`. This fixes the second part of D-20 and shows D-31.
