@@ -536,31 +536,61 @@ def test_node_only_query_graph_is_rejected():
     assert response.http_status == 501
 
 
-def test_obsolete_qnode_set_properties_are_rejected():
-    """DEC-24 (upstream trapi2.0): a TRAPI qnode's is_set / set_id are 1.x;
-    ARAX answers UnknownQNodeProperty with the 2.0 replacement."""
+def _query_with_qnode(n1):
+    """ARAX's response to a one-hop query whose second qnode is ``n1``."""
     from shepherd_utils.arax.ARAX_query import ARAXQuery
 
-    for prop, value, hint in (
-        ("is_set", True, "'set_interpretation': 'COLLATE'"),
-        ("set_id", "uuid:1", "'member_ids'"),
-    ):
-        araxq = ARAXQuery()
-        araxq.query(
-            {
-                "message": {
-                    "query_graph": {
-                        "nodes": {"n0": {"ids": ["CHEBI:1"]}, "n1": {prop: value}},
-                        "edges": {"e0": {"subject": "n0", "object": "n1"}},
-                    }
-                },
-                "operations": {"actions": ["return(message=true, store=false)"]},
-            }
-        )
-        response = araxq.response
-        assert response.status == "ERROR"
-        assert response.error_code == "UnknownQNodeProperty"
-        assert hint in response.message
+    araxq = ARAXQuery()
+    araxq.query(
+        {
+            "message": {
+                "query_graph": {
+                    "nodes": {"n0": {"ids": ["CHEBI:1"]}, "n1": n1},
+                    "edges": {"e0": {"subject": "n0", "object": "n1"}},
+                }
+            },
+            "operations": {"actions": ["return(message=true, store=false)"]},
+        }
+    )
+    return araxq.response
+
+
+@pytest.mark.parametrize(
+    "n1,hint",
+    [
+        ({"set_id": "uuid:1"}, "'member_ids'"),
+        # is_set (DEC-39) is read only as a boolean that agrees with the 2.0 field
+        ({"is_set": "true"}, "'set_interpretation': 'COLLATE'"),
+        (
+            {"is_set": True, "set_interpretation": "BATCH"},
+            "'set_interpretation': 'COLLATE'",
+        ),
+    ],
+)
+def test_obsolete_qnode_set_properties_are_rejected(n1, hint):
+    """DEC-24 (upstream trapi2.0): a TRAPI qnode's 1.x set properties are
+    UnknownQNodeProperty, with the 2.0 replacement in the message."""
+    response = _query_with_qnode(n1)
+    assert response.status == "ERROR"
+    assert response.error_code == "UnknownQNodeProperty"
+    assert hint in response.message
+
+
+@pytest.mark.parametrize(
+    "n1,set_interpretation",
+    [
+        ({"is_set": False}, None),
+        ({"is_set": True}, "COLLATE"),
+        ({"is_set": True, "set_interpretation": "COLLATE"}, "COLLATE"),
+        ({"is_set": False, "set_interpretation": "COLLATE"}, "COLLATE"),
+    ],
+)
+def test_is_set_from_the_uis_graph_editor_is_read(n1, set_interpretation):
+    """DEC-39: ARAX's UI puts is_set on every node of its graph editor."""
+    response = _query_with_qnode({"categories": ["biolink:Disease"], **n1})
+    assert response.status == "OK", response.show()
+    qnode = response.envelope.message.query_graph.nodes["n1"]
+    assert qnode.set_interpretation == set_interpretation
 
 
 def test_one_node_template_is_an_unsupported_graph():

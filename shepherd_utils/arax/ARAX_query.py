@@ -27,6 +27,8 @@
 #     query_tracker_reset(), limit_message() and stringify_dict() (no callers)
 #   - from upstream trapi2.0 (9782bf6a, 07195cce): a qnode's is_set / set_id are obsolete
 #     (UnknownQNodeProperty, with a migration hint); sets are set_interpretation COLLATE (DEC-24)
+#   - ARAX's UI still sends is_set, so is_set false is dropped and is_set true is read as COLLATE;
+#     upstream's API drops both without a word (DEC-39)
 #   - from upstream trapi2.0 (07195cce; DEC-26): a qedge's relation, predicate,
 #     attribute_constraints and qualifier_constraints are obsolete (UnknownQEdgeProperty, with
 #     a migration hint). A qnode's name stays accepted and resolved (D-25), unlike upstream
@@ -760,6 +762,15 @@ class ARAXQuery:
                                       'attribute_constraints': "use 'constraints.attributes' instead",
                                       'qualifier_constraints': "use 'constraints.qualifiers' instead",
                                       'relation': "it was removed from the TRAPI QEdge schema" }
+
+        #### Shepherd (DEC-39): ARAX's UI puts the 1.x is_set on every node of its graph editor. False is the
+        #### default, so it is dropped; true is what 2.0 calls COLLATE. Any other is_set is an error below
+        for qnode in message['query_graph']['nodes'].values():
+            if qnode.get('is_set') is False:
+                del qnode['is_set']
+            elif qnode.get('is_set') is True and qnode.get('set_interpretation') in (None, 'COLLATE'):
+                del qnode['is_set']
+                qnode['set_interpretation'] = 'COLLATE'
 
         #### Loop through nodes checking the attributes
         for id,qnode in message['query_graph']['nodes'].items():
