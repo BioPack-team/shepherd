@@ -20,6 +20,11 @@ are drawn with a skew, so popular chemicals show up in many rules.
     python gen_messages.py --out out/default              # 11 callbacks
     python gen_messages.py --results 4000 --rule-key contraindicated_for
 
+The generated edges carry little (about 0.6 KB each; 2-3 KB in the ARAX
+responses under ``scripts/responses``). ``--attributes-from RESPONSE.json``
+adds a real edge's or node's attributes to each generated one, the same ones
+wherever that edge or node appears, so payload sizes are realistic.
+
 Writes ``query.json.zst``, ``response.json.zst`` (the stored response before
 any merge: the query's message) and ``cb_000.json.zst``... into ``--out``,
 zstd-compressed orjson as Shepherd stores them, and a ``manifest.json``.
@@ -91,8 +96,10 @@ class World:
     """The shared knowledge every callback draws from, so overlaps are real:
     the same statement always has the same edge id and the same content."""
 
-    def __init__(self, rnd: random.Random, n_chems: int, n_genes: int):
+    def __init__(self, rnd: random.Random, n_chems: int, n_genes: int, real=None):
         self.rnd = rnd
+        # Attribute lists of a real response's edges and nodes, or None.
+        self.real_edges, self.real_nodes = real or (None, None)
         self.chems = [f"CHEBI:{100000 + i}" for i in range(n_chems)]
         self.genes = [f"NCBIGene:{1000 + i}" for i in range(n_genes)]
         self.node_cache: dict = {}
@@ -126,6 +133,8 @@ class World:
                 "synonyms": [f"synonym {k} of {nid}" for k in range(r.randint(0, 10))],
                 "info": r.choice(["infores:ubergraph", "infores:node-normalizer"]),
             }
+            if self.real_nodes:
+                base["real"] = r.choice(self.real_nodes)
             self.node_cache[nid] = base
         attrs = [
             {
@@ -143,6 +152,7 @@ class World:
                     "attribute_source": base["info"],
                 }
             )
+        attrs.extend(base.get("real", ()))
         return {
             "name": base["name"],
             "categories": list(base["categories"]),
@@ -173,6 +183,8 @@ class World:
                         "attribute_source": primary,
                     }
                 )
+            if self.real_edges:
+                attrs.extend(r.choice(self.real_edges))
             body = {
                 "subject": s,
                 "object": o,
@@ -196,6 +208,26 @@ class World:
             self.edge_cache[key] = cached
         # A fresh copy per callback: callbacks are separate documents.
         return cached[0], orjson.loads(orjson.dumps(cached[1]))
+
+
+def real_attributes(path: Path):
+    """The attribute lists of a real response's edges and of its nodes.
+
+    ``biolink:support_graphs`` is left out: it names aux graphs the generated
+    callbacks don't have, and marks an edge as one Shepherd inferred.
+    """
+    kgraph = json.loads(path.read_text())["message"]["knowledge_graph"]
+    return tuple(
+        [
+            [
+                a
+                for a in entry.get("attributes") or []
+                if a.get("attribute_type_id") != "biolink:support_graphs"
+            ]
+            for entry in kgraph[kind].values()
+        ]
+        for kind in ("edges", "nodes")
+    )
 
 
 def original_query():
@@ -307,10 +339,20 @@ def main():
     ap.add_argument("--chems", type=int, default=6000)
     ap.add_argument("--genes", type=int, default=3000)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument(
+        "--attributes-from",
+        type=Path,
+        help="a real TRAPI response whose edge and node attributes to add",
+    )
     args = ap.parse_args()
 
     rnd = random.Random(args.seed)
-    world = World(rnd, args.chems, args.genes)
+    world = World(
+        rnd,
+        args.chems,
+        args.genes,
+        real_attributes(args.attributes_from) if args.attributes_from else None,
+    )
     args.out.mkdir(parents=True, exist_ok=True)
     for old in args.out.glob("cb_*.json.zst"):
         old.unlink()

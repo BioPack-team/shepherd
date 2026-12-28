@@ -153,6 +153,33 @@ pays that once per pool child. Rust starts at about 13 MB. mimalloc keeps
 memory it has freed. With the system allocator, rust-typed peaks at 295 MB
 (default, `all`) against Python's 391 MB.
 
+## With realistic payloads (2026-12-28)
+
+The generated edges are about 0.6 KB each. Edges in the ARAX responses under
+`scripts/responses` average 2-3 KB. `gen_messages.py --attributes-from` gives
+each generated edge and node a real one's attributes (same 11 callbacks and
+results, 152 MB instead of 49 MB). `worker_pass.py` then times the pool
+entrypoint itself against a Redis, on the images' Python (3.12), in ms:
+
+| payloads | schedule | load | merge | save | free | total |
+|---|---|---|---|---|---|---|
+| real | `all` | 998 | 996 | 307 | 301 | 2,592 |
+| real | `each` | 4,144 | 1,682 | 1,662 | 1,054 | 8,532 |
+| light | `all` | 402 | 705 | 166 | 139 | 1,409 |
+| light | `each` | 1,631 | 1,314 | 763 | 454 | 4,161 |
+
+- **Repeated passes cost more than anything else.** One callback per pass takes
+  about 3.3x the CPU of one pass for the whole query. By pass 11, folding in a
+  14 MB callback takes 1.27 s; it took 0.15 s in pass 2 (`python_merge.py`). The difference is
+  loading, re-merging and rewriting what was already merged.
+- **Bytes come next.** The same results with light payloads take about half the
+  time, because loading and saving are most of a pass.
+- **Little is left in the merge's own Python.** Skipping
+  `combine_unique_dicts` for identical lists saves about 4% of a one-pass
+  query. Making glibc keep freed memory saves about 6%, for a third more
+  memory.
+- Redis itself is about 2-4% of the time.
+
 ## What this says
 
 **Most of today's time is Python overhead that Python can remove.**
@@ -232,6 +259,16 @@ python gen_messages.py --out out/contra --rule-key contraindicated_for
 SCHEDULES="all 4,5,5,5,5,5,5" ./run.sh out/contra
 ```
 
+With realistic payloads, through the real entrypoint (it empties the Redis it
+is given):
+
+```sh
+python gen_messages.py --out out/real --attributes-from \
+    ../../scripts/responses/arax-dev/MONDO_0007186_response_1.json
+redis-server --port 6399 --save '' --requirepass supersecretpassword &
+REDIS_HOST=127.0.0.1 REDIS_PORT=6399 python worker_pass.py out/real
+```
+
 It needs Python with Shepherd's dependencies (`python_merge.py` imports the
 worker) and a Rust toolchain. Outputs go to `<workload>/runs/`.
 
@@ -253,6 +290,7 @@ Files:
 
 - `gen_messages.py`: the synthetic workload.
 - `python_merge.py`: the worker's merge, pass by pass.
+- `worker_pass.py`: the worker's pool entrypoint against a throwaway Redis.
 - `rust/`: the Rust runner, with `merge.rs` (value), `typed.rs` (typed) and
   `canon.rs` (canonical hash).
 - `compare.py`: timing tables and the merged-response check.
