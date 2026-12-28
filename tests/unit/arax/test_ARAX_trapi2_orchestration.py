@@ -368,6 +368,24 @@ def test_connect_knodes_translation():
     ]
 
 
+def test_connect_knodes_counts_an_empty_category_list_as_none():
+    """Upstream master (7efb2b457): no Fisher's exact test for such a qnode."""
+    from shepherd_utils.arax.ARAX_response import ARAXResponse
+    from shepherd_utils.arax.operation_to_ARAXi import WorkflowToARAXi
+
+    query_graph = {
+        "nodes": {
+            "a": {"ids": ["CHEBI:1"], "categories": []},
+            "b": {"categories": ["biolink:Gene"]},
+        },
+        "edges": {"e0": {"subject": "a", "object": "b"}},
+    }
+    araxi = WorkflowToARAXi().translate(
+        [{"id": "overlay_connect_knodes"}], query_graph, ARAXResponse()
+    )
+    assert [step for step in araxi if "fisher" in step] == []
+
+
 def test_a_null_operations_beside_a_workflow_is_an_absent_one(monkeypatch):
     from shepherd_utils.arax.ARAX_query import ARAXQuery
 
