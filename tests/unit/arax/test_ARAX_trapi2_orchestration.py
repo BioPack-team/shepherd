@@ -421,6 +421,31 @@ def test_expand_options_come_from_additional_properties_and_query_options(
     assert "additional_properties" not in envelope
 
 
+def test_expand_options_reach_a_plan_without_a_message(monkeypatch):
+    """Such a plan starts a new envelope, which used to lose them."""
+    from shepherd_utils.arax import ARAX_query
+
+    seen = []
+
+    def apply(self, response, parameters, mode=None):
+        seen.append(dict(parameters))
+        return response
+
+    monkeypatch.setattr(ARAX_query.ARAXExpander, "apply", apply)
+    response = _run(
+        {
+            "operations": {"actions": ["expand()", "return(store=false)"]},
+            "additional_properties": {"kp_timeout": 7, "prune_threshold": 20},
+            "return_minimal_metadata": True,
+        }
+    )
+    assert response.status == "OK", response.show()
+    (parameters,) = seen
+    assert parameters["kp_timeout"] == 7
+    assert parameters["prune_threshold"] == 20
+    assert parameters["return_minimal_metadata"] is True
+
+
 @pytest.mark.parametrize(
     "extra",
     [

@@ -60,6 +60,9 @@
 #     code (upstream 9485431 reported UnhandledError), a null `operations` beside a workflow is an absent
 #     one, and the Response echoes the workflow. Here `operations` is always a dict or null (upstream's can
 #     be a model), and the echo is the query's own list, not a list of ResponseWorkflowInner models
+#   - from upstream master (7efb2b457): Expand's settings (kp_timeout, prune_threshold,
+#     return_minimal_metadata) are kept on response.expand_settings, because a plan without an input
+#     message starts a new envelope, which has no additional_properties
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import copy
 import sys
@@ -558,6 +561,9 @@ class ARAXQuery:
         if isinstance(query.get('additional_properties'), dict):
             response.envelope.additional_properties.update(query['additional_properties'])
 
+        #### Settings that Expand reads. Kept off the envelope: a plan with no input message starts a new one
+        response.expand_settings = dict(response.envelope.additional_properties)
+
         #### If a submitter came in, reflect that back into the response
         if "callback" in query and query['callback'] is not None and query['callback'].startswith('http://localhost:8000/ars/'):
             response.envelope.submitter = 'ARS'
@@ -1052,10 +1058,9 @@ class ARAXQuery:
                         messenger.add_qpath(response,action['parameters'])
 
                     elif action['command'] == 'expand':
-                        additional_properties = getattr(response.envelope, 'additional_properties', None)
-                        self.inject_int_value_into_parameters('kp_timeout', additional_properties, action['parameters'], 'UserTimeoutNotInt')
-                        self.inject_int_value_into_parameters('prune_threshold', additional_properties, action['parameters'], 'PruneThresholdNotInt')
-                        self.inject_boolean_value_into_parameters('return_minimal_metadata', additional_properties, action['parameters'], 'InternalError')
+                        self.inject_int_value_into_parameters('kp_timeout', response.expand_settings, action['parameters'], 'UserTimeoutNotInt')
+                        self.inject_int_value_into_parameters('prune_threshold', response.expand_settings, action['parameters'], 'PruneThresholdNotInt')
+                        self.inject_boolean_value_into_parameters('return_minimal_metadata', response.expand_settings, action['parameters'], 'InternalError')
                         if response.status == 'ERROR':
                             if mode == 'asynchronous':
                                 self.send_to_callback(callback, response)
