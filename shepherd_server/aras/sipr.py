@@ -13,7 +13,7 @@ from shepherd_server.base_routes import (
 )
 from shepherd_server.openapi import set_open_api_schema
 
-SIPR = FastAPI(title="Shepherd SIPR")
+SIPR = FastAPI(title="Shepherd SIPR", telemetry={"tracing": False})
 
 
 @SIPR.post("/query", openapi_extra=query_openapi_extra())

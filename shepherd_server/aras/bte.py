@@ -14,7 +14,7 @@ from shepherd_server.base_routes import (
 )
 from shepherd_server.openapi import set_open_api_schema
 
-BTE = FastAPI(title="Shepherd BTE")
+BTE = FastAPI(title="Shepherd BTE", telemetry={"tracing": False})
 
 
 @BTE.post("/query", openapi_extra=query_openapi_extra())

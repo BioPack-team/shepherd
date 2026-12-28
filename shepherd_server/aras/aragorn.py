@@ -14,7 +14,7 @@ from shepherd_server.base_routes import (
 )
 from shepherd_server.openapi import set_open_api_schema
 
-ARAGORN = FastAPI(title="Shepherd Aragorn")
+ARAGORN = FastAPI(title="Shepherd Aragorn", telemetry={"tracing": False})
 
 
 @ARAGORN.post("/query", openapi_extra=query_openapi_extra())

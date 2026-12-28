@@ -66,6 +66,10 @@ APP = FastAPI(
 
 APP.include_router(base_router, prefix="")
 
+# Each of these is created with telemetry={"tracing": False}. FastAPI 0.142 and
+# later trace requests themselves. They leave APP to FastAPIInstrumentor (below)
+# but not a mounted app, so its requests would get a second server span. Older
+# versions ignore the argument.
 APP.mount("/aragorn", ARAGORN)
 APP.mount("/arax", ARAX)
 # The Translator ARS surface (hosted port of NCATSTranslator/Relay)

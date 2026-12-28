@@ -62,7 +62,7 @@ from shepherd_utils.process_pool import ProcessPoolManager
 from shepherd_utils.db import get_logs, get_message, get_query_state
 from shepherd_utils.trapi import TRAPIRequestError, finalize_response, validate_query
 
-ARAX = FastAPI(title="Shepherd ARAX")
+ARAX = FastAPI(title="Shepherd ARAX", telemetry={"tracing": False})
 
 # How often the streaming endpoint looks for new progress lines (ARAX's own
 # stream loop sleeps 0.2 s between checks)
