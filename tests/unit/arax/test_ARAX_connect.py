@@ -93,6 +93,7 @@ class FakeHTTPResponse:
 
     def json(self):
         return {
+            "data_release_versions": {"translator_kg": "1.0.2"},
             "message": {
                 "knowledge_graph": {
                     "nodes": {
@@ -115,7 +116,7 @@ class FakeHTTPResponse:
                         }
                     },
                 }
-            }
+            },
         }
 
 
@@ -166,6 +167,8 @@ def test_connect_nodes_uses_shepherds_pathfinder_setup(pathfinder):
     assert url == REHYDRATE
     assert kwargs["json"]["parameters"] == {"rehydrate": True, "tier": 0}
     assert kwargs["json"]["submitter"] == f"arax-pathfinder@{config.maturity}"
+    # RTX 9e2320ff2: the rehydrate answer's data release joins ARAX's own
+    assert response.envelope.data_release_versions["translator_kg"] == "1.0.2"
 
     message = response.envelope.message
     (result,) = message.results
@@ -380,6 +383,7 @@ def xcrg(monkeypatch):
         return {
             "schema_version": "2.0.0",
             "biolink_version": "4.2.5",
+            "data_release_versions": {"translator_kg": "1.0.2"},
             "message": {
                 "query_graph": query["message"]["query_graph"],
                 "knowledge_graph": {"nodes": {}, "edges": {}},
@@ -438,6 +442,24 @@ def test_xcrg_result_is_read_back_from_the_cache(xcrg, arax_kp_cache_store):
     assert second.total_results_count == 2
     assert len(second.envelope.message.results) == 2
     assert _cached_kp_curies(arax_kp_cache_store) == ["xCRG"]
+    # RTX 9e2320ff2: ARAX's data releases and the answer's, fresh and cached
+    versions = {"infores:arax": settings.arax_tier_version, "translator_kg": "1.0.2"}
+    assert first.envelope.data_release_versions == versions
+    assert second.envelope.data_release_versions == versions
+
+
+def test_xcrg_answer_without_versions_keeps_araxs(monkeypatch):
+    """RTX 9e2320ff2: TRAPI 2.0 requires a schema_version."""
+    monkeypatch.setattr(
+        connect_module.xcrg,
+        "run_query",
+        lambda query, config, reporter: {"message": query["message"]},
+    )
+    response = _response(XCRG_QG)
+    ARAXConnect().apply(response, {"action": "xcrg"})
+    assert response.status == "OK", response.show()
+    assert response.envelope.schema_version == "2.0.0"
+    assert response.envelope.biolink_version == "4.4.4"
 
 
 def test_xcrg_bypass_cache_runs_it_again(xcrg):

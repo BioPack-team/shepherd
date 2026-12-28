@@ -20,6 +20,9 @@ test_ARAX_messenger.py::test_add_qnode_type
 test_ARAX_messenger.py::test_add_qpath
 test_ARAX_messenger.py::test_create_message_basic
 test_ARAX_messenger.py::test_create_message_node_edge_types
+test_ARAX_messenger.py::test_merge_data_release_versions_forwards_upstream
+test_ARAX_messenger.py::test_merge_data_release_versions_ignores_missing_or_bad_input
+test_ARAX_messenger.py::test_merge_data_release_versions_joins_distinct_versions
 test_ARAX_resultify.py::test01
 test_ARAX_resultify.py::test02
 test_ARAX_resultify.py::test03

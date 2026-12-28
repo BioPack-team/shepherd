@@ -5,6 +5,7 @@ test_expand_parity.py and test_query_parity.py."""
 import pytest
 
 from shepherd_utils.arax.ARAX_expander import ARAXExpander
+from shepherd_utils.arax.ARAX_messenger import ARAXMessenger
 from shepherd_utils.arax.ARAX_response import ARAXResponse
 from shepherd_utils.arax.Expand import expand_utilities as eu
 from shepherd_utils.arax.Expand.expand_utilities import QGOrganizedKnowledgeGraph
@@ -195,6 +196,7 @@ def test_aux_graphs_follow_rekeyed_bound_edges():
     }
     node = {"categories": ["biolink:NamedThing"]}
     response = {
+        "data_release_versions": {"translator_kg": "1.0.2"},
         "message": {
             "query_graph": {
                 "nodes": {"n0": {"ids": ["A:1"]}, "n1": {}},
@@ -219,11 +221,13 @@ def test_aux_graphs_follow_rekeyed_bound_edges():
                 }
             ],
             "auxiliary_graphs": {"aux": {"edges": ["bound", "support"]}},
-        }
+        },
     }
     qg = QueryGraph.from_dict(response["message"]["query_graph"])
+    log = ARAXResponse()
+    ARAXMessenger().create_envelope(log)
     querier = TRAPIQuerier(
-        response_object=ARAXResponse(),
+        response_object=log,
         kp_name="infores:retriever",
         user_specified_kp=False,
         kp_timeout=None,
@@ -233,6 +237,8 @@ def test_aux_graphs_follow_rekeyed_bound_edges():
     assert bound_key != "bound"
     assert aux_graphs["aux"].edges == [bound_key, "support"]
     assert set(answer_kg.unbound_edges) == {"support"}
+    # RTX 9e2320ff2: Retriever's data release is forwarded
+    assert log.envelope.data_release_versions["translator_kg"] == "1.0.2"
 
 
 def test_unbound_elements_do_not_overwrite_bound_ones():

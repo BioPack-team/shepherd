@@ -27,6 +27,7 @@
 #     YAML (arax_biolink_cache_path()), not a copy beside the code
 #   - from upstream trapi2.0 (2add4986): aux graphs that cite a bound edge are re-pointed at its re-keyed
 #     ARAX edge key (kp_to_arax_edge_keys in _load_kp_json_response)
+#   - from upstream master (9e2320ff2): Retriever's data_release_versions are added to ARAX's envelope
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import copy
 import json
@@ -653,6 +654,10 @@ class TRAPIQuerier:
             self.log.warning(f"{kp_curie}: No 'message' was included in the response. "
                              f"Response was: {json.dumps(json_response, indent=4)}")
             return answer_kg, None
+
+        # TRAPI 2.0: forward the KP's data_release_versions (e.g., Retriever's) into ARAX's response
+        ARAXMessenger.merge_data_release_versions(self.log.envelope,
+                                                  json_response.get("data_release_versions"))
 
         arax_message = ARAXMessenger().from_dict(message)
 

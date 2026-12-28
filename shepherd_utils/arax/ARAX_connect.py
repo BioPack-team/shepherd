@@ -33,6 +33,9 @@
 #   - from upstream trapi2.0 (01740b70): convert_to_trapi starts a missing KG as KnowledgeGraph(nodes={}, edges={})
 #     (not a dict) and tolerates its edges being None. Upstream's otel spans around get_paths / convert_to_trapi
 #     are not taken (shepherd_utils.arax_tracing instruments the HTTP calls)
+#   - from upstream master (9e2320ff2): an xCRG answer without a schema_version / biolink_version keeps ARAX's
+#     own (2.0 requires schema_version); the data_release_versions of xCRG's answer (cached or not) and of
+#     Retriever's rehydrate answer are added to the envelope's
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import json
 import logging
@@ -354,6 +357,8 @@ class ARAXConnect:
                 self.response.envelope.biolink_version = (
                     response_data.get("biolink_version") or self.response.envelope.biolink_version
                 )
+                ARAXMessenger.merge_data_release_versions(self.response.envelope,
+                                                          response_data.get("data_release_versions"))
                 self.response.data["xcrg_connect"] = True
                 self.response.total_results_count = len(response_data['message'].get("results") or [])
 
@@ -605,8 +610,15 @@ class ARAXConnect:
             return self.response
 
         self.response.envelope.message = ARAXMessenger().from_dict(xcrg_response["message"])
-        self.response.envelope.schema_version = xcrg_response.get("schema_version")
-        self.response.envelope.biolink_version = xcrg_response.get("biolink_version")
+        # Fall back to ARAX's own values: TRAPI 2.0 requires schema_version, so it must never become None
+        self.response.envelope.schema_version = (
+            xcrg_response.get("schema_version") or self.response.envelope.schema_version
+        )
+        self.response.envelope.biolink_version = (
+            xcrg_response.get("biolink_version") or self.response.envelope.biolink_version
+        )
+        ARAXMessenger.merge_data_release_versions(self.response.envelope,
+                                                  xcrg_response.get("data_release_versions"))
         self.response.total_results_count = len(xcrg_response["message"].get("results") or [])
         elapsed = round(time.time() - start)
         self.response.update_query_plan(
@@ -698,7 +710,11 @@ class ARAXConnect:
                 settings.kg_rehydrate_url, headers=headers, json=payload, timeout=30
             )
             res.raise_for_status()
-            return res.json()["message"]["knowledge_graph"]
+            rehydrate_response = res.json()
+            # TRAPI 2.0: forward Retriever's data_release_versions into ARAX's response
+            ARAXMessenger.merge_data_release_versions(self.response.envelope,
+                                                      rehydrate_response.get("data_release_versions"))
+            return rehydrate_response["message"]["knowledge_graph"]
 
         except requests.exceptions.HTTPError as http_err:
             self.response.error(f"HTTP error occurred: {http_err}")
