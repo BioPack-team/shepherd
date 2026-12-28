@@ -270,3 +270,36 @@ def test_get_support_graph_ids():
     ]
     assert eu.get_support_graph_ids(edge) == ["a", "b", "c"]
     assert eu.get_support_graph_ids(_edge()) == []
+
+
+@pytest.mark.parametrize(
+    "constraints",
+    [
+        None,
+        {"qualifiers": [{"biolink:object_direction_qualifier": "increased"}]},
+    ],
+)
+def test_inferred_affects_is_left_to_the_normal_fill(constraints):
+    """RTXteam/RTX#2825: outside MVP2 there is no model for it, so Expand asks the
+    KPs. It used to call an infer action that ARAX no longer has."""
+    qedge = {
+        "subject": "n0",
+        "object": "n1",
+        "predicates": ["biolink:affects"],
+        "knowledge_type": "inferred",
+    }
+    if constraints:
+        qedge["constraints"] = constraints
+    qg = QueryGraph.from_dict(
+        {
+            "nodes": {
+                "n0": {"categories": ["biolink:SmallMolecule"]},
+                "n1": {"ids": ["NCBIGene:1"]},
+            },
+            "edges": {"e0": qedge},
+        }
+    )
+    response, kg = ARAXExpander.get_inferred_answers(["e0"], qg, ARAXResponse())
+    assert response.status == "OK", response.show()
+    assert "normal 'fill' strategy" in response.show(level=ARAXResponse.INFO)
+    assert not kg.edges_by_qg_id

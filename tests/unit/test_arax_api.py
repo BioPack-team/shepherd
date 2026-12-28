@@ -5,6 +5,7 @@ The streaming tests connect the real arax worker -- running ARAX's own
 relay through an in-memory stand-in for the Redis progress list.
 """
 
+import asyncio
 import json
 import logging
 import time
@@ -1165,3 +1166,22 @@ def test_heartbeat_timestamp_carries_an_offset():
 
     line = json.loads(api._heartbeat_line())
     assert datetime.fromisoformat(line["timestamp"]).utcoffset() is not None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_meta_kg_refresh_is_an_error_in_the_log(mocker, caplog):
+    """RTXteam/RTX#2908. refresh_meta_kg returns False for most failures."""
+    mocker.patch("shepherd_utils.data_download.ensure_arax_dbs")
+    mocker.patch.object(
+        api, "_refresh_meta_kg", side_effect=[False, RuntimeError("no disk"), True]
+    )
+    mocker.patch.object(
+        api.asyncio, "sleep", side_effect=[None, None, asyncio.CancelledError]
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await api.arax_background_tasks()
+    records = [r for r in caplog.records if r.name == "shepherd.arax.background"]
+    assert [(r.levelname, r.message, bool(r.exc_info)) for r in records] == [
+        ("ERROR", "ARAX meta-KG refresh failed", False),
+        ("ERROR", "ARAX meta-KG refresh failed: no disk", True),
+    ]

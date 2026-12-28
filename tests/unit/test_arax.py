@@ -8,6 +8,7 @@ that need no KP; whole-query parity with upstream ARAX is covered by
 ``tests/unit/arax/test_query_parity.py``.
 """
 
+import asyncio
 import json
 import logging
 
@@ -646,8 +647,26 @@ def test_kp_cache_refresh_failure_releases_the_lock(
         side_effect=RuntimeError("kp down"),
     )
     assert worker.refresh_kp_cache_once(logger) is True
-    assert "KP cache refresh failed: RuntimeError: kp down" in caplog.text
+    (record,) = [r for r in caplog.records if "KP cache refresh failed" in r.message]
+    assert record.levelname == "ERROR"
+    assert "RuntimeError: kp down" in record.message
+    assert record.exc_info
     assert arax_kp_cache_store.get(worker.KP_CACHE_REFRESH_LOCK_KEY) is None
+
+
+@pytest.mark.asyncio
+async def test_kp_cache_refresh_loop_logs_an_error_and_goes_on(mocker, caplog):
+    """The refresh catches its own failures; this one is the lock's, say."""
+    loop = mocker.Mock()
+    loop.run_in_executor = mocker.AsyncMock(side_effect=RuntimeError("redis down"))
+    sleep = mocker.patch.object(
+        worker.asyncio, "sleep", side_effect=[None, asyncio.CancelledError]
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await worker.kp_cache_refresh_loop(loop, logger)
+    records = [r for r in caplog.records if "KP cache refresh failed" in r.message]
+    assert [(r.levelname, bool(r.exc_info)) for r in records] == [("ERROR", True)] * 2
+    assert sleep.call_count == 2
 
 
 @pytest.mark.asyncio
