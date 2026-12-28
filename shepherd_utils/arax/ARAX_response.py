@@ -3,6 +3,7 @@
 #   - the unittest/CLI block after the class is dropped
 #   - log timestamps carry the local UTC offset (TRAPI 2.0 LogEntry.timestamp is an RFC 3339
 #     date-time; upstream's naive isoformat() has no offset)
+#   - from upstream master (7efb2b457): merge() adds each log entry once
 # See docs/ARAX_PORT_BASELINE.md (DEC-1, DEC-14) and shepherd_utils/arax/README.md.
 import sys
 def eprint(*args, **kwargs): print(*args, file=sys.stderr, **kwargs)
@@ -168,8 +169,10 @@ class ARAXResponse:
         self.n_messages += response_to_merge.n_messages
         self.n_errors += response_to_merge.n_errors
         self.n_warnings += response_to_merge.n_warnings
+        already_merged = {id(message) for message in self.messages}
         for message in response_to_merge.messages:
-            self.messages.append(message)
+            if id(message) not in already_merged:  # a sub-response merged more than once adds each entry once
+                self.messages.append(message)
         if response_to_merge.status != 'OK':
             self.status = response_to_merge.status
             self.error_code = response_to_merge.error_code
