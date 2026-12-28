@@ -76,6 +76,27 @@ def test_meta_kg_matches_upstream(outputs, case):
     assert diff is None, f"differs from upstream ARAX at {diff}"
 
 
+@pytest.mark.parametrize(
+    "edge, knowledge_types",
+    [
+        ({"predicate": "biolink:treats"}, ["lookup", "inferred"]),
+        ({"predicate": "biolink:ameliorates"}, ["lookup", "inferred"]),
+        ({"predicate": "biolink:affects"}, ["lookup"]),
+        (
+            {"predicate": "biolink:treats", "knowledge_types": ["inferred"]},
+            ["inferred"],
+        ),
+    ],
+)
+def test_meta_kg_lists_the_inferred_queries_arax_answers(edge, knowledge_types):
+    from shepherd_utils.arax.KnowledgeSources.knowledge_source_metadata import (
+        KnowledgeSourceMetadata,
+    )
+
+    meta_kg = KnowledgeSourceMetadata()._add_reasoner_api_info({"edges": [edge]})
+    assert meta_kg["edges"][0]["knowledge_types"] == knowledge_types
+
+
 def test_autocomplete_matches_upstream(outputs):
     upstream, port = outputs
     diff = _first_diff(upstream["autocomplete"], port["autocomplete"], "nodeslike")

@@ -210,13 +210,15 @@ async def test_stream_without_worker_progress_ends_when_the_query_does(mocker):
 async def test_stream_times_out(mocker):
     FakeShepherd(mocker, {})
     mocker.patch.object(api, "DEFAULT_SYNC_TIMEOUT", 0)
+    stream = mocker.spy(api, "stream_query_progress")
     lines = await _collect(
         await api.arax_stream_query(
-            # The wait is Shepherd's own: a streamed query's timeout is ARAX's
-            # per-KP limit (DEC-40)
-            {"stream_progress": True, "parameters": {"timeout": 30}}
+            {"stream_progress": True, "parameters": {"timeout": 1}}
         )
     )
+    # The wait is Shepherd's own: a streamed query's timeout is ARAX's per-KP
+    # limit (DEC-40)
+    assert stream.call_args.args[3] == 0
     assert json.loads(lines[-1]) == {
         "status": "TIMEOUT",
         "description": "Query timeout",
