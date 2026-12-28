@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import threading
+import types
 
 import pytest
 
@@ -96,14 +97,9 @@ def _stream(araxq, query):
 def test_an_uncaught_error_outside_the_action_loop_ends_the_stream(monkeypatch, target):
     """upstream trapi2.0 (775b97a1): asynchronous_query records the exception
     and still sets DONE, so query_return_stream ends."""
-    import time
-
     from shepherd_utils.arax.ARAX_query import ARAXQuery
 
     def boom(*args, **kwargs):
-        # Not at once: query_return_stream (upstream's) yields nothing at all
-        # when the query thread is already DONE at its first status check
-        time.sleep(0.5)
         raise RuntimeError("boom")
 
     monkeypatch.setattr(target, boom)
@@ -115,6 +111,27 @@ def test_an_uncaught_error_outside_the_action_loop_ends_the_stream(monkeypatch, 
     assert araxq.response.error_code == "UncaughtError"
     assert "boom" in araxq.response.message
     assert "message" in lines[-1]  # the envelope is the last line
+
+
+def test_a_query_that_is_done_at_once_still_streams_its_envelope(monkeypatch):
+    """The query thread can finish before query_return_stream first looks at
+    its status (a short query on a busy machine). Here it always does."""
+    from shepherd_utils.arax import ARAX_query
+
+    class FinishedAtStart(threading.Thread):
+        def start(self):
+            super().start()
+            self.join()
+
+    monkeypatch.setattr(
+        ARAX_query,
+        "threading",
+        types.SimpleNamespace(Thread=FinishedAtStart, Lock=threading.Lock),
+    )
+    lines = _stream(ARAX_query.ARAXQuery(), _query())
+    assert any(line.get("message") == "in asynchronous_query" for line in lines)
+    assert lines[-1]["status"] == "Success"
+    assert set(lines[-1]["message"]["query_graph"]["nodes"]) == {"n0", "n1"}
 
 
 def test_asynchronous_query_sets_done_after_an_uncaught_error(monkeypatch):

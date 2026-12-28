@@ -65,6 +65,8 @@
 #   - from upstream master (7efb2b457): parameters.timeout is Expand's kp_timeout, unless the query names
 #     one. Only for a stream_progress query, which is how the ARAX UI calls (DEC-40); for the others it
 #     stays TRAPI's time to wait for the whole Response
+#   - query_return_stream checks for an already finished response before it starts the query thread, so a
+#     query that finishes at once still streams its log and envelope (upstream streams nothing)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import copy
 import sys
@@ -301,9 +303,12 @@ class ARAXQuery:
 
         main_query_thread = threading.Thread(target=self.asynchronous_query, args=(query,mode,))
         self.lock = threading.Lock()
+        # Shepherd: checked before the thread starts. Upstream checks after, so a query that is done at once
+        # streams nothing, not even its envelope
+        already_done = self.response is not None and "DONE" in self.response.status
         main_query_thread.start()
 
-        if self.response is None or "DONE" not in self.response.status:
+        if not already_done:
 
             # Sleep until a response object has been created
             have_response = False

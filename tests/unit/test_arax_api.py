@@ -180,8 +180,6 @@ async def test_stream_of_a_failed_query_ends_with_arax_error_envelope(mocker):
     lines = [
         json.loads(line) for line in await _collect(await api.arax_stream_query(query))
     ]
-    # ARAX's stream yields nothing when its query thread finishes before the
-    # stream loop starts (as an input error does), so only the response comes
     final = lines[-1]
     assert final["tool_version"].startswith("ARAX ")
     assert any(

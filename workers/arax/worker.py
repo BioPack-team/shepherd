@@ -218,16 +218,6 @@ def run_arax_stream(query: dict, response_id: str) -> tuple[dict, int]:
         if last is not None:
             push_progress(response_id, last)
         last = line
-    if last is None:
-        # ARAX's stream checks whether the query thread is already done before
-        # its loop, so a query that finishes first (an input error, say)
-        # streams nothing at all, not even the envelope. The query did run;
-        # its envelope is the response, finished as the stream would have.
-        response = araxq.response
-        response.status = response.status.replace("DONE,", "")
-        if response.envelope.status == "OK":
-            response.envelope.status = "Success"
-        return response.envelope.to_dict(), getattr(response, "http_status", 200)
     envelope = json.loads(last)
     return envelope, getattr(araxq.response, "http_status", 200)
 
