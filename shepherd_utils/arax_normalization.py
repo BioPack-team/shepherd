@@ -20,8 +20,9 @@ the query's mode:
 
 The mode is ``parameters.arax_node_normalization`` when the query sets it to
 one of those, else ``settings.arax_node_normalization``. It is set for the
-duration of a query by the ``arax`` worker (``query_mode``); outside a query
-(the server's ``/entity`` lookups, for example) it is ``on``.
+duration of a query by the ``arax`` and ``arax_pathfinder`` workers
+(``query_mode``); outside a query (the server's ``/entity`` lookups, for
+example) it is ``on``.
 
 A pool child runs one query at a time, so the state here is per process.
 """
