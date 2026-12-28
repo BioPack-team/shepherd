@@ -6,6 +6,7 @@
 #   - from upstream trapi2.0 (56da024c, #2909): _is_general_concept matches typed
 #     biolink:xref / equivalent_identifiers / same_as / synonym attributes and generic
 #     biolink:Attribute ones named xref / equivalent_identifiers / same_as / synonym
+#   - remove_general_concept_nodes keeps the nodes whose id the query graph asks for (upstream removes them too)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 # ruff: noqa: E402
 """
@@ -331,6 +332,8 @@ class RemoveNodes:
                 re.compile(pattern, re.IGNORECASE)
                 for pattern in block_list_dict["patterns"]
             ]
+            # Shepherd: without this, "what treats MONDO:0011122 (obesity disorder)" lost its own disease and all results
+            asked_curies = {curie for qnode in self.message.query_graph.nodes.values() for curie in qnode.ids or []}
             node_to_remove = set()
             edges_to_remove = []
             for key, edge in self.message.knowledge_graph.edges.items():
@@ -340,13 +343,13 @@ class RemoveNodes:
                 subject_node = self.message.knowledge_graph.nodes[edge.subject].to_dict()
                 object_node = self.message.knowledge_graph.nodes[edge.object].to_dict()
 
-                if self._is_general_concept(subject_node):
+                if edge.subject not in asked_curies and self._is_general_concept(subject_node):
                     # self.response.debug(f"Removing general concept (subject node): {subject_node['name']}")
                     node_to_remove.add(edge.subject)
                     edges_to_remove.append(key)
                     continue
 
-                if self._is_general_concept(object_node):
+                if edge.object not in asked_curies and self._is_general_concept(object_node):
                     # self.response.debug(f"Removing general concept (object node): {object_node['name']}")
                     node_to_remove.add(edge.object)
                     edges_to_remove.append(key)
