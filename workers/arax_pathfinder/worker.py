@@ -468,6 +468,7 @@ async def poll_for_tasks():
     curie_ngd_path, node_degree_path = arax_pathfinder_sqlite_paths()
     arax_pathfinder_patches.ensure_pmid_lengths(curie_ngd_path, LOGGER)
     arax_pathfinder_patches.ensure_degrees(node_degree_path, LOGGER)
+    arax_pathfinder_patches.ensure_mapped(curie_ngd_path, node_degree_path, LOGGER)
     loop = asyncio.get_running_loop()
     # Size the pool by the pod's actual CPU allocation (cgroup limit), not
     # os.cpu_count() -- see aragorn_score.poll_for_tasks. Each child loads a full

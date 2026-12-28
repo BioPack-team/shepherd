@@ -19,9 +19,18 @@ Here both are answered from memory. The worker writes two small files beside
 the databases, once per database file (``ensure_pmid_lengths``,
 ``ensure_degrees``): ``(curie, pmid_length)``, and the degrees as arrays
 (1.77 million nodes' counts are 930 MB as JSON text and a few hundred MB
-as arrays). A pool child loads them once, before the pathfinder forks its two
-search processes, which share them. What the replacements return is what the
-package's queries return.
+as arrays). What the replacements return is what the package's queries
+return.
+
+The pathfinder starts two search processes for every query, and under the
+worker's pool they are spawned, not forked: each starts with nothing loaded.
+Reading the two files into each of them took 4 s of every query's search (13
+s under load), on top of the pool child's own copy. So the worker also lays
+the two tables out as arrays in a directory on the container's own disk
+(``ensure_mapped``), which every process maps instead of reading: the pages
+are the kernel's, shared by all of them, and opening them takes
+milliseconds. A node is found by a 128-bit hash of its CURIE. Without that
+directory the files beside the databases are read as before.
 
 The package also deep-copies every path it extends or joins:
 
@@ -53,9 +62,13 @@ with any other version installed nothing is replaced and a warning says so.
 """
 
 import copy
+import hashlib
+import json
 import logging
 import os
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 import types
@@ -151,24 +164,228 @@ def ensure_pmid_lengths(ngd_path: str, log: logging.Logger = logger) -> bool:
 
 
 def load_pmid_lengths(ngd_path: str) -> dict | None:
-    """``{curie: pmid_length}`` for a database, read once per process; None
-    when the file beside the database is missing or not written from it. The
-    pathfinder forks its two search processes from the pool child, so a dict
-    loaded here before the search starts is shared with them."""
+    """The ``pmid_length`` of a database's nodes, opened once per process:
+    the arrays mapped from the container's disk when ``ensure_mapped`` laid
+    them out, else a dict read from the file beside the database; None when
+    there is neither."""
     if ngd_path not in _lengths:
         lengths = None
         try:
-            if _is_current(ngd_path):
+            if _mapped_is_current(ngd_path, "pmid_length"):
+                lengths = MappedLengths(mapped_path(ngd_path, "pmid_length"))
+            elif _is_current(ngd_path):
                 path = sidecar_path(ngd_path)
                 con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
                 try:
                     lengths = dict(con.execute("SELECT * FROM pmid_length"))
                 finally:
                     con.close()
-        except (OSError, sqlite3.Error) as error:
+        except Exception as error:
             logger.warning("Could not read %s: %s", sidecar_path(ngd_path), error)
         _lengths[ngd_path] = lengths
     return _lengths[ngd_path]
+
+
+def mapped_path(db_path: str, kind: str) -> str:
+    """The directory of arrays for a database, on the container's own disk."""
+    name = hashlib.sha1(os.path.abspath(db_path).encode()).hexdigest()[:16]
+    root = os.path.join(tempfile.gettempdir(), "shepherd_arax_pathfinder")
+    return os.path.join(root, f"{name}.{kind}")
+
+
+def _hashes(curies):
+    """Two 64-bit numbers per CURIE, as an (n, 2) array."""
+    import numpy as np
+
+    digest = hashlib.blake2b
+    joined = b"".join(digest(c.encode(), digest_size=16).digest() for c in curies)
+    return np.frombuffer(joined, dtype=np.uint64).reshape(-1, 2)
+
+
+class _Index:
+    """Which row a CURIE has, from arrays mapped from disk: the CURIEs'
+    first hashes, sorted (no two alike: the directory is not written
+    otherwise), their second hashes and their rows."""
+
+    def __init__(self, directory):
+        import numpy as np
+
+        self.first = np.load(os.path.join(directory, "first.npy"), mmap_mode="r")
+        self.second = np.load(os.path.join(directory, "second.npy"), mmap_mode="r")
+        self.row = np.load(os.path.join(directory, "row.npy"), mmap_mode="r")
+
+    def __len__(self) -> int:
+        return len(self.first)
+
+    def rows(self, curies):
+        """For each CURIE its row, and whether it has one."""
+        import numpy as np
+
+        if not len(self.first):
+            return np.zeros(len(curies), dtype=np.int64), np.zeros(len(curies), bool)
+        hashes = _hashes(curies)
+        at = np.searchsorted(self.first, hashes[:, 0])
+        at[at == len(self.first)] = 0
+        found = (self.first[at] == hashes[:, 0]) & (self.second[at] == hashes[:, 1])
+        return self.row[at], found
+
+
+def _write_index(directory, ids):
+    import numpy as np
+
+    hashes = _hashes(ids)
+    order = np.argsort(hashes[:, 0], kind="stable")
+    first = hashes[order, 0]
+    if len(first) > 1 and (first[1:] == first[:-1]).any():
+        raise ValueError("two CURIEs share a hash")
+    np.save(os.path.join(directory, "first.npy"), first)
+    np.save(os.path.join(directory, "second.npy"), hashes[order, 1])
+    np.save(os.path.join(directory, "row.npy"), order.astype(np.int64))
+
+
+def _mapped_is_current(db_path: str, kind: str) -> bool:
+    try:
+        with open(os.path.join(mapped_path(db_path, kind), "meta.json")) as file:
+            return json.load(file)["stamp"] == _source_stamp(db_path)
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def _write_mapped(db_path: str, kind: str, write, meta: dict) -> None:
+    """Fill a new directory with ``write(directory)`` and put it in place."""
+    target = mapped_path(db_path, kind)
+    partial = f"{target}.{os.getpid()}.partial"
+    shutil.rmtree(partial, ignore_errors=True)
+    os.makedirs(partial)
+    try:
+        write(partial)
+        with open(os.path.join(partial, "meta.json"), "w") as file:
+            json.dump({**meta, "stamp": _source_stamp(db_path)}, file)
+        shutil.rmtree(target, ignore_errors=True)
+        os.replace(partial, target)
+    finally:
+        shutil.rmtree(partial, ignore_errors=True)
+
+
+class MappedLengths:
+    """``pmid_length`` by CURIE, from arrays mapped from disk."""
+
+    def __init__(self, directory):
+        import numpy as np
+
+        self.index = _Index(directory)
+        self.lengths = np.load(os.path.join(directory, "lengths.npy"), mmap_mode="r")
+
+    def __len__(self) -> int:
+        return len(self.index)
+
+    def many(self, curies) -> dict:
+        """``{curie: pmid_length}`` for those of the CURIEs that have a row."""
+        if not curies:
+            return {}
+        rows, found = self.index.rows(curies)
+        lengths = self.lengths[rows].tolist()
+        return {c: n for c, n, has in zip(curies, lengths, found.tolist()) if has}
+
+    def __contains__(self, curie) -> bool:
+        return curie in self.many([curie])
+
+    def __getitem__(self, curie):
+        return self.many([curie])[curie]
+
+
+class MappedDegrees:
+    """Every node's neighbour count per category, from arrays mapped from
+    disk (as ``Degrees`` holds them in memory)."""
+
+    def __init__(self, directory):
+        import numpy as np
+
+        self.index = _Index(directory)
+        for name in ("offsets", "categories", "counts"):
+            path = os.path.join(directory, f"{name}.npy")
+            setattr(self, name, np.load(path, mmap_mode="r"))
+        with open(os.path.join(directory, "meta.json")) as file:
+            self.names = json.load(file)["names"]
+
+    def __len__(self) -> int:
+        return len(self.index)
+
+    def many(self, curies) -> dict:
+        """``{curie: {category: count}}`` (new dicts) for those of the CURIEs
+        that have a row."""
+        if not curies:
+            return {}
+        rows, found = self.index.rows(curies)
+        starts = self.offsets[rows].tolist()
+        ends = self.offsets[rows + 1].tolist()
+        names, categories, counts = self.names, self.categories, self.counts
+        out = {}
+        for curie, start, end, has in zip(curies, starts, ends, found.tolist()):
+            if has and curie not in out:
+                out[curie] = {
+                    names[category]: count
+                    for category, count in zip(
+                        categories[start:end].tolist(), counts[start:end].tolist()
+                    )
+                }
+        return out
+
+    def get(self, curie):
+        return self.many([curie]).get(curie)
+
+
+def ensure_mapped(ngd_path: str, degree_path: str, log: logging.Logger = logger):
+    """Lay the two tables out as arrays on the container's own disk, from the
+    files beside the databases, unless that is done for these databases.
+    Seconds, once per container. Returns whether both are there; a table
+    without its directory is read into each process as before."""
+    import numpy as np
+
+    done = True
+    started = time.perf_counter()
+    try:
+        if not _mapped_is_current(ngd_path, "pmid_length"):
+            _lengths.pop(ngd_path, None)
+            lengths = load_pmid_lengths(ngd_path)
+            if not isinstance(lengths, dict):
+                raise ValueError(f"no {sidecar_path(ngd_path)}")
+            values = list(lengths.values())
+            if any(type(value) is not int for value in values):
+                raise ValueError("a pmid_length is not a whole number")
+
+            def write(directory):
+                _write_index(directory, list(lengths))
+                np.save(os.path.join(directory, "lengths.npy"), np.array(values))
+
+            _write_mapped(ngd_path, "pmid_length", write, {})
+            _lengths.pop(ngd_path, None)
+            log.info("pmid_length of %s nodes laid out for mapping", f"{len(values):,}")
+    except Exception as error:
+        done = False
+        log.warning("Could not lay out the pmid_length of %s: %s", ngd_path, error)
+    try:
+        if not _mapped_is_current(degree_path, "degrees"):
+            _degrees.pop(degree_path, None)
+            degrees = load_degrees(degree_path)
+            if not isinstance(degrees, Degrees):
+                raise ValueError(f"no {degrees_path(degree_path)}")
+
+            def write(directory):
+                _write_index(directory, list(degrees.rows))
+                for name in ("offsets", "categories", "counts"):
+                    np.save(
+                        os.path.join(directory, f"{name}.npy"), getattr(degrees, name)
+                    )
+
+            _write_mapped(degree_path, "degrees", write, {"names": degrees.names})
+            _degrees.pop(degree_path, None)
+            log.info("Degrees of %s nodes laid out for mapping", f"{len(degrees):,}")
+    except Exception as error:
+        done = False
+        log.warning("Could not lay out the degrees of %s: %s", degree_path, error)
+    log.info("Lookup arrays ready in %.1f s", time.perf_counter() - started)
+    return done
 
 
 def degrees_path(degree_path: str) -> str:
@@ -296,7 +513,9 @@ def load_degrees(degree_path: str) -> Degrees | None:
         try:
             import numpy as np
 
-            if _degrees_are_current(degree_path):
+            if _mapped_is_current(degree_path, "degrees"):
+                degrees = MappedDegrees(mapped_path(degree_path, "degrees"))
+            elif _degrees_are_current(degree_path):
                 with np.load(degrees_path(degree_path)) as arrays:
                     degrees = Degrees(
                         arrays["ids"].tolist(),
@@ -446,6 +665,8 @@ def _from_memory(original):
         lengths = load_pmid_lengths(self.db_path)
         if lengths is None:
             return original(self, curies, limit)
+        if isinstance(lengths, MappedLengths):
+            lengths = lengths.many(curies)
         rows = []
         # The package asks in chunks of 900, and SQLite answers each chunk in
         # the order of its index: once per curie, sorted. The sort below is
@@ -469,12 +690,15 @@ def _degrees_from_memory(original):
         degrees = load_degrees(self.db_path)
         if degrees is None:
             return original(self, curie_ids, batch_size)
+        get = degrees.get
+        if isinstance(degrees, MappedDegrees):
+            get = degrees.many(curie_ids).get
         out = {}
         # In the order the package's dict is filled: each batch's rows as
         # SQLite's index gives them, then the curies without one.
         for i in range(0, len(curie_ids), batch_size):
             for curie in sorted(set(curie_ids[i : i + batch_size])):
-                by_category = degrees.get(curie)
+                by_category = get(curie)
                 if by_category is not None:
                     out[curie] = by_category
         for curie in curie_ids:

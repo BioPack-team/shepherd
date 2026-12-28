@@ -7,6 +7,7 @@ import json
 import pickle
 import queue
 import random
+import shutil
 import sqlite3
 import sys
 import threading
@@ -471,3 +472,115 @@ def test_a_request_outside_an_expansion_is_the_packages(installed, mocker):
     post.assert_called_once_with("url", json={})
     assert not patches._turn.locked()
     assert RetrieverRepo.requests.exceptions.HTTPError.__name__ == "HTTPError"
+
+
+@pytest.fixture
+def mapped(tmp_path, monkeypatch, ngd_db, degree_db):
+    """Both tables laid out as arrays, on a disk of the test's own."""
+    monkeypatch.setattr(patches.tempfile, "tempdir", str(tmp_path / "local"))
+    (tmp_path / "local").mkdir()
+    assert patches.ensure_pmid_lengths(ngd_db[0])
+    assert patches.ensure_degrees(degree_db[0])
+    assert patches.ensure_mapped(ngd_db[0], degree_db[0])
+    yield ngd_db, degree_db
+    patches._lengths.clear()
+    patches._degrees.clear()
+
+
+@pytest.mark.parametrize("limit", [-1, 7, 5000])
+def test_mapped_lengths_are_the_packages(mapped, installed, limit):
+    (path, curies), _ = mapped
+    rng = random.Random(limit)
+    repo = NGDRepository(path)
+    lengths = patches.load_pmid_lengths(path)
+    assert isinstance(lengths, patches.MappedLengths) and len(lengths) == 3000
+    assert curies[0] in lengths and "NO:ROW" not in lengths
+    asks = [
+        [],
+        curies[:5],
+        rng.sample(curies, 2500),
+        rng.sample(curies, 40) + ["NO:ROW", "NO:OTHER"],
+        curies[:30] + curies[:30],
+        ["NO:ROW"],
+    ]
+    for ask in asks:
+        with the_package_as_released():
+            expected = repo.get_curies_pmid_length(list(ask), limit)
+        with mock.patch.object(sqlite3, "connect", side_effect=AssertionError):
+            got = repo.get_curies_pmid_length(list(ask), limit)
+        assert got == expected
+        assert all(type(length) is int for _, length in got)
+
+
+def test_mapped_degrees_are_the_packages(mapped, installed):
+    _, (path, curies) = mapped
+    rng = random.Random(3)
+    repo = NodeDegreeRepo(path)
+    degrees = patches.load_degrees(path)
+    assert isinstance(degrees, patches.MappedDegrees) and len(degrees) == 2500
+    assert degrees.get("NO:ROW") is None
+    asks = [
+        [],
+        [curies[0]],
+        rng.sample(curies, 1200),
+        rng.sample(curies, 30) + ["NO:ROW"] + curies[:5] + ["NO:OTHER"],
+        curies[:20] + curies[:20],
+    ]
+    for ask in asks:
+        for batch_size in (10000, 7):
+            with the_package_as_released(NodeDegreeRepo):
+                expected = repo.get_degrees_by_node(list(ask), batch_size)
+            with mock.patch.object(sqlite3, "connect", side_effect=AssertionError):
+                got = repo.get_degrees_by_node(list(ask), batch_size)
+            assert got == expected
+            assert list(got) == list(expected)
+            for curie in got:
+                assert list(got[curie].items()) == list(expected[curie].items())
+                assert all(type(v) is int for v in got[curie].values())
+    got[curies[0]]["biolink:Changed"] = 1
+    assert "biolink:Changed" not in repo.get_degrees_by_node([curies[0]])[curies[0]]
+
+
+def test_arrays_of_a_database_that_changed_are_not_used(mapped):
+    (ngd_path, _), (degree_path, _) = mapped
+    written = Path(patches.mapped_path(ngd_path, "pmid_length"), "meta.json")
+    before = written.stat().st_mtime_ns
+    assert patches.ensure_mapped(ngd_path, degree_path)  # nothing to do
+    assert written.stat().st_mtime_ns == before
+
+    con = sqlite3.connect(ngd_path)
+    con.execute("INSERT INTO curie_ngd VALUES ('NEW:1', '[]', 77)")
+    con.commit()
+    con.close()
+    patches._lengths.clear()
+    assert patches.load_pmid_lengths(ngd_path) is None  # neither file is current
+
+    assert patches.ensure_pmid_lengths(ngd_path)
+    assert patches.ensure_mapped(ngd_path, degree_path)
+    assert patches.load_pmid_lengths(ngd_path)["NEW:1"] == 77
+    assert isinstance(patches.load_degrees(degree_path), patches.MappedDegrees)
+
+
+def test_without_the_files_beside_the_databases_nothing_is_laid_out(
+    tmp_path, monkeypatch, ngd_db, degree_db, caplog
+):
+    monkeypatch.setattr(patches.tempfile, "tempdir", str(tmp_path / "local"))
+    assert not patches.ensure_mapped(ngd_db[0], degree_db[0])
+    assert caplog.text.count("Could not lay out") == 2
+    assert patches.load_pmid_lengths(ngd_db[0]) is None
+    assert patches.load_degrees(degree_db[0]) is None
+    assert not list((tmp_path / "local").rglob("*.npy"))
+
+
+def test_two_curies_with_one_hash_are_not_laid_out(mapped, monkeypatch, caplog):
+    (ngd_path, _), (degree_path, _) = mapped
+    import numpy as np
+
+    shutil.rmtree(patches.mapped_path(ngd_path, "pmid_length"))
+    monkeypatch.setattr(
+        patches, "_hashes", lambda curies: np.ones((len(curies), 2), dtype=np.uint64)
+    )
+    assert not patches.ensure_mapped(ngd_path, degree_path)
+    assert "share a hash" in caplog.text
+    assert isinstance(patches.load_pmid_lengths(ngd_path), dict)  # read as before
+    assert not list(Path(patches.mapped_path(ngd_path, "x")).parent.glob("*.partial"))
