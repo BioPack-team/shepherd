@@ -25,6 +25,8 @@
 #     PathConstraint.required_intermediate_categories
 #   - from upstream trapi2.0 (a9665495, #2939): a cached xCRG answer with 0 results is never reused, and a
 #     Connect answer is only stored when http_status == 200 and it has results ("Not caching ..." otherwise)
+#   - xcrg is given the query's ids normalized to their preferred ids (upstream sends them as they came, and
+#     Retriever finds nothing for a non-preferred id); the response keeps the user's query graph
 #   - Connect reads bypass_cache from the TRAPI 2.0 query parameters (as upstream trapi2.0 18ae5be1 does) and,
 #     like the port's Expand, still from the legacy query_options
 #   - from upstream trapi2.0 (7667278f, f8d7ee8d, 264aae6d, 090d73b7): catrax-pathfinder 3.1.0: Pathfinder(...,
@@ -63,6 +65,7 @@ import copy
 import time
 
 from shepherd_utils.arax.Path_Finder.utility import get_curie_ngd_path, get_curie_to_pmids_path, get_info_for_overlay_db_path
+import shepherd_utils.arax.Expand.expand_utilities as eu
 from shepherd_utils.arax.Expand.trapi_query_cacher import KPQueryCacher
 from shepherd_utils.arax.ARAX_messenger import ARAXMessenger
 
@@ -573,7 +576,15 @@ class ARAXConnect:
         if self.response.status != 'OK' or resp == -1:
             return self.response
 
+        query_graph = self.message.query_graph
         query = xcrg_query(self.response.envelope.to_dict())
+        #### Shepherd: Retriever matches preferred ids only, so ask it with those, as connect_nodes does. The answer's
+        #### nodes then have the preferred ids too. (Expand sends the query's ids as they came, DEC-9)
+        for qnode in (query["message"]["query_graph"].get("nodes") or {}).values():
+            if qnode.get("ids"):
+                qnode["ids"] = eu.get_canonical_curies_list(qnode["ids"], self.response)
+        if self.response.status != 'OK':
+            return self.response
         qedge_keys = list(query["message"].get("query_graph", {}).get("edges", {}))
         qedge_key = qedge_keys[0] if qedge_keys else "xcrg"
         rtx_config = RTXConfiguration()
@@ -615,6 +626,7 @@ class ARAXConnect:
             return self.response
 
         self.response.envelope.message = ARAXMessenger().from_dict(xcrg_response["message"])
+        self.response.envelope.message.query_graph = query_graph
         # Fall back to ARAX's own values: TRAPI 2.0 requires schema_version, so it must never become None
         self.response.envelope.schema_version = (
             xcrg_response.get("schema_version") or self.response.envelope.schema_version

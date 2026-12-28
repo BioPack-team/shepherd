@@ -17,6 +17,7 @@ import shepherd_utils.arax.ARAX_connect as connect_module
 from shepherd_utils.arax.ARAX_connect import ARAXConnect
 from shepherd_utils.arax.ARAX_messenger import ARAXMessenger
 from shepherd_utils.arax.ARAX_response import ARAXResponse
+from shepherd_utils.arax.Expand import expand_utilities
 from shepherd_utils.arax.openapi_server.models.analysis import Analysis
 from shepherd_utils.arax.openapi_server.models.knowledge_graph import KnowledgeGraph
 from shepherd_utils.arax.RTXConfiguration import RTXConfiguration
@@ -26,8 +27,16 @@ RETRIEVER = "http://retriever.test/query"
 REHYDRATE = "http://retriever.test/rehydrate"
 
 
+class PreferredAlready:
+    """A Node Normalizer that knows every id, as its own preferred one."""
+
+    def get_canonical_curies(self, curies):
+        return {curie: {"preferred_curie": curie} for curie in curies}
+
+
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
+    monkeypatch.setattr(expand_utilities, "NodeSynonymizer", PreferredAlready)
     monkeypatch.setattr(settings, "sync_kg_retrieval_url", RETRIEVER)
     monkeypatch.setattr(settings, "kg_rehydrate_url", REHYDRATE)
     monkeypatch.delenv("ARAX_XCRG_RETRIEVER_URL", raising=False)
@@ -534,6 +543,28 @@ def test_an_empty_xcrg_answer_is_neither_stored_nor_reused(
     assert not any(
         m["message"].startswith("Found a cached result") for m in response.messages
     )
+
+
+def test_xcrg_asks_retriever_with_preferred_ids(xcrg, monkeypatch):
+    """Retriever matches preferred ids only: docetaxel's CHEBI:4672 finds nothing
+    there, its preferred id finds hundreds of genes. An id the Node Normalizer
+    does not know is sent as it came, and the answer repeats the user's query."""
+    preferred = {"CHEBI:4672": {"preferred_curie": "CHEBI:59809"}, "X:1": None}
+
+    class Synonymizer:
+        def get_canonical_curies(self, curies):
+            return {curie: preferred[curie] for curie in curies}
+
+    monkeypatch.setattr(expand_utilities, "NodeSynonymizer", Synonymizer)
+    for curie, sent in (("CHEBI:4672", "CHEBI:59809"), ("X:1", "X:1")):
+        query_graph = json.loads(json.dumps(XCRG_QG))
+        query_graph["nodes"]["gene"]["ids"] = [curie]
+        response = _response(query_graph)
+        ARAXConnect().apply(response, {"action": "xcrg"})
+        assert response.status == "OK", response.show()
+        query, _ = xcrg[-1]
+        assert query["message"]["query_graph"]["nodes"]["gene"]["ids"] == [sent]
+        assert response.envelope.message.to_dict()["query_graph"] == query_graph
 
 
 def test_xcrg_env_overrides(xcrg, monkeypatch):
