@@ -46,11 +46,16 @@ from shepherd_utils.config import settings
 
 
 def _missing_files(target_dir: str, required_files: List[str]) -> List[str]:
-    """Return the required files that are not present under ``target_dir``."""
+    """Return the required files that are not present under ``target_dir``.
+
+    An empty file counts as missing: ``sqlite3.connect`` creates one when a query
+    opens a database that was not downloaded yet, and no dataset file is empty.
+    """
+    paths = {name: os.path.join(target_dir, name) for name in required_files}
     return [
         name
-        for name in required_files
-        if not os.path.exists(os.path.join(target_dir, name))
+        for name, path in paths.items()
+        if not os.path.exists(path) or os.path.getsize(path) == 0
     ]
 
 

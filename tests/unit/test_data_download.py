@@ -6,8 +6,10 @@ network by serving a locally-built ``.tar.gz`` over a ``file://`` URL.
 
 import logging
 import os
+import sqlite3
 import tarfile
 import urllib.request  # noqa: F401  (patched by name in the timeout tests)
+from pathlib import Path
 
 import pytest
 
@@ -362,6 +364,24 @@ def test_ensure_arax_dbs_is_a_noop_once_present(tmp_path, mocker):
     data_download.ensure_arax_dbs([data_download.ARAX_COHD], logger)
 
     spy.assert_not_called()
+
+
+def test_ensure_arax_dbs_replaces_an_empty_file(tmp_path, mocker):
+    """A query that opens a database before it was downloaded leaves an empty file
+    there (sqlite3.connect creates it), which must not count as the database."""
+    mocker.patch.object(data_download.settings, "arax_dbs_dir", str(tmp_path))
+    target = tmp_path / "COHDdatabase_v1.0_KG2.8.0.db"
+    sqlite3.connect(target).close()
+    assert target.stat().st_size == 0
+    mocker.patch.object(
+        data_download,
+        "_download",
+        side_effect=lambda url, path, logger: Path(path).write_bytes(b"cohd"),
+    )
+
+    data_download.ensure_arax_dbs([data_download.ARAX_COHD], logger)
+
+    assert target.read_bytes() == b"cohd"
 
 
 def test_ensure_arax_dbs_rejects_unknown_names(mocker):
