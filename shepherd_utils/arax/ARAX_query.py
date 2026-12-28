@@ -54,6 +54,8 @@
 #     mapped to kp_timeout (DEC-29a)
 #   - from upstream trapi2.0 (6098d6ec, #2913): the NodeSynonymizer debug line logs
 #     resolve_name_resolver_url(), not the NAME_RESOLVER_URL fallback
+#   - from upstream master (7efb2b457; DEC-38): a qnode with set_interpretation MANY or ALL is an
+#     UnsupportedSetInterpretation error, since ARAX does no set logic and Retriever has none either
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import copy
 import sys
@@ -736,6 +738,12 @@ class ARAXQuery:
                 if attr not in allowed_qnode_attributes:
                     response.error(f"QueryGraph node '{id}' has an unexpected property '{attr}'. This property is not understood and therefore processing is halted, rather than answer an incompletely understood query", error_code="UnknownQNodeProperty")
                     return response
+            #### ARAX answers BATCH and COLLATE queries; it doesn't implement set queries (x-trapi multicuriequery: false)
+            if qnode.get('set_interpretation') in ('MANY', 'ALL'):
+                response.error(f"QueryGraph node '{id}' has set_interpretation '{qnode['set_interpretation']}', but ARAX "
+                               f"does not support MANY or ALL set queries. Use BATCH (the default) or COLLATE.",
+                               error_code="UnsupportedSetInterpretation")
+                return response
 
         #### Check to ensure that either edges EOR paths is present. A node-only QueryGraph is valid TRAPI 2.0,
         #### but ARAX can't answer it (Retriever needs at least one edge), so it is "Not Implemented" (501)
