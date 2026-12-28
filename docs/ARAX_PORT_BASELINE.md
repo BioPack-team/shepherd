@@ -125,7 +125,7 @@ What is left after the port (branch `claude/optimistic-gauss-bjtrzh`):
    link (`{baseAPI}/ui/`) has no Shepherd equivalent (Shepherd serves `/docs`).
 5. **`GET /status/logs`** (API-10) is not served. The UI does not call it.
 6. **The bug-fix pass (DEC-1)**, after validation: the Part D defects (all
-   reproduced today), C-1 and C-3 to C-7 in `arax.pathfinder`, and C-12. Found since, while checking what the ARAX team asked to keep: D-22 to D-29; and in the live query run, D-30. D-22 (an empty response in the UI whenever the TRAPI validator raises) and D-23 (the `filter_kgraph_*` workflow operations crashing after a lookup) are the ones users would hit first.
+   reproduced today), C-3 to C-7 in `arax.pathfinder`, and C-12. Found since, while checking what the ARAX team asked to keep: D-22 to D-29; and in the live query run, D-30. D-22 (an empty response in the UI whenever the TRAPI validator raises) and D-23 (the `filter_kgraph_*` workflow operations crashing after a lookup) are the ones users would hit first.
 
 ## How to read this
 
@@ -688,15 +688,15 @@ These were found while comparing the native workers with upstream. **C-1 and
 C-2 affect results today** and are worth fixing whether or not the full port
 goes ahead.
 
-**Since the port:** C-2 and C-10 are fixed (DEC-8). C-1 and C-3 to C-6 remain in
-the `arax.pathfinder` worker, which answers TRAPI pathfinder queries; under DEC-7
+**Since the port:** C-2 and C-10 are fixed (DEC-8). C-3 to C-6 remain in
+the `arax.pathfinder` worker (C-1 is fixed), which answers TRAPI pathfinder queries; under DEC-7
 they are not parity gaps and wait for the bug-fix pass. C-7 now only affects that
 worker. C-8, C-9 and C-11 concern Shepherd's own workflow steps, which ARAX
 queries no longer use (ARAX runs its own actions in-process). C-12 still applies.
 
 | ID | Where | Divergence | Impact |
 |---|---|---|---|
-| **C-1** | `workers/arax_pathfinder/worker.py:190` | With no path constraint, Shepherd passes the descendants of `biolink:NamedThing`; ARAX passes an **empty set**. catrax-pathfinder applies `filter_with_constraint` whenever the set is non-empty (`Pathfinder.py:199`), and that filter only checks interior edges. | **Every 1-hop and 2-hop path is dropped** on unconstrained queries. Results differ from ARAX. |
+| **C-1** (fixed) | `workers/arax_pathfinder/worker.py` (before) | With no path constraint, Shepherd passes the descendants of `biolink:NamedThing`; ARAX passes an **empty set**. catrax-pathfinder applies `filter_with_constraint` whenever the set is non-empty (`Pathfinder.py:199`), and that filter only checks interior edges. | **Every 1-hop and 2-hop path is dropped** on unconstrained queries. Results differ from ARAX. |
 | **C-2** (fixed, DEC-8) | `workers/arax_rank/ranker.py:319-327` (before) | `_extract_data_source` tries `parts[0]` before `parts[-1]`. ARAX uses only `split('--')[-1]`. For ARAX-style keys (`infores:kp:subj--…--infores:semmeddb`) this gives `infores:kp:subj`. | Wrong base weights (semmeddb/drugbank/… never applied, SemMedDB publications rule never fires) once edges carry ARAX keys. Masked today because Retriever keys fall through to `sources`. Also, non-ARAX-keyed virtual edges get base 0.5 here but 0 in ARAX. |
 | C-3 | `workers/arax_pathfinder/worker.py:163-170` | Source/destination come from qgraph node order, not `path.subject`/`path.object`. `pinned_node_keys` includes unpinned nodes. | The odd-hop BFS split is direction-sensitive, so results can differ. |
 | C-4 | `workers/arax_pathfinder` | `max_path_length` and `max_pathfinder_paths` from `query_options` are ignored (hard-coded 4/500). No 1–5 range check. | Missing options. |

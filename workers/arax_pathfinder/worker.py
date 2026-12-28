@@ -174,7 +174,7 @@ def parse_query_graph(qgraph):
     if len(set(pinned_node_ids)) != 2:
         raise ValueError("Pathfinder queries require two pinned nodes.")
 
-    intermediate_categories = ["biolink:NamedThing"]
+    intermediate_categories = []
     path_key = next(iter(qgraph["paths"].keys()))
     qpath = qgraph["paths"][path_key]
     constraints = qpath.get("constraints", None) or []
@@ -194,6 +194,18 @@ def parse_query_graph(qgraph):
     return pinned_node_keys, pinned_node_ids, intermediate_categories
 
 
+def categories_to_keep(intermediate_categories):
+    """The categories pathfinder filters the paths by. An empty set keeps every path.
+
+    It has to be empty when the query names no category, as in ARAX's connect_nodes.
+    biolink:NamedThing and its descendants do not mean "any node" here: pathfinder's
+    filter drops every path of one or two edges, whatever the categories are.
+    """
+    if not intermediate_categories:
+        return set()
+    return get_descendants(intermediate_categories[0])
+
+
 def execute_pathfinding(
     pinned_node_ids, pinned_node_keys, intermediate_categories, logger
 ):
@@ -210,7 +222,7 @@ def execute_pathfinding(
         settings.server_maturity,
     )
 
-    descendants = get_descendants(intermediate_categories[0])
+    descendants = categories_to_keep(intermediate_categories)
 
     start = time.perf_counter()
     logger.info("Starting pathfinder.get_paths()")
