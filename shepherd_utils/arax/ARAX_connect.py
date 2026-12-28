@@ -12,8 +12,8 @@
 #   - the block list is the vendored KnowledgeSources/general_concepts.json (ARAX's own)
 #   - the RTXKG2-mode check around original_query_graph is dropped (E-5)
 #   - main() is dropped
-#   - xcrg runs upstream's PyPI package catrax-xcrg (1.0.1.dev2), as upstream trapi2.0 does (0513ea95,
-#     fce9cfdd; DEC-25): xcrg.Config / xcrg.run_query / an xcrg.Reporter adapter. xCRG is given the
+#   - xcrg runs upstream's PyPI package catrax-xcrg (1.1.0), as upstream trapi2.0 (0513ea95, fce9cfdd)
+#     and master (52476539a) do (DEC-25): xcrg.Config / xcrg.run_query / an xcrg.Reporter adapter. xCRG is given the
 #     message's query graph and the query's parameters (xcrg_query), not the whole message: the port's
 #     message may hold the empty auxiliary_graphs 2.0 forbids, which the package rejects
 #   - TRAPI 2.0: convert_to_trapi builds one NodeBinding per qnode and one PathBinding per path (ids) in a plain

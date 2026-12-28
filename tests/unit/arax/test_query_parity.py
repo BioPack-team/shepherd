@@ -101,7 +101,7 @@ EXPECTED_DIFFERENCES["val_no_edges_or_paths"] = {
     "envelope",
     "logs",
 }
-# DEC-25: connect(action=xcrg) runs catrax-xcrg 1.0.1.dev2, not the xCRG
+# DEC-25: connect(action=xcrg) runs catrax-xcrg 1.1.0, not the xCRG
 # upstream's goldens were recorded with: it ranks the same answers with its new
 # ranker, sends its TF batches concurrently and logs differently; see
 # test_xcrg_answers_are_upstreams_reranked
@@ -145,7 +145,7 @@ for _case in OPTIONAL_GROUP_PRUNE_CRASH:
     EXPECTED_DIFFERENCES[_case] = set(FIELDS) - {"requests"}
 # Cases that cannot pass on TRAPI 2.0 yet, as strict xfails
 XFAIL = {
-    "mvp2_xcrg_route": "BioPack-team/shepherd#276: catrax-xcrg 1.0.1.dev2 fails "
+    "mvp2_xcrg_route": "BioPack-team/shepherd#276: catrax-xcrg 1.1.0 fails "
     "on the NaN p_value in the mock Retriever's answer (strict JSON parse)",
 }
 

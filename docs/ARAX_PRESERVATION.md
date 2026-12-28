@@ -112,10 +112,9 @@ upstream suite's `test_ARAX_infer.py` covers the rest with `--arax-live`.
 - **Routing:** the query graph interpreter recognizes an MVP2 query, either
   inferred or the one-hop lookup shape (`xcrg.is_valid_query`), and runs
   `connect(action=xcrg)`, which calls xCRG with Shepherd's Retriever.
-- **Package:** upstream's PyPI `catrax-xcrg==1.0.1.dev2`, as upstream ARAX
-  `trapi2.0` pins it (DEC-25). Its known bugs are tracked in Shepherd's issues:
-  - BioPack-team/shepherd#273: the ranker raises on a Biolink agent type it
-    has no weight for;
+- **Package:** upstream's PyPI `catrax-xcrg==1.1.0`, as upstream ARAX
+  `master` pins it (DEC-25). Its known bugs are tracked in Shepherd's issues
+  (1.1.0 fixed BioPack-team/shepherd#273, the ranker's missing agent types):
   - BioPack-team/shepherd#274: lookups carry no `tiers` or `timeout`;
   - BioPack-team/shepherd#275: it reads only the tier0-20260928 data formats;
   - BioPack-team/shepherd#276: one NaN in a Retriever answer fails the run.

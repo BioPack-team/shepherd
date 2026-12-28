@@ -29,7 +29,7 @@ Rules for this directory:
   `ARAX_query_tracker.py`, `ResponseCache/response_cache.py` and
   `Path_Finder/utility.py`. Their headers say so.
 - **xCRG is upstream's package.** `connect(action=xcrg)` runs the PyPI
-  package `catrax-xcrg` at the version upstream ARAX `trapi2.0` pins (DEC-25;
+  package `catrax-xcrg` at the version upstream ARAX `master` pins (DEC-25;
   it replaced the vendored copy of DEC-21). Its known bugs are tracked in
   Shepherd's issues and pinned as strict xfails in `tests/unit/arax/test_xcrg.py`.
 
