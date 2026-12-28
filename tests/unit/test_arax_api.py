@@ -603,6 +603,37 @@ async def test_query_parameters_for_response_reads_the_query(mocker):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "in_brain, archived, expected",
+    [(True, True, {"message": {"a": 1}}), (True, False, None), (False, False, None)],
+)
+async def test_status_id_outlives_redis_in_the_archive(
+    arax_client, mocker, tmp_path, in_brain, archived, expected
+):
+    import fakeredis
+
+    response_id = "0b9a6a5e-3c1f-4a55-9d0e-5f3c1a2b4d6e"
+    row = ("q1", None, None, None, None, None, None, response_id, None, "COMPLETED")
+    mocker.patch("shepherd_utils.db.pool", _FakePool(row if in_brain else None))
+    mocker.patch("shepherd_utils.db.data_db_client", fakeredis.aioredis.FakeRedis())
+    mocker.patch.object(api.settings, "ars_payload_dir", str(tmp_path))
+    mocker.patch.object(api.settings, "payload_s3_bucket", "")
+    if archived:
+        # what finish_query archives: the response, its query, then how it ended
+        # (shepherd_utils/response_archive.py)
+        parts = [{"message": {}}, {"message": {"a": 1}}, {"status": "OK", "logs": []}]
+        payload_store.write(
+            response_id,
+            b"".join(zstandard.compress(json.dumps(part).encode()) for part in parts),
+            payload_store.ARA,
+        )
+    async with arax_client as client:
+        response = await client.get("/status", params={"id": "q1"})
+    assert response.status_code == 200
+    assert response.json() == expected
+
+
+@pytest.mark.asyncio
 async def test_post_response_stores_the_callback(arax_client, mocker):
     from shepherd_utils.arax.ResponseCache import response_lookup
 

@@ -78,7 +78,7 @@ under a single Shepherd ARAX base path.
 | Load a response by id (numeric ids, and ARS PKs prefixed with `X`) | `GET /response/{id}` (130, 538, 1270, 1335, 1341, 6862) | API-07, OPS-06 | **Served**: ARAX's `get_response`, reading Shepherd's storage and its own ARS (DEC-3). `X` means ARS lookup plus attribute stripping for an id Shepherd's ARS registry knows, and is dropped from a Shepherd id (DEC-19); and the `stats` view uses `validation_result` and `provenance_summary`. |
 | Attribute detail for a stripped response | `GET /response/{detail_lookup}` (4773), `Z` prefix (7357) | API-07 | **Served** (the component cache is in Shepherd's data store). |
 | Recent queries list / active queries | `GET /status?last_n_hours=N`, `GET /status?mode=active` (7156) | OPS-03 | **Served**, from Shepherd's query table. |
-| Original input query of a past run | `GET /status?id=` (7309) | OPS-01 / `get_status(id_)` | **Served**: returns the stored input query. |
+| Original input query of a past run | `GET /status?id=` (7309) | OPS-01 / `get_status(id_)` | **Served**: returns the stored input query, from its archive once Redis has dropped it, or `null`. |
 | Recent ARS PKs | `GET /status?mode=recent_pks&last_n_hours=&authorization=<ars host>` (6978) | API-09 | **Served**, from Shepherd's own ARS. |
 | KP cache listing | `GET /status?mode=kp_cache` (8301) | API-09, EXP-31 | **Served**: ARAX's listing of the KP cache in Shepherd's data store (DEC-18). |
 | SmartAPI listing | `GET /status?authorization=smartapi` (7793) | API-09, EXP-29 | **Served**: kept for the UI (DEC-4). |
