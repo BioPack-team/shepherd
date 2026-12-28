@@ -1,6 +1,8 @@
 """Shepherd's changes to ARAX's Filter_KG/remove_nodes.py. Upstream's own tests
 are in upstream_suite/test_ARAX_filter_kg.py."""
 
+import pytest
+
 from shepherd_utils.arax.ARAX_messenger import ARAXMessenger
 from shepherd_utils.arax.ARAX_response import ARAXResponse
 from shepherd_utils.arax.Filter_KG.remove_nodes import RemoveNodes
@@ -16,11 +18,12 @@ def _node(curie, name):
     }
 
 
-def _treats(drug):
+def _edge(drug, asked_end):
+    drug_end = "object" if asked_end == "subject" else "subject"
     return {
-        "subject": drug,
-        "object": "MONDO:0011122",
-        "predicate": "biolink:treats",
+        drug_end: drug,
+        asked_end: "MONDO:0011122",
+        "predicate": "biolink:related_to",
         "knowledge_level": "not_provided",
         "agent_type": "not_provided",
         "sources": [
@@ -32,7 +35,8 @@ def _treats(drug):
     }
 
 
-def test_a_general_concept_the_user_asked_about_stays():
+@pytest.mark.parametrize("asked_end", ["subject", "object"])
+def test_a_general_concept_the_user_asked_about_stays(asked_end):
     """MONDO:0011122 (obesity disorder) and CHEBI:23888 (drug) are both in
     general_concepts.json. Only the one the user did not ask about is removed."""
     message = ARAXMessenger().from_dict(
@@ -51,8 +55,8 @@ def test_a_general_concept_the_user_asked_about_stays():
                     "CHEBI:23888": _node("CHEBI:23888", "drug"),
                 },
                 "edges": {
-                    "specific": _treats("CHEBI:6801"),
-                    "general": _treats("CHEBI:23888"),
+                    "specific": _edge("CHEBI:6801", asked_end),
+                    "general": _edge("CHEBI:23888", asked_end),
                 },
             },
         }

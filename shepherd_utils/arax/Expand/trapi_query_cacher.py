@@ -75,7 +75,8 @@ KP_SUCCESS_STATUSES = ('Success', 'Complete')
 def get_kp_refusal(response_data: Any) -> str | None:
     if not isinstance(response_data, dict) or response_data.get('status') in (None, *KP_SUCCESS_STATUSES):
         return None
-    if (response_data.get('message') or {}).get('results'):
+    message = response_data.get('message')
+    if isinstance(message, dict) and message.get('results'):
         return None
     return f"{response_data['status']}: {response_data.get('description')}"
 

@@ -526,6 +526,22 @@ def test_a_refused_query_is_reported_and_asked_again(kp, arax_kp_cache_store):
     assert " from cache in " in _querier_query()["description"]
 
 
+@pytest.mark.parametrize(
+    "answer, refusal",
+    [
+        # Retriever's other status for a query that it ran
+        ({"status": "Complete", "message": {"results": []}}, None),
+        ({"status": "Failed", "message": {"results": [{}]}}, None),
+        (
+            {"status": "Failed", "description": "No KP.", "message": "text"},
+            "Failed: No KP.",
+        ),
+    ],
+)
+def test_which_answers_are_refusals(answer, refusal):
+    assert tqc.get_kp_refusal(answer) == refusal
+
+
 def test_a_refused_refresh_keeps_the_stored_answer(kp, arax_kp_cache_store):
     get_result()
     _, query_hash = _record(arax_kp_cache_store)
