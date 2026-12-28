@@ -507,6 +507,35 @@ def test_expand_serves_a_repeat_kp_query_from_the_cache(kp):
     assert " from cache in " not in third["description"]
 
 
+def test_a_refused_query_is_reported_and_asked_again(kp, arax_kp_cache_store):
+    """Retriever answers HTTP 200 with no results when a hop is too big."""
+    kp.reply = (
+        {**_response(0), "status": "QueryTooLarge", "description": "Too many paths."},
+        200,
+        0.5,
+        None,
+    )
+    for _ in range(2):
+        plan = _querier_query()
+        assert plan["status"] == "Error"
+        assert plan["description"] == "QueryTooLarge: Too many paths."
+    assert len(kp.calls) == 2
+
+    kp.reply = ({**_response(0), "status": "Success"}, 200, 0.5, None)
+    assert _querier_query()["description"].startswith("Returned 0 edges in ")
+    assert " from cache in " in _querier_query()["description"]
+
+
+def test_a_refused_refresh_keeps_the_stored_answer(kp, arax_kp_cache_store):
+    get_result()
+    _, query_hash = _record(arax_kp_cache_store)
+    _age(arax_kp_cache_store, query_hash, tqc.AGE_BEFORE_REFRESH_HOURS + 1)
+    kp.reply = ({**_response(0), "status": "QueryTooLarge"}, 200, 0.5, None)
+    KPQueryCacher().refresh_cache()
+    assert _record(arax_kp_cache_store)[0]["status"] == "REFRESH_FAILED: 200"
+    assert get_result()[0] == _response()
+
+
 def test_a_data_store_outage_does_not_fail_the_kp_query(kp, monkeypatch):
     import redis
 

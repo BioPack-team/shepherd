@@ -28,6 +28,8 @@
 #   - from upstream trapi2.0 (2add4986): aux graphs that cite a bound edge are re-pointed at its re-keyed
 #     ARAX edge key (kp_to_arax_edge_keys in _load_kp_json_response)
 #   - from upstream master (9e2320ff2): Retriever's data_release_versions are added to ARAX's envelope
+#   - a KP that answers HTTP 200 without running the query (Retriever's QueryTooLarge) is a warning and an "Error"
+#     in the query plan, with the KP's reason; upstream reports "Returned 0 edges"
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import copy
 import json
@@ -48,7 +50,7 @@ from shepherd_utils.arax.Expand.kp_selector import KPSelector
 from shepherd_utils.arax.ARAX_response import ARAXResponse
 from shepherd_utils.arax.ARAX_messenger import ARAXMessenger
 from shepherd_utils.arax.ARAX_resultify import set_qnode_is_set
-from shepherd_utils.arax.Expand.trapi_query_cacher import KPQueryCacher
+from shepherd_utils.arax.Expand.trapi_query_cacher import KPQueryCacher, get_kp_refusal
 from shepherd_utils.arax import util
 from shepherd_utils import arax_normalization
 from shepherd_utils.arax.BiolinkHelper.biolink_helper import get_biolink_helper
@@ -472,6 +474,10 @@ class TRAPIQuerier:
         if not isinstance(message, dict):
             self.log.warning(f"{self.kp_endpoint}: response.message is not a dict; got {type(message).__name__}")
             self.log.update_query_plan(qedge_key, self.kp_infores_curie, "Warning", "Response message is malformed")
+            return QGOrganizedKnowledgeGraph(), None
+        if refusal := get_kp_refusal(r):
+            self.log.warning(f"{self.kp_infores_curie} did not answer the query for {qedge_key}: {refusal}")
+            self.log.update_query_plan(qedge_key, self.kp_infores_curie, "Error", refusal)
             return QGOrganizedKnowledgeGraph(), None
         kg = message.get('knowledge_graph')
         if not isinstance(kg, dict):
