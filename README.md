@@ -198,6 +198,7 @@ By default each file is fetched from `ARAX_DBS_BASE_URL/<filename>`, which point
 release in ARAX's public S3 bucket (`https://arax-files-public.s3.amazonaws.com/current_release/tier0-20260928/artifacts`;
 browse it at <https://arax-files-public.s3.amazonaws.com/index.html>). `kg2webhost.rtx.ai` no longer
 gets new releases. COHD is not in that folder, so set `ARAX_COHD_URL` or put the file in place yourself.
+Without it the `arax` worker still starts, and only `overlay_clinical_info` fails.
 A single file can be pointed elsewhere with its own override
 (`ARAX_CURIE_TO_PMIDS_URL`, `ARAX_EXPLAINABLE_DTD_URL`, `ARAX_AUTOCOMPLETE_URL`,
 `ARAX_FDA_APPROVED_DRUGS_URL`, `ARAX_COHD_URL`), and each filename can be changed with its

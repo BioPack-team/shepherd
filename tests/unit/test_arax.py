@@ -536,6 +536,46 @@ async def test_legacy_pathfinder_query_is_still_routed(db, mocker, remote_arax):
     assert json.loads(task[1]["workflow"]) == [{"id": "arax.pathfinder"}]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "missing, error, starts",
+    [
+        ("COHDdatabase", RuntimeError("HTTP 404 Not Found"), True),
+        ("COHDdatabase", OSError(30, "Read-only file system"), True),
+        ("ExplainableDTD", RuntimeError("HTTP 404 Not Found"), False),
+    ],
+)
+async def test_the_worker_starts_without_cohd_but_not_without_xdtd(
+    mocker, tmp_path, missing, error, starts
+):
+    """COHD has no public download, and only overlay_clinical_info reads it."""
+
+    def download(url, path, logger):
+        if missing in url:
+            raise error
+        with open(path, "wb") as f:
+            f.write(b"data")
+
+    mocker.patch("shepherd_utils.data_download._download", side_effect=download)
+    mocker.patch.object(worker.settings, "arax_internal_default", True)
+    mocker.patch.object(worker.settings, "arax_dbs_dir", str(tmp_path))
+    for name in ("ensure_arax_pathfinder_dbs", "warm_biolink_cache"):
+        mocker.patch.object(worker, name)
+    for name in ("kp_cache_refresh_loop", "run_poll_loop"):
+        mocker.patch.object(worker, name, new_callable=mocker.AsyncMock)
+    mocker.patch.object(worker, "ProcessPoolManager")
+
+    if starts:
+        await worker.poll_for_tasks()
+    else:
+        with pytest.raises(RuntimeError, match="HTTP 404"):
+            await worker.poll_for_tasks()
+
+    assert worker.run_poll_loop.await_count == (1 if starts else 0)
+    if starts:
+        assert len(list(tmp_path.iterdir())) == 3
+
+
 def test_warm_biolink_cache_builds_the_lookup_map(tmp_path, mocker, caplog):
     """The worker builds the map at startup; the first query then finds it."""
     import os

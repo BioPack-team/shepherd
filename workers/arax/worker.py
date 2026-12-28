@@ -84,12 +84,12 @@ tracer = setup_tracer(STREAM)
 LOGGER = get_worker_logger(STREAM)
 # The data files ARAX's actions read (DEC-6). curie_ngd and the tier0 overlay
 # sqlite (FET, Connect) are the pathfinder's, fetched by
-# ensure_arax_pathfinder_dbs; autocomplete is only used by the UI API.
+# ensure_arax_pathfinder_dbs; autocomplete is only used by the UI API. COHD is
+# only read by overlay_clinical_info, so the worker starts without it.
 ARAX_WORKER_DBS = (
     ARAX_CURIE_TO_PMIDS,
     ARAX_EXPLAINABLE_DTD,
     ARAX_FDA_APPROVED_DRUGS,
-    ARAX_COHD,
 )
 # This process's pool-child setup (done once, by the warmup or the first task)
 # and the number of tasks it has run
@@ -898,6 +898,11 @@ async def poll_for_tasks():
     ensure_arax_pathfinder_dbs(LOGGER)
     if settings.arax_internal_default:
         ensure_arax_dbs(ARAX_WORKER_DBS, LOGGER)
+        try:
+            ensure_arax_dbs((ARAX_COHD,), LOGGER)
+        # OSError: a volume mounted read-only, or no space left for the download
+        except (OSError, RuntimeError) as e:
+            LOGGER.error(f"No COHD file, so overlay_clinical_info will fail: {e}")
     else:
         LOGGER.info(
             "ARAX_INTERNAL_DEFAULT is false; skipping the in-process ARAX data "

@@ -2,7 +2,8 @@
 # Changes from upstream:
 #   - import paths / sys.path hacks only
 #   - the database is RTXConfiguration.cohd_database_path (DEC-6 download) instead of RTX/code/ARAX/KnowledgeSources/COHD_local/data/
-#   - no scp of a missing database from ARAX's servers (the file is provisioned by DEC-6; a missing file behaves as a failed scp did)
+#   - no scp of a missing database from ARAX's servers (the file is provisioned by DEC-6; a missing file raises
+#     FileNotFoundError, where upstream's sqlite3.connect left an empty file that hid it at the next start)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 """This script will build a database and query an index of records for KG and COHD.
 
@@ -39,6 +40,7 @@ class COHDIndex:
         # kg = 'KG2.7.3'
         # self.databaseName = f"COHDdatabase_{lastest_version}_{kg}.db"
         self.databaseName = RTXConfig.cohd_database_path.split('/')[-1]
+        self.success_con = False
         self.success_con = self.connect()
         self.synonymizer = NodeSynonymizer()
 
@@ -73,9 +75,7 @@ class COHDIndex:
             # copy the database file to local if it doesn't exist
             # os.system(f"scp rtxconfig@arax.ncats.io:/data/orangeboard/databases/KG2.3.4/{self.databaseName} {database}")
 
-            self.connection = sqlite3.connect(database)
-            print("INFO: Connecting to database", flush=True)
-            return True
+            raise FileNotFoundError(f"The COHD database is not at {database}")
 
     # Destroy the database connection
     def disconnect(self):
