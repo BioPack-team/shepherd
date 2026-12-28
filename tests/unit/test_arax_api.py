@@ -209,11 +209,12 @@ async def test_stream_without_worker_progress_ends_when_the_query_does(mocker):
 @pytest.mark.asyncio
 async def test_stream_times_out(mocker):
     FakeShepherd(mocker, {})
+    mocker.patch.object(api, "DEFAULT_SYNC_TIMEOUT", 0)
     lines = await _collect(
         await api.arax_stream_query(
-            # TRAPI 2.0: a timeout of 0 means "don't wait" (a negative one
-            # asks for the server's default; see base_routes.sync_timeout)
-            {"stream_progress": True, "parameters": {"timeout": 0}}
+            # The wait is Shepherd's own: a streamed query's timeout is ARAX's
+            # per-KP limit (DEC-40)
+            {"stream_progress": True, "parameters": {"timeout": 30}}
         )
     )
     assert json.loads(lines[-1]) == {

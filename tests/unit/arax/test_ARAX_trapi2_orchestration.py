@@ -421,6 +421,42 @@ def test_expand_options_come_from_additional_properties_and_query_options(
     assert "additional_properties" not in envelope
 
 
+@pytest.mark.parametrize(
+    "extra, kp_timeout",
+    [
+        ({"stream_progress": True, "parameters": {"timeout": 29.2}}, 30),
+        # what the query says for Expand itself wins
+        (
+            {
+                "stream_progress": True,
+                "parameters": {"timeout": 30},
+                "additional_properties": {"kp_timeout": 7},
+            },
+            7,
+        ),
+        ({"stream_progress": True, "parameters": {"timeout": 0}}, None),
+        ({"stream_progress": True, "parameters": {"timeout": -1}}, None),
+        # not streamed: TRAPI's time to wait for the whole Response
+        ({"parameters": {"timeout": 30}}, None),
+    ],
+)
+def test_timeout_is_the_kp_timeout_of_a_streamed_query(monkeypatch, extra, kp_timeout):
+    """DEC-40: the ARAX UI, which streams, sends its per-KP limit there."""
+    from shepherd_utils.arax import ARAX_query
+
+    seen = []
+
+    def apply(self, response, parameters, mode=None):
+        seen.append(dict(parameters))
+        return response
+
+    monkeypatch.setattr(ARAX_query.ARAXExpander, "apply", apply)
+    response = _run(_query(actions=["expand()", "return(store=false)"], **extra))
+    assert response.status == "OK", response.show()
+    (parameters,) = seen
+    assert parameters.get("kp_timeout") == kp_timeout
+
+
 def test_expand_options_reach_a_plan_without_a_message(monkeypatch):
     """Such a plan starts a new envelope, which used to lose them."""
     from shepherd_utils.arax import ARAX_query

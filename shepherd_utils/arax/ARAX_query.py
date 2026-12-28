@@ -50,8 +50,7 @@
 #     the interpreter's max_pathfinder_paths / max_path_length) are read from the query's
 #     additional_properties. Shepherd also reads the legacy query_options, merged into
 #     envelope.additional_properties (not serialized) with additional_properties winning; the response
-#     still carries query_options (actions, query_plan), as before. parameters.timeout is not
-#     mapped to kp_timeout (DEC-29a)
+#     still carries query_options (actions, query_plan), as before
 #   - from upstream trapi2.0 (6098d6ec, #2913): the NodeSynonymizer debug line logs
 #     resolve_name_resolver_url(), not the NAME_RESOLVER_URL fallback
 #   - from upstream master (7efb2b457; DEC-38): a qnode with set_interpretation MANY or ALL is an
@@ -63,10 +62,14 @@
 #   - from upstream master (7efb2b457): Expand's settings (kp_timeout, prune_threshold,
 #     return_minimal_metadata) are kept on response.expand_settings, because a plan without an input
 #     message starts a new envelope, which has no additional_properties
+#   - from upstream master (7efb2b457): parameters.timeout is Expand's kp_timeout, unless the query names
+#     one. Only for a stream_progress query, which is how the ARAX UI calls (DEC-40); for the others it
+#     stays TRAPI's time to wait for the whole Response
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import copy
 import sys
 import os
+import math
 import json
 import re
 import time
@@ -563,6 +566,11 @@ class ARAXQuery:
 
         #### Settings that Expand reads. Kept off the envelope: a plan with no input message starts a new one
         response.expand_settings = dict(response.envelope.additional_properties)
+        #### A stream_progress query's parameters.timeout is the per-KP timeout (rounded up to whole seconds)
+        if query.get('stream_progress') and response.envelope.parameters:
+            timeout = response.envelope.parameters.get('timeout')
+            if timeout is not None and timeout > 0:
+                response.expand_settings.setdefault('kp_timeout', math.ceil(timeout))
 
         #### If a submitter came in, reflect that back into the response
         if "callback" in query and query['callback'] is not None and query['callback'].startswith('http://localhost:8000/ars/'):

@@ -29,6 +29,7 @@ from starlette.responses import HTMLResponse
 from shepherd_server.base_routes import (
     BODY_READ_TIMEOUT_CODE,
     CLIENT_CLOSED_REQUEST_CODE,
+    DEFAULT_SYNC_TIMEOUT,
     QUERY_BODY_ERROR_CODE,
     QUERY_ERROR_CODE,
     QUERY_INVALID_CODE,
@@ -291,6 +292,12 @@ async def _relay_progress(
 
 
 async def arax_stream_query(query: dict) -> Response:
+    """ARAX's streaming ``/query`` (API-02).
+
+    It waits Shepherd's default time, not ``parameters.timeout``: this is how
+    the ARAX UI calls, and the UI (as ARAX itself) means the time limit of each
+    KP request by it, which ARAX applies in Expand (DEC-40).
+    """
     try:
         query_id, response_id, logger = await run_query(ARATargetEnum.ARAX, query)
     except QueryIntakeError as e:
@@ -301,7 +308,7 @@ async def arax_stream_query(query: dict) -> Response:
     # ARAX streams with HTTP 200 whatever happens; the outcome is in the body
     return StreamingResponse(
         stream_query_progress(
-            query_id, response_id, logger, query_timeout(query), query
+            query_id, response_id, logger, float(DEFAULT_SYNC_TIMEOUT), query
         ),
         media_type="text/event-stream",
     )

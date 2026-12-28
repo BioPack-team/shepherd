@@ -246,7 +246,7 @@ Status (2026-11-23):
 - **D1** done (DEC-25): `catrax-xcrg==1.0.1.dev2`. Its known bugs are BioPack-team/shepherd#273, #274, #275 and #276.
 - **D2** done (DEC-23).
 - **D3** done (DEC-22).
-- **D4** decided: keep `parameters.timeout` as the whole-query timeout. It's a UI issue (DEC-29a).
+- **D4** decided: keep `parameters.timeout` as the whole-query timeout. It's a UI issue (DEC-29a). Changed later for streamed queries, which is how the UI calls: there it is the per-KP timeout (DEC-40).
 - **Data (items 35-37 and 43-46)** done for the ARAX files (DEC-30). Item 35 is done in
   `infer_utilities` here and in `ARAX_infer` with items 31-35. Item 46 (the config rename) is done
   below. The pathfinder files (`curie_ngd`, tier0-info-for-overlay) move in a separate PR.
