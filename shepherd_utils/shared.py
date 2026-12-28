@@ -41,7 +41,7 @@ from .logger import (
 )
 from .reclaim import reclaim_orphaned
 from .query_errors import QueryError, error_status
-from .response_limit import fail_response_too_large
+from .response_limit import fail_response_too_large, get_too_large_reason
 from .trapi import binding_ids, edge_support_graphs
 from .task_deadline import (
     TIMEOUT_STATUS,
@@ -1012,8 +1012,20 @@ async def _guard_response_size(
     callbacks cleared, CRITICAL log) and the error re-raised so the lifecycle
     routes the task to ``finish_query``, which records ``RESPONSE_TOO_LARGE``.
 
-    A cap of 0 (the default) disables the check without touching the
-    datastore.
+    A response already discarded is stopped here too, by its marker rather
+    than its size. The discard leaves a small tombstone in the big response's
+    place, which sails through the size check below, so every operation left
+    in the workflow used to run its whole job over an empty message -- a
+    too-large query's logs showed omnicorp, scoring, sorting and filtering all
+    running after the discard, as though the error had been shrugged off.
+    There is nothing left for them to do: the marker is permanent, and
+    ``finish_query`` ends the query with ``RESPONSE_TOO_LARGE`` whatever status
+    this failure carries. ``finish_query`` and ``merge_message`` have their own
+    lifecycles and never reach this guard, so nothing that still has work to do
+    is stopped by the marker.
+
+    A cap of 0 disables both checks without touching the datastore: nothing
+    can have been discarded under a cap that was never set.
     """
     if settings.max_response_size_bytes <= 0:
         return
@@ -1022,6 +1034,16 @@ async def _guard_response_size(
     query_id = fields.get("query_id")
     if not response_id or not query_id:
         return
+    discarded = await get_too_large_reason(response_id)
+    if discarded is not None:
+        logger.warning(
+            f"Response {response_id} was discarded as too large ({discarded}); "
+            f"skipping {stream} and finishing the query."
+        )
+        raise ResponseTooLargeError(
+            f"{stream}: response {response_id} was already discarded as too "
+            f"large ({discarded})"
+        )
     try:
         await enforce_response_size_limit(response_id, logger)
     except ResponseTooLargeError as e:
