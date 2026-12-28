@@ -46,6 +46,13 @@ from .query_errors import QueryError
 
 tracer = trace.get_tracer(__name__)
 
+# Asks Retriever to zstd-compress the callback it POSTs back; the callback route
+# stores that body as it came. It has to be asked for by this name: Retriever
+# used to go by Accept-Encoding, which httpx sends on its own, and since
+# 2026-06-17 (retriever 8f1b801) reads only this header. A service that doesn't
+# know it sends plain JSON, which the callback route takes as well.
+LOOKUP_HEADERS = {"Callback-Accept-Encoding": "zstd"}
+
 # How many lookup submissions one process has in flight at once, across every
 # task it runs (#221, C6-8). Each holds a Postgres connection while it
 # registers its callback; half the pool leaves the rest for the callback wait
@@ -112,7 +119,9 @@ async def run_async_lookup(
             f"[{callback_id}] Sending lookup query to {settings.kg_retrieval_url}",
         )
         try:
-            response = await client.post(settings.kg_retrieval_url, json=message)
+            response = await client.post(
+                settings.kg_retrieval_url, json=message, headers=LOOKUP_HEADERS
+            )
             return AsyncResponse(
                 status_code=response.status_code,
                 success=response.status_code == 200,

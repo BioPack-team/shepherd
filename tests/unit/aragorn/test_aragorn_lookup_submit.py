@@ -92,6 +92,25 @@ async def test_run_async_lookup_connect_error_is_not_in_flight(redis_mock, mocke
 
 
 @pytest.mark.asyncio
+async def test_run_async_lookup_asks_for_a_zstd_callback(redis_mock, mocker):
+    """Retriever compresses the callback only when asked by this header.
+    Accept-Encoding, which httpx sends on its own, isn't enough."""
+    mocker.patch.object(lk, "add_callback_id", new_callable=mocker.AsyncMock)
+    requests = []
+
+    def accept(request):
+        requests.append(request)
+        return httpx.Response(200)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(accept)) as client:
+        out = await run_async_lookup(client, {"message": {}}, "qid", logger)
+    assert out.success is True
+    (request,) = requests
+    assert request.headers["Callback-Accept-Encoding"] == "zstd"
+    assert request.headers["Content-Type"] == "application/json"
+
+
+@pytest.mark.asyncio
 async def test_aragorn_lookup_keeps_in_flight_callback_ids(redis_mock, mocker):
     """Only submissions that definitely failed lose their callback id."""
     mocker.patch.object(

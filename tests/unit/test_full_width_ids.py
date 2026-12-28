@@ -66,7 +66,7 @@ async def test_lookup_callback_ids_are_full_width(monkeypatch):
     monkeypatch.setattr(lookup, "add_callback_id", _add_callback_id)
 
     class _Client:
-        async def post(self, url, json):
+        async def post(self, url, json, headers=None):
             class _R:
                 status_code = 200
 
