@@ -70,7 +70,25 @@ def _run(query):
 
 
 def _stream(araxq, query):
-    """query_return_stream's lines, failing rather than hanging if it never ends."""
+    """query_return_stream's lines, failing rather than hanging if it never ends.
+
+    The query thread is held until the stream is past its first status check:
+    query_return_stream (upstream's) yields nothing at all when the query is
+    already DONE there (D-21 in docs/ARAX_PORT_BASELINE.md), which a quick
+    query can be.
+    """
+    import time
+
+    run_query = araxq.asynchronous_query
+
+    def asynchronous_query(*args, **kwargs):
+        # query_return_stream sets its lock just before that check
+        while araxq.lock is None:
+            time.sleep(0.01)
+        time.sleep(0.2)
+        return run_query(*args, **kwargs)
+
+    araxq.asynchronous_query = asynchronous_query
     lines = []
 
     def consume():
