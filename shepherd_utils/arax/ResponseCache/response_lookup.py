@@ -22,7 +22,7 @@
 #   - store_callback keeps the posted body in Shepherd's data store (capped at
 #     5000 entries, as upstream caps its files) instead of data/callbacks/
 #   - TRAPI 2.0 (Shepherd serves and stores 2.0 only): responses are validated as
-#     TRAPI 2.0.0 with reasoner-validator 7.1.3, upstream trapi2.0's pin (bd6b005c..642b29a3;
+#     TRAPI 2.0.0 with reasoner-validator 7.1.4, upstream master's pin (bd6b005c..642b29a3, bae114bb2;
 #     DEC-33); the ValidatorFailed log entries it adds carry
 #     an RFC 3339 timestamp with offset, as 2.0 LogEntry requires; the X view's
 #     stripped node/edge `attributes` and edge `sources` are omitted, not null
