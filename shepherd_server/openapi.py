@@ -51,9 +51,14 @@ def trapi_component_schemas() -> dict:
     }
 
 
-def construct_open_api_schema(app, description=None, infores=None, subpath=""):
+def construct_open_api_schema(
+    app, description=None, infores=None, subpath="", x_trapi=None
+):
     """
     This creates the Open api schema object
+
+    ``x_trapi`` holds members of ``info.x-trapi`` that are true for this app
+    only; the ones in ``openapi-config.yaml`` go to every app.
 
     :return:
     """
@@ -96,6 +101,7 @@ def construct_open_api_schema(app, description=None, infores=None, subpath=""):
         # The TRAPI version is the one the code speaks, not a second copy
         # to keep in step by hand.
         open_api_schema["info"]["x-trapi"]["version"] = SCHEMA_VERSION
+        open_api_schema["info"]["x-trapi"].update(x_trapi or {})
 
     if contact_config:
         open_api_schema["info"]["contact"] = contact_config
@@ -132,7 +138,7 @@ def construct_open_api_schema(app, description=None, infores=None, subpath=""):
     return open_api_schema
 
 
-def set_open_api_schema(app, description=None, infores=None, subpath=""):
+def set_open_api_schema(app, description=None, infores=None, subpath="", x_trapi=None):
     """Pin a custom OpenAPI schema on ``app``.
 
     Assigning ``app.openapi_schema`` directly is not enough on modern FastAPI:
@@ -143,7 +149,11 @@ def set_open_api_schema(app, description=None, infores=None, subpath=""):
     fixed schema. See https://fastapi.tiangolo.com/how-to/extending-openapi/.
     """
     schema = construct_open_api_schema(
-        app, description=description, infores=infores, subpath=subpath
+        app,
+        description=description,
+        infores=infores,
+        subpath=subpath,
+        x_trapi=x_trapi,
     )
 
     def openapi():

@@ -766,4 +766,15 @@ async def custom_swagger_ui_html(req: Request) -> HTMLResponse:
     )
 
 
-set_open_api_schema(ARAX, infores="infores:shepherd-arax", subpath="/arax")
+set_open_api_schema(
+    ARAX,
+    infores="infores:shepherd-arax",
+    subpath="/arax",
+    # As ARAX's own document says. No multi-CURIE queries: MANY and ALL are
+    # rejected (DEC-38)
+    x_trapi={
+        "multicuriequery": False,
+        "asyncquery": True,
+        "pathfinderquery": True,
+    },
+)
