@@ -582,7 +582,7 @@ class ARAXConnect:
         #### nodes then have the preferred ids too. (Expand sends the query's ids as they came, DEC-9)
         for qnode in (query["message"]["query_graph"].get("nodes") or {}).values():
             if qnode.get("ids"):
-                qnode["ids"] = eu.get_canonical_curies_list(qnode["ids"], self.response)
+                qnode["ids"] = eu.get_canonical_curies_list(qnode["ids"], self.response, drug_chemical_conflate=True)
         if self.response.status != 'OK':
             return self.response
         qedge_keys = list(query["message"].get("query_graph", {}).get("edges", {}))

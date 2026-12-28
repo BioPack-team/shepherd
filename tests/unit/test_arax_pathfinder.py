@@ -303,9 +303,10 @@ def test_unanswerable_query_graph_raises(mocker, qgraph, expected):
 
 
 def test_paths_are_searched_between_preferred_ids(mocker):
-    """Retriever and the data files know a node by its preferred id only."""
+    """Retriever and the data files know a node by its preferred id only, with
+    drug and chemical ids conflated."""
     synonymizer = "shepherd_utils.arax.NodeSynonymizer.node_synonymizer.NodeSynonymizer"
-    mocker.patch(f"{synonymizer}.__init__", return_value=None)
+    init = mocker.patch(f"{synonymizer}.__init__", return_value=None)
     mocker.patch(
         f"{synonymizer}.get_canonical_curies",
         return_value={"CHEBI:31690": {"preferred_curie": "CHEBI:45783"}, "X:1": None},
@@ -325,6 +326,7 @@ def test_paths_are_searched_between_preferred_ids(mocker):
         "n0",
         "n1",
     )
+    init.assert_called_once_with(drug_chemical_conflate=True)
 
     # GitHub, where the synonymizer gets the Biolink model, does not answer
     mocker.patch(f"{synonymizer}.__init__", side_effect=RuntimeError("no BMT"))

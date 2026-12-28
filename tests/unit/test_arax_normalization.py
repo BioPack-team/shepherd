@@ -2,11 +2,16 @@
 on, off (CURIEs taken as already normalized) and compare."""
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+import shepherd_utils.arax.Expand.expand_utilities as eu
+from shepherd_server.aras.arax import _normalizer_results
 from shepherd_utils import arax_normalization as AN
+from shepherd_utils.arax.ARAX_response import ARAXResponse
 from shepherd_utils.arax.NodeSynonymizer.node_synonymizer import NodeSynonymizer
+from shepherd_utils.arax.Overlay.compute_ngd import ComputeNGD
 from shepherd_utils.config import settings
 
 # What the Node Normalizer answers for a drug given by a non-preferred id
@@ -69,22 +74,57 @@ def test_on_asks_the_node_normalizer(synonymizer):
     assert calls == [["MESH:D000068877"]]
 
 
-def test_the_node_normalizer_is_asked_for_the_conflated_drug(mocker):
-    """Retriever knows docetaxel by one id, CHEBI:59809. Without drug conflation
-    the Node Normalizer keeps CHEBI:4672, which finds nothing there."""
+@pytest.fixture
+def conflate_flags(mocker):
+    """The Node Normalizer answers CHEBI:59809 for docetaxel's CHEBI:4672 only
+    when it is asked for conflated ids. Lists the flag of each request, None when
+    it was not sent."""
+    flags = []
 
     def nodenorm(url, json, timeout):
-        conflated = json.get("drug_chemical_conflate", False)
-        preferred = "CHEBI:59809" if conflated else "CHEBI:4672"
-        answer = {"id": {"identifier": preferred}, "type": ["biolink:SmallMolecule"]}
+        flags.append(json.get("drug_chemical_conflate"))
+        answer = {
+            "id": {"identifier": "CHEBI:59809" if flags[-1] else "CHEBI:4672"},
+            "equivalent_identifiers": [{"identifier": "CHEBI:4672"}],
+            "type": ["biolink:SmallMolecule"],
+        }
         return mocker.Mock(json=lambda: dict.fromkeys(json["curies"], answer))
 
-    syn = NodeSynonymizer()
-    mocker.patch.object(syn._session, "post", side_effect=nodenorm)
+    mocker.patch("requests.Session.post", side_effect=nodenorm)
+    return flags
 
-    result = syn.get_canonical_curies(["CHEBI:4672"])
 
-    assert result["CHEBI:4672"]["preferred_curie"] == "CHEBI:59809"
+# Who asks with the flag is tested in test_ARAX_connect.py (xCRG) and
+# test_arax_pathfinder.py. With it metformin has 335 equivalent ids, not 18, and
+# looking all of them up takes /entity to its 30 s limit.
+@pytest.mark.parametrize(
+    "ask",
+    [
+        lambda: _normalizer_results(["CHEBI:4672"]),
+        lambda: ComputeNGD._get_canonical_curies_map(
+            Mock(response=ARAXResponse()), ["CHEBI:4672"]
+        ),
+        lambda: eu.get_canonical_curies_dict("CHEBI:4672", ARAXResponse()),
+        lambda: eu.get_canonical_curies_list("CHEBI:4672", ARAXResponse()),
+    ],
+    ids=["entity", "ngd", "expand_dict", "expand_list"],
+)
+def test_other_lookups_do_not_ask_for_conflated_ids(ask, conflate_flags):
+    assert "CHEBI:4672" in ask()
+    assert conflate_flags and set(conflate_flags) == {None}
+
+
+def test_answers_with_and_without_conflation_do_not_mix(conflate_flags):
+    plain = NodeSynonymizer()
+    conflated = NodeSynonymizer(drug_chemical_conflate=True)
+    for _ in range(2):
+        for synonymizer, preferred in (
+            (plain, "CHEBI:4672"),
+            (conflated, "CHEBI:59809"),
+        ):
+            answer = synonymizer.get_canonical_curies("CHEBI:4672")["CHEBI:4672"]
+            assert answer["preferred_curie"] == preferred
+    assert conflate_flags == [None, True]  # the second round is from the cache
 
 
 def test_off_takes_curies_as_normalized_with_the_kps_names_and_categories(

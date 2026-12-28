@@ -7,6 +7,7 @@
 #   - from upstream trapi2.0 (2add4986): new get_support_graph_ids; convert_qg_organized_kg_to_standard_kg
 #     no longer lets an unbound node / edge overwrite a bound one (and gives the unbound ones empty
 #     qnode_keys / qedge_keys)
+#   - get_canonical_curies_list can ask for the drug-chemical conflated ids (for xCRG)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 # This file contains utilities/helper functions for general use within the Expand module
 import copy
@@ -390,10 +391,11 @@ def get_canonical_curies_dict(curie: Union[str, list[str]], log: ARAXResponse) -
             return {}
 
 
-def get_canonical_curies_list(curie: Union[str, list[str]], log: ARAXResponse) -> list[str]:
+def get_canonical_curies_list(curie: Union[str, list[str]], log: ARAXResponse,
+                              drug_chemical_conflate: bool = False) -> list[str]:
     curies = convert_to_list(curie)
     try:
-        synonymizer = NodeSynonymizer()
+        synonymizer = NodeSynonymizer(drug_chemical_conflate=drug_chemical_conflate)
         log.debug(f"Sending NodeSynonymizer.get_canonical_curies() a list of {len(curies)} curies")
         canonical_curies_dict = synonymizer.get_canonical_curies(curies)
         log.debug("Got response back from NodeSynonymizer")

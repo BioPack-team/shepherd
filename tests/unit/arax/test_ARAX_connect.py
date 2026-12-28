@@ -8,6 +8,7 @@ envelope.
 
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 import translator_tom
@@ -18,6 +19,7 @@ from shepherd_utils.arax.ARAX_connect import ARAXConnect
 from shepherd_utils.arax.ARAX_messenger import ARAXMessenger
 from shepherd_utils.arax.ARAX_response import ARAXResponse
 from shepherd_utils.arax.Expand import expand_utilities
+from shepherd_utils.arax.NodeSynonymizer.node_synonymizer import NodeSynonymizer
 from shepherd_utils.arax.openapi_server.models.analysis import Analysis
 from shepherd_utils.arax.openapi_server.models.knowledge_graph import KnowledgeGraph
 from shepherd_utils.arax.RTXConfiguration import RTXConfiguration
@@ -29,6 +31,9 @@ REHYDRATE = "http://retriever.test/rehydrate"
 
 class PreferredAlready:
     """A Node Normalizer that knows every id, as its own preferred one."""
+
+    def __init__(self, drug_chemical_conflate=False):
+        pass
 
     def get_canonical_curies(self, curies):
         return {curie: {"preferred_curie": curie} for curie in curies}
@@ -547,15 +552,18 @@ def test_an_empty_xcrg_answer_is_neither_stored_nor_reused(
 
 def test_xcrg_asks_retriever_with_preferred_ids(xcrg, monkeypatch):
     """Retriever matches preferred ids only: docetaxel's CHEBI:4672 finds nothing
-    there, its preferred id finds hundreds of genes. An id the Node Normalizer
-    does not know is sent as it came, and the answer repeats the user's query."""
-    preferred = {"CHEBI:4672": {"preferred_curie": "CHEBI:59809"}, "X:1": None}
+    there, its preferred id finds hundreds of genes. The Node Normalizer gives
+    that id only when it is asked for conflated ones. An id that it does not know
+    is sent as it came, and the answer repeats the user's query."""
 
-    class Synonymizer:
-        def get_canonical_curies(self, curies):
-            return {curie: preferred[curie] for curie in curies}
+    def nodenorm(self, url, json, timeout):
+        assert json.pop("drug_chemical_conflate") is True
+        known = {"CHEBI:4672": {"id": {"identifier": "CHEBI:59809"}}}
+        answer = {curie: known.get(curie) for curie in json["curies"]}
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: answer)
 
-    monkeypatch.setattr(expand_utilities, "NodeSynonymizer", Synonymizer)
+    monkeypatch.setattr("requests.Session.post", nodenorm)
+    monkeypatch.setattr(expand_utilities, "NodeSynonymizer", NodeSynonymizer)
     for curie, sent in (("CHEBI:4672", "CHEBI:59809"), ("X:1", "X:1")):
         query_graph = json.loads(json.dumps(XCRG_QG))
         query_graph["nodes"]["gene"]["ids"] = [curie]

@@ -213,7 +213,9 @@ def execute_pathfinding(
     # As ARAX's connect_nodes does: Retriever and the data files know a node by its
     # preferred id only. An id the Node Normalizer doesn't know is searched as it came.
     try:
-        canonical = NodeSynonymizer().get_canonical_curies(pinned_node_ids)
+        canonical = NodeSynonymizer(drug_chemical_conflate=True).get_canonical_curies(
+            pinned_node_ids
+        )
     except RuntimeError as e:
         # It loads the Biolink model from GitHub, which this worker doesn't need otherwise
         logger.warning(f"Searching the ids as they came: {e}")
