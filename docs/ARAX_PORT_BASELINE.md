@@ -7,6 +7,8 @@ issues and a future parity register (like `ARS_PARITY_REGISTER.md`).
 
 - **Upstream:** [RTXteam/RTX](https://github.com/RTXteam/RTX), `master` at
   `9485431` (2026-09-21).
+  The port has since taken upstream's changes up to `419df9aaa` (2026-12-15); see
+  `ARAX_TRAPI2_UPSTREAM_SYNC.md`.
 - **Shepherd:** inventoried at `main` `e3bc720`; the Shepherd columns reflect the port
   on branch `claude/optimistic-gauss-bjtrzh`.
 - **Method:** static reading of the code. Nothing was executed against a live

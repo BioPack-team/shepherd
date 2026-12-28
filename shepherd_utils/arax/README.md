@@ -4,6 +4,10 @@ A module-for-module port of the ARAX reasoner (`RTXteam/RTX`, pinned to commit
 `9485431`), run in-process by Shepherd's ARAX worker (DEC-14 in
 `docs/ARAX_PORT_BASELINE.md`).
 
+It is in sync with `RTXteam/RTX` `master` @ `419df9aaa` (2026-12-15). The changes taken
+since `9485431` are listed in `docs/ARAX_TRAPI2_UPSTREAM_SYNC.md`, and each file's
+header names the ones it has.
+
 Rules for this directory:
 
 - **Upstream layout and names.** Each ported file keeps its ARAX filename
