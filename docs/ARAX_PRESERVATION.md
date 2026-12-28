@@ -132,7 +132,7 @@ upstream suite's `test_ARAX_infer.py` covers the rest with `--arax-live`.
   tests pass; 2 are xfails for DEC-4 (Shepherd's Retriever instead of a
   per-maturity URL).
 - **`test_xcrg.py`:** ARAX's side of the call (the query it hands xCRG,
-  routing, the log adapter), plus strict xfails for #273 and #274.
+  routing, the log adapter), plus a strict xfail for #274.
 - **`test_ARAX_connect.py`:** Shepherd's wiring (the `xcrg.Config` fields),
   the cache and `bypass_cache`.
 - **`test_mock_data.py`:** a strict xfail while #275 stands (the mock
