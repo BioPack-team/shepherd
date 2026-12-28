@@ -4,4 +4,4 @@ httpx==0.28.1
 # Needed for pathfinder.telemetry.child_bootstrap()'s RequestsInstrumentor;
 # shepherd's own otel deps (sdk, otlp exporter) already cover the rest of
 # catrax-pathfinder's optional [otel] extra.
-opentelemetry-instrumentation-requests==0.63b1
+opentelemetry-instrumentation-requests==0.66b0

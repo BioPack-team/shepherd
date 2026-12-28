@@ -15,5 +15,5 @@ requests
 requests-cache==1.2.1
 # Client spans for ARAX's KP, Node Normalizer and Connect calls
 # (shepherd_utils.arax_tracing)
-opentelemetry-instrumentation-aiohttp-client==0.63b1
-opentelemetry-instrumentation-requests==0.63b1
+opentelemetry-instrumentation-aiohttp-client==0.66b0
+opentelemetry-instrumentation-requests==0.66b0
