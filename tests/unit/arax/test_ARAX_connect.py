@@ -246,6 +246,17 @@ def test_connect_nodes_reads_required_intermediate_categories(pathfinder):
     assert "biolink:Gene" in call["category_constraints"]
 
 
+def test_connect_nodes_rejects_a_second_intermediate_category(pathfinder):
+    qg = json.loads(json.dumps(PATHFINDER_QG))
+    qg["paths"]["p0"]["constraints"] = [
+        {"required_intermediate_categories": ["biolink:Gene", "biolink:Disease"]}
+    ]
+    response = _response(qg)
+    ARAXConnect().apply(response, {"action": "connect_nodes"})
+    assert response.status == "ERROR"
+    assert "Number of constraint nodes: 2" in response.show()
+
+
 def test_connect_nodes_leaves_out_aux_graphs_without_edges(pathfinder, monkeypatch):
     """TRAPI 2.0 forbids an aux graph without edges and a binding without ids:
     a path whose edges PathFinder could not extract is dropped with its

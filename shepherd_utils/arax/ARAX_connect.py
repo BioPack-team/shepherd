@@ -466,7 +466,7 @@ class ARAXConnect:
             return None
         if len(path.constraints[0].required_intermediate_categories) > 1:
             self.response.error(f"Currently, PathFinder can only handle one constraint node. "
-                                f"Number of constraint nodes: {len(path.intermediate_categories)}")
+                                f"Number of constraint nodes: {len(path.constraints[0].required_intermediate_categories)}")
 
         return path.constraints[0].required_intermediate_categories[0]
 
