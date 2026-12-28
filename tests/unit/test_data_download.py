@@ -238,6 +238,18 @@ def test_download_reports_a_mid_transfer_stall(tmp_path, mocker):
         )
 
 
+def test_a_download_that_was_cut_off_is_an_error(tmp_path, mocker):
+    urlopen = mocker.patch.object(data_download.urllib.request, "urlopen")
+    resp = urlopen.return_value.__enter__.return_value
+    resp.headers.get.return_value = "10"
+    resp.read.side_effect = [b"1234", b""]
+
+    with pytest.raises(RuntimeError, match="closed after 4 of 10 bytes"):
+        data_download._download(
+            "http://example.invalid/x", str(tmp_path / "out"), logger
+        )
+
+
 # --- ARAX blocked list -------------------------------------------------------
 
 

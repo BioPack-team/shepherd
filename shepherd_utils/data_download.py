@@ -119,6 +119,12 @@ def _download(url: str, dest_path: str, logger: logging.Logger) -> None:
             f"transfer stalled -- check for an egress proxy or a rate limit, or "
             f"raise DATASET_DOWNLOAD_TIMEOUT_SEC."
         ) from e
+    # http.client ends a body that was cut off like a complete one
+    if total is not None and read != total:
+        raise RuntimeError(
+            f"download failed for {url}: the connection closed after {read} of "
+            f"{total} bytes."
+        )
     logger.info(f"Download complete: {read / 1e6:.0f} MB")
 
 
