@@ -227,6 +227,7 @@ def test_knowledge_source_attribute_constraints_are_refused(outputs, case):
     them and sends nothing."""
     _, port = outputs
     rec = port[case]
+    assert rec["exception"] is None
     assert rec["status"] == "ERROR"
     assert rec["error_code"] == "UnsupportedConstraint"
     assert rec["requests"] == []

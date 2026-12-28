@@ -456,8 +456,10 @@ The item numbers go on from section 2.
 64. **Knowledge sources in `constraints.attributes`** (7efb2b457). `knowledge_source`,
     `primary_knowledge_source` and `aggregator_knowledge_source` are an
     `UnsupportedConstraint` error, 400, with a hint to use `constraints.sources`
-    (DEC-29b). The port kept reading them at first, but Retriever refuses them, so the
-    query ended as a success with 0 results.
+    (DEC-29b). The port kept reading them at first, but Retriever refuses them, so it
+    gave nothing for that edge: a lookup ended as a success with 0 results, a "what
+    treats" query had only xDTD's predictions, and an optional or excluded edge was
+    ignored.
 
 No golden changes. What differs from the goldens (recorded from `9485431`) is listed in
 `test_query_parity.py`, `test_aux_parity.py` and `test_expand_parity.py`, each with a
