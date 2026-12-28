@@ -8,6 +8,7 @@ seals the response after its own last write; every later write is refused,
 atomically with the check (WATCH/MULTI/EXEC), and the late task stops.
 """
 
+import contextlib
 import json
 import logging
 import pickle
@@ -295,8 +296,12 @@ async def test_a_task_whose_save_is_refused_stops_without_handing_the_query_on(
     assert await _stored("r1") == before
     lifecycle["wrap"].assert_not_awaited()
     lifecycle["fail"].assert_not_awaited()
-    lifecycle["ack"].assert_awaited_once_with(
-        "some_stream", "consumer", "msg-1", logger
+    lifecycle["ack"].assert_awaited_once()
+    assert lifecycle["ack"].await_args.args == (
+        "some_stream",
+        "consumer",
+        "msg-1",
+        logger,
     )
     # Not flushed into the finished query's (delivered, archived) log list.
     lifecycle["save_logs"].assert_not_awaited()
@@ -422,6 +427,66 @@ async def test_merge_does_not_start_a_pass_for_a_finished_query(
     reenqueued = await _drive_merge(mocker, pool, _wake_task())
 
     assert pool.calls == []
+    reenqueued.assert_not_awaited()
+    assert await db.get_ready_callbacks("r1", logger) == []
+
+
+async def test_a_spare_wake_task_for_a_finished_query_is_quiet(
+    merge_query, mocker, monkeypatch, caplog
+):
+    """Each callback enqueues a wake task; the first one merges them all. A
+    spare one read only after the query finished finds it sealed with
+    nothing left to merge: no warning, no error."""
+    monkeypatch.setattr(settings, "max_response_size", "0")
+    await db.clear_ready_callbacks("r1", logger)  # the first wake merged them
+    await db.seal_response("r1", logger)
+    pool = _FakePool([])
+
+    with caplog.at_level(logging.DEBUG):
+        reenqueued = await _drive_merge(mocker, pool, _wake_task())
+
+    assert pool.calls == []
+    reenqueued.assert_not_awaited()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+class _RecordingTracer:
+    """Stands in for the merge worker's tracer: notes every exception that
+    leaves a span, which the real one records with its traceback and ERROR
+    status."""
+
+    def __init__(self, mocker):
+        self.escaped = []
+        self.span = mocker.MagicMock()
+
+    @contextlib.contextmanager
+    def start_as_current_span(self, *args, **kwargs):
+        try:
+            yield self.span
+        except BaseException as e:
+            self.escaped.append(e)
+            raise
+
+
+@pytest.mark.parametrize("sealed_during_pass", [False, True])
+async def test_a_finished_query_is_not_an_error_on_the_merge_span(
+    merge_query, mocker, monkeypatch, sealed_during_pass
+):
+    """Whether the seal is found before the pass or refuses its save, the
+    span is marked, not failed: nothing escapes it."""
+    monkeypatch.setattr(settings, "max_response_size", "0")
+    if sealed_during_pass:
+        pool = _FakePool([ResponseSealedError("r1")])
+    else:
+        await db.seal_response("r1", logger)
+        pool = _FakePool([])
+    tracer = _RecordingTracer(mocker)
+    mocker.patch.object(merge_worker, "tracer", tracer)
+
+    reenqueued = await _drive_merge(mocker, pool, _wake_task())
+
+    assert tracer.escaped == []
+    tracer.span.set_attribute.assert_any_call("query.already_finished", True)
     reenqueued.assert_not_awaited()
     assert await db.get_ready_callbacks("r1", logger) == []
 

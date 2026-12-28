@@ -50,13 +50,12 @@ from shepherd_utils.logger import (
     resolve_log_level,
 )
 from shepherd_utils.otel import setup_tracer
-from shepherd_utils.process_pool import ProcessPoolManager
+from shepherd_utils.process_pool import ProcessPoolManager, prewarm
 from shepherd_utils.response_limit import (
     fail_response_too_large,
     get_too_large_reason,
 )
 from shepherd_utils.shared import (
-    record_task_duration,
     run_poll_loop,
     filter_kgraph_orphans,
     merge_kgraph,
@@ -242,28 +241,34 @@ def merge_answer(target, result_message, answer, results, qnode_ids):
     # There are also cases where subpredicates in rules can lead to the same answer.  So here we
     # also unify that.   If we decide to pass rules along with the answers, we'll have to be a bit
     # more careful.
-    lookup_edgesets = [get_edgeset(result) for result in results["lookup"]]
-    earlier = _earlier_inferred_edges(target, result_message, results["lookup"])
     kg_edges = result_message["message"]["knowledge_graph"]["edges"]
-    aux_graphs = result_message["message"].get("auxiliary_graphs") or {}
-    # A rule result an earlier fold already turned into support for this
-    # answer is a repeat, as it would be within one fold.
-    creative_edgesets = {
-        frozenset((aux_graphs.get(aux_id) or {}).get("edges") or [])
-        for edge_id in earlier.values()
-        for aux_id in _support_attribute(kg_edges[edge_id]).get("value") or []
-    }
-    creative_results = []
-    for result in results["creative"]:
-        creative_edges = get_edgeset(result)
-        if creative_edges in lookup_edgesets:
-            continue
-        elif creative_edges in creative_edgesets:
-            continue
-        else:
-            creative_edgesets.add(creative_edges)
-            creative_results.append(result)
-    results["creative"] = creative_results
+    # Everything in steps 0 and 3 serves new rule results. An answer this
+    # pass brought none for -- most of them, once a query's results have
+    # accumulated over several passes -- skips it: otherwise every pass
+    # rebuilt each answer's support sets just to compare nothing against them.
+    earlier: dict = {}
+    if results["creative"]:
+        lookup_edgesets = [get_edgeset(result) for result in results["lookup"]]
+        earlier = _earlier_inferred_edges(target, result_message, results["lookup"])
+        aux_graphs = result_message["message"].get("auxiliary_graphs") or {}
+        # A rule result an earlier fold already turned into support for this
+        # answer is a repeat, as it would be within one fold.
+        creative_edgesets = {
+            frozenset((aux_graphs.get(aux_id) or {}).get("edges") or [])
+            for edge_id in earlier.values()
+            for aux_id in _support_attribute(kg_edges[edge_id]).get("value") or []
+        }
+        creative_results = []
+        for result in results["creative"]:
+            creative_edges = get_edgeset(result)
+            if creative_edges in lookup_edgesets:
+                continue
+            elif creative_edges in creative_edgesets:
+                continue
+            else:
+                creative_edgesets.add(creative_edges)
+                creative_results.append(result)
+        results["creative"] = creative_results
     # 1. Create node bindings for the original creative qnodes and lookup qnodes
     mergedresult = {"node_bindings": {}}
     for q in qnode_ids:
@@ -947,10 +952,34 @@ async def _drop_callbacks_of_finished_query(
     refused again, and as a merge failure it would back off, re-enqueue and
     finally log the batch as unmergeable. One WARNING, in this worker's
     output.
+
+    Usually nothing is left to drop. Every callback enqueues its own wake
+    task, and the first one to take the lock merges the whole ready set, so
+    the rest find their callbacks already in the response. When this worker
+    is behind, those spare wake tasks are only read after the query has
+    finished, and then they find it sealed with an empty ready set. That is
+    normal, so it's logged at DEBUG.
     """
-    logger.warning(f"[{callback_id}] {STREAM}: {error}; dropping its ready callbacks.")
     try:
         orphans = await get_ready_callbacks(error.response_id, logger)
+    except Exception as e:
+        # They age out of the ready index with the query's other keys.
+        logger.error(
+            f"[{callback_id}] Failed to read the ready callbacks of "
+            f"{error.response_id}: {e}"
+        )
+        return
+    if not orphans:
+        logger.debug(
+            f"[{callback_id}] {STREAM}: {error}; its callbacks were already "
+            "merged, so there is nothing to drop."
+        )
+        return
+    logger.warning(
+        f"[{callback_id}] {STREAM}: {error}; dropping {len(orphans)} ready "
+        "callback(s) that were never merged."
+    )
+    try:
         await _clear_batch(error.response_id, orphans, logger)
     except Exception as e:
         # They age out of the ready index with the query's other keys.
@@ -1244,6 +1273,7 @@ async def poll_for_tasks():
         max_tasks_per_child=settings.pool_max_tasks_per_child,
         name="merge_message process pool",
         task_timeout=settings.pool_task_timeout_sec,
+        warmup=prewarm(),
     )
 
     def _ingest_merge_logs(logger, entries):
@@ -1285,229 +1315,247 @@ async def poll_for_tasks():
             await remove_lock(response_id, CONSUMER, logger)
 
         try:
+            # A sealed response is caught inside the span, not by the handler
+            # below: an exception that leaves the span is recorded on it with
+            # its traceback and ERROR status, and this is not a failure -- the
+            # query (for an ARS child, that ARA's query) finished and was
+            # delivered before these callbacks could be merged.
+            sealed: ResponseSealedError | None = None
             with tracer.start_as_current_span(STREAM, context=parent_ctx) as span:
-                span.set_attribute("callback.id", callback_id)
-                span.set_attribute("response.id", response_id)
-
-                # Non-blocking: never wait on the lock. The worker that holds it
-                # drains the whole query, so a loser has nothing useful to add.
-                got_lock = await try_lock(
-                    response_id, CONSUMER, logger, ttl_sec=LOCK_TTL_SEC
-                )
-                if not got_lock:
-                    # Someone else holds this query's lock and drains its ready
-                    # set to empty, so our callback (added to the set before this
-                    # wake task was enqueued) will be merged by them. Just ack and
-                    # move on -- no re-enqueue. The holder does one final ready-set
-                    # check after releasing the lock (below) to catch a callback
-                    # that lands in the narrow window past its last drain pass, so
-                    # nothing is stranded. This replaces the old per-loser
-                    # re-enqueue, which spun a wake task per contended callback
-                    # every merge_contention_backoff and flooded the logs with
-                    # near-identical "Doing task" lines during a single merge.
-                    logger.debug(
-                        f"[{callback_id}] Lock busy; holder will drain it. Acking."
-                    )
-                    return
-
-                holding = True
-                logger.debug(f"[{callback_id}] Obtained lock for {response_id}.")
-                keepalive = asyncio.create_task(
-                    _keep_lock_alive(response_id, lock_lost, logger)
-                )
-                # The query may have finished already (failed, timed out, or
-                # finished by its lookup while these callbacks waited): its
-                # response is then sealed, and a pass would load it, fold
-                # into it and have the save refused. Stop before all that.
-                # The seal check on the save covers a query that finishes
-                # during the pass.
-                if await is_response_sealed(response_id):
-                    raise ResponseSealedError(response_id)
-                # Sanity check: if the original query or the response it
-                # accumulates into is gone (e.g. lost when Redis restarted and
-                # reloaded an older snapshot), every ready callback for it is
-                # unmergeable -- each pass would raise and retry until the
-                # batch aged out, while the lookup waited on the callbacks'
-                # rows. Clean them all up, rows included, so the lookup stops
-                # waiting. Use a cheap EXISTS rather than loading a whole blob
-                # just to learn whether it's present.
-                missing = [
-                    f"{kind} {message_id}"
-                    for kind, message_id in (
-                        ("original query", query_id),
-                        ("response", response_id),
-                    )
-                    if not await message_exists(message_id)
-                ]
-                if missing:
-                    logger.error(
-                        f"Failed to get {' and '.join(missing)}. "
-                        "Discarding ready callbacks."
-                    )
-                    orphans = await get_ready_callbacks(response_id, logger)
-                    await _clear_batch(response_id, orphans, logger)
-                    await _release_lock()
-                    return
-
-                async def _give_up(reason: str) -> None:
-                    """Fail the query as too large and release the lock.
-
-                    ``fail_response_too_large`` replaces the stored response
-                    with an empty message saying why, marks it so no later
-                    callback is merged, and clears the query's callbacks so
-                    the workflow runs on to ``finish_query``.
-                    """
-                    span.set_attribute("merge.drained_callbacks", drained)
-                    span.set_attribute("merge.too_large", True)
-                    await fail_response_too_large(query_id, response_id, reason, logger)
-                    await clear_merge_crashes(response_id)
-                    await _release_lock()
-
-                # A query already discarded as too large keeps nothing that
-                # arrives afterwards: drop the ready callbacks instead of
-                # growing the discarded response again.
-                already = await get_too_large_reason(response_id)
-                if already is not None:
-                    logger.warning(
-                        f"[{callback_id}] Response {response_id} was discarded as "
-                        f"too large ({already}); dropping its ready callbacks."
-                    )
-                    orphans = await get_ready_callbacks(response_id, logger)
-                    await _clear_batch(response_id, orphans, logger)
-                    await _release_lock()
-                    return
-
-                # Durable crash breaker. A pass is counted in Redis before it
-                # starts and cleared when it returns, so a pass that took the
-                # process down -- the pool child, or this whole container --
-                # is still on the books when the next attempt gets here. A
-                # merge that keeps doing that is not going to succeed; stop
-                # feeding it pods.
-                crashes = await get_merge_crashes(response_id)
-                if _too_many_crashes(crashes):
-                    await _give_up(_crash_reason(crashes))
-                    return
-
-                lock_time = time.time()
-                # Bound before the try: the failure handler reports the batch
-                # that failed, and get_ready_callbacks itself can raise.
-                ready: list[str] = []
-                # Drain the query to empty: one load + one save per iteration.
-                # Re-reading the set each pass sweeps up callbacks that arrived
-                # while we were merging, so the holder does all of this query's
-                # ready work. Nothing waits for more callbacks: each pass first
-                # claims a pool child and only then reads its batch, so
-                # whatever landed while the previous pass ran, or while this
-                # task queued for a free child, joins it. Batching comes from
-                # time the worker spends busy, never from time it idles.
                 try:
-                    while True:
-                        too_large = None
-                        async with pool.slot() as slot:
-                            ready, too_large = await _next_batch(response_id, logger)
-                            if ready and too_large is None:
-                                await bump_merge_crashes(response_id)
-                                _PASSES_IN_FLIGHT.add(response_id)
-                                try:
-                                    merged, merge_logs = await slot.run(
-                                        loop,
-                                        merge_messages_by_ids,
-                                        target,
-                                        query_id,
-                                        response_id,
-                                        ready,
-                                        log_level,
-                                    )
-                                except (BrokenProcessPool, asyncio.TimeoutError):
-                                    # The child died or was killed: leave the
-                                    # crash count in place for the next
-                                    # attempt to read.
-                                    raise
-                                except Exception:
-                                    # The child came back with a Python error.
-                                    # That isn't a crash; the task-field retry
-                                    # counter in _handle_merge_failure owns
-                                    # that case.
-                                    await clear_merge_crashes(response_id)
-                                    raise
-                                finally:
-                                    _PASSES_IN_FLIGHT.discard(response_id)
-                        # Out of the slot before any follow-up Redis work.
-                        if too_large is not None:
-                            await _give_up(too_large)
-                            return
-                        if not ready:
-                            break
+                    span.set_attribute("callback.id", callback_id)
+                    span.set_attribute("response.id", response_id)
+
+                    # Non-blocking: never wait on the lock. The worker that holds it
+                    # drains the whole query, so a loser has nothing useful to add.
+                    got_lock = await try_lock(
+                        response_id, CONSUMER, logger, ttl_sec=LOCK_TTL_SEC
+                    )
+                    if not got_lock:
+                        # Someone else holds this query's lock and drains its ready
+                        # set to empty, so our callback (added to the set before this
+                        # wake task was enqueued) will be merged by them. Just ack and
+                        # move on -- no re-enqueue. The holder does one final ready-set
+                        # check after releasing the lock (below) to catch a callback
+                        # that lands in the narrow window past its last drain pass, so
+                        # nothing is stranded. This replaces the old per-loser
+                        # re-enqueue, which spun a wake task per contended callback
+                        # every merge_contention_backoff and flooded the logs with
+                        # near-identical "Doing task" lines during a single merge.
+                        logger.debug(
+                            f"[{callback_id}] Lock busy; holder will drain it. Acking."
+                        )
+                        return
+
+                    holding = True
+                    logger.debug(f"[{callback_id}] Obtained lock for {response_id}.")
+                    keepalive = asyncio.create_task(
+                        _keep_lock_alive(response_id, lock_lost, logger)
+                    )
+                    # The query may have finished already (failed, timed out, or
+                    # finished by its lookup while these callbacks waited): its
+                    # response is then sealed, and a pass would load it, fold
+                    # into it and have the save refused. Stop before all that.
+                    # The seal check on the save covers a query that finishes
+                    # during the pass.
+                    if await is_response_sealed(response_id):
+                        raise ResponseSealedError(response_id)
+                    # Sanity check: if the original query or the response it
+                    # accumulates into is gone (e.g. lost when Redis restarted and
+                    # reloaded an older snapshot), every ready callback for it is
+                    # unmergeable -- each pass would raise and retry until the
+                    # batch aged out, while the lookup waited on the callbacks'
+                    # rows. Clean them all up, rows included, so the lookup stops
+                    # waiting. Use a cheap EXISTS rather than loading a whole blob
+                    # just to learn whether it's present.
+                    missing = [
+                        f"{kind} {message_id}"
+                        for kind, message_id in (
+                            ("original query", query_id),
+                            ("response", response_id),
+                        )
+                        if not await message_exists(message_id)
+                    ]
+                    if missing:
+                        logger.error(
+                            f"Failed to get {' and '.join(missing)}. "
+                            "Discarding ready callbacks."
+                        )
+                        orphans = await get_ready_callbacks(response_id, logger)
+                        await _clear_batch(response_id, orphans, logger)
+                        await _release_lock()
+                        return
+
+                    async def _give_up(reason: str) -> None:
+                        """Fail the query as too large and release the lock.
+
+                        ``fail_response_too_large`` replaces the stored response
+                        with an empty message saying why, marks it so no later
+                        callback is merged, and clears the query's callbacks so
+                        the workflow runs on to ``finish_query``.
+                        """
+                        span.set_attribute("merge.drained_callbacks", drained)
+                        span.set_attribute("merge.too_large", True)
+                        await fail_response_too_large(
+                            query_id, response_id, reason, logger
+                        )
                         await clear_merge_crashes(response_id)
-                        _ingest_merge_logs(logger, merge_logs)
-                        await _clear_batch(response_id, ready, logger)
-                        drained += len(merged)
-                        too_large = await _check_response_budget(response_id)
-                        if too_large is not None:
-                            await _give_up(too_large)
-                            return
-                        if lock_lost.is_set():
-                            # Someone else may hold the lock now; they drain
-                            # whatever is left. Don't start another pass.
-                            logger.error(
-                                f"[{callback_id}] Stopping the drain of "
-                                f"{response_id}: its merge lock was lost"
-                            )
-                            break
-                except BrokenProcessPool:
-                    # The slot already swapped in a fresh executor. If this
-                    # response has now crashed the merge too many times, fail
-                    # it here rather than handing it to yet another pod;
-                    # otherwise release the lock and retry the batch. Counted
-                    # like any other failure too: a child that is OOM-killed
-                    # (or timed out) by one particular batch is killed by it
-                    # again on every retry, so that batch has to age out.
-                    logger.error(f"[{callback_id}] Process pool broken; re-enqueuing.")
+                        await _release_lock()
+
+                    # A query already discarded as too large keeps nothing that
+                    # arrives afterwards: drop the ready callbacks instead of
+                    # growing the discarded response again.
+                    already = await get_too_large_reason(response_id)
+                    if already is not None:
+                        logger.warning(
+                            f"[{callback_id}] Response {response_id} was discarded as "
+                            f"too large ({already}); dropping its ready callbacks."
+                        )
+                        orphans = await get_ready_callbacks(response_id, logger)
+                        await _clear_batch(response_id, orphans, logger)
+                        await _release_lock()
+                        return
+
+                    # Durable crash breaker. A pass is counted in Redis before it
+                    # starts and cleared when it returns, so a pass that took the
+                    # process down -- the pool child, or this whole container --
+                    # is still on the books when the next attempt gets here. A
+                    # merge that keeps doing that is not going to succeed; stop
+                    # feeding it pods.
                     crashes = await get_merge_crashes(response_id)
                     if _too_many_crashes(crashes):
                         await _give_up(_crash_reason(crashes))
                         return
-                    await _release_lock()
-                    span.set_attribute("merge.drained_callbacks", drained)
-                    await _handle_merge_failure(task, response_id, ready, logger)
-                    return
-                except ResponseSealedError:
-                    # The query finished during the pass and the save was
-                    # refused; handled below, not retried as a failure.
-                    raise
-                except Exception:
-                    logger.error(
-                        f"[{callback_id}] Error merging messages: "
-                        f"{traceback.format_exc()}"
-                    )
-                    await _release_lock()
-                    span.set_attribute("merge.drained_callbacks", drained)
-                    await _handle_merge_failure(task, response_id, ready, logger)
-                    return
 
-                span.set_attribute("merge.drained_callbacks", drained)
-                logger.info(
-                    f"[{callback_id}] Merged {drained} callback(s) in "
-                    f"{time.time() - lock_time:.2f}s"
-                )
-                await _release_lock()
-                # Close the race where a callback landed in the ready set after
-                # our final drain pass read it empty but before we released the
-                # lock: that callback's own wake task would have found the lock
-                # held and dropped (losers no longer re-enqueue). Now that the
-                # lock is free, re-check and kick exactly one wake if anything
-                # remains so the late arrival still gets merged. One conditional
-                # re-enqueue replaces the old storm of per-loser re-enqueues.
-                try:
-                    leftover = await get_ready_callbacks(response_id, logger)
-                except Exception:
-                    leftover = []
-                if leftover:
-                    logger.debug(
-                        f"[{callback_id}] {len(leftover)} callback(s) arrived "
-                        "post-drain; kicking one wake task."
+                    lock_time = time.time()
+                    # Bound before the try: the failure handler reports the batch
+                    # that failed, and get_ready_callbacks itself can raise.
+                    ready: list[str] = []
+                    # Drain the query to empty: one load + one save per iteration.
+                    # Re-reading the set each pass sweeps up callbacks that arrived
+                    # while we were merging, so the holder does all of this query's
+                    # ready work. Nothing waits for more callbacks: each pass first
+                    # claims a pool child and only then reads its batch, so
+                    # whatever landed while the previous pass ran, or while this
+                    # task queued for a free child, joins it. Batching comes from
+                    # time the worker spends busy, never from time it idles.
+                    try:
+                        while True:
+                            too_large = None
+                            async with pool.slot() as slot:
+                                ready, too_large = await _next_batch(
+                                    response_id, logger
+                                )
+                                if ready and too_large is None:
+                                    await bump_merge_crashes(response_id)
+                                    _PASSES_IN_FLIGHT.add(response_id)
+                                    try:
+                                        merged, merge_logs = await slot.run(
+                                            loop,
+                                            merge_messages_by_ids,
+                                            target,
+                                            query_id,
+                                            response_id,
+                                            ready,
+                                            log_level,
+                                        )
+                                    except (BrokenProcessPool, asyncio.TimeoutError):
+                                        # The child died or was killed: leave the
+                                        # crash count in place for the next
+                                        # attempt to read.
+                                        raise
+                                    except Exception:
+                                        # The child came back with a Python error.
+                                        # That isn't a crash; the task-field retry
+                                        # counter in _handle_merge_failure owns
+                                        # that case.
+                                        await clear_merge_crashes(response_id)
+                                        raise
+                                    finally:
+                                        _PASSES_IN_FLIGHT.discard(response_id)
+                            # Out of the slot before any follow-up Redis work.
+                            if too_large is not None:
+                                await _give_up(too_large)
+                                return
+                            if not ready:
+                                break
+                            await clear_merge_crashes(response_id)
+                            _ingest_merge_logs(logger, merge_logs)
+                            await _clear_batch(response_id, ready, logger)
+                            drained += len(merged)
+                            too_large = await _check_response_budget(response_id)
+                            if too_large is not None:
+                                await _give_up(too_large)
+                                return
+                            if lock_lost.is_set():
+                                # Someone else may hold the lock now; they drain
+                                # whatever is left. Don't start another pass.
+                                logger.error(
+                                    f"[{callback_id}] Stopping the drain of "
+                                    f"{response_id}: its merge lock was lost"
+                                )
+                                break
+                    except BrokenProcessPool:
+                        # The slot already swapped in a fresh executor. If this
+                        # response has now crashed the merge too many times, fail
+                        # it here rather than handing it to yet another pod;
+                        # otherwise release the lock and retry the batch. Counted
+                        # like any other failure too: a child that is OOM-killed
+                        # (or timed out) by one particular batch is killed by it
+                        # again on every retry, so that batch has to age out.
+                        logger.error(
+                            f"[{callback_id}] Process pool broken; re-enqueuing."
+                        )
+                        crashes = await get_merge_crashes(response_id)
+                        if _too_many_crashes(crashes):
+                            await _give_up(_crash_reason(crashes))
+                            return
+                        await _release_lock()
+                        span.set_attribute("merge.drained_callbacks", drained)
+                        await _handle_merge_failure(task, response_id, ready, logger)
+                        return
+                    except ResponseSealedError:
+                        # The query finished during the pass and the save was
+                        # refused; handled below, not retried as a failure.
+                        raise
+                    except Exception:
+                        logger.error(
+                            f"[{callback_id}] Error merging messages: "
+                            f"{traceback.format_exc()}"
+                        )
+                        await _release_lock()
+                        span.set_attribute("merge.drained_callbacks", drained)
+                        await _handle_merge_failure(task, response_id, ready, logger)
+                        return
+
+                    span.set_attribute("merge.drained_callbacks", drained)
+                    logger.info(
+                        f"[{callback_id}] Merged {drained} callback(s) in "
+                        f"{time.time() - lock_time:.2f}s"
                     )
-                    await _reenqueue_wake_task(task, logger)
+                    await _release_lock()
+                    # Close the race where a callback landed in the ready set after
+                    # our final drain pass read it empty but before we released the
+                    # lock: that callback's own wake task would have found the lock
+                    # held and dropped (losers no longer re-enqueue). Now that the
+                    # lock is free, re-check and kick exactly one wake if anything
+                    # remains so the late arrival still gets merged. One conditional
+                    # re-enqueue replaces the old storm of per-loser re-enqueues.
+                    try:
+                        leftover = await get_ready_callbacks(response_id, logger)
+                    except Exception:
+                        leftover = []
+                    if leftover:
+                        logger.debug(
+                            f"[{callback_id}] {len(leftover)} callback(s) arrived "
+                            "post-drain; kicking one wake task."
+                        )
+                        await _reenqueue_wake_task(task, logger)
+                except ResponseSealedError as e:
+                    span.set_attribute("query.already_finished", True)
+                    sealed = e
+            if sealed is not None:
+                raise sealed
         except ResponseSealedError as e:
             finished = True
             if holding:
@@ -1551,10 +1599,15 @@ async def poll_for_tasks():
             # lock this task has stopped working under.
             await _stop_keepalive(keepalive)
             try:
-                await mark_task_as_complete(STREAM, GROUP, task[0], logger)
+                await mark_task_as_complete(
+                    STREAM,
+                    GROUP,
+                    task[0],
+                    logger,
+                    started_at=task[1].get("_started_at", ""),
+                )
             except Exception as e:
                 logger.error(f"Task {task[0]}: Failed to wrap up task: {e}")
-            await record_task_duration(STREAM, task, logger)
             logger.debug(f"Finished task {task[0]} in {time.time() - start:.2f}s")
             # Unlike normal workers, this worker hand-rolls its lifecycle and
             # never calls wrap_up_task, so nothing else persists its logs. Flush

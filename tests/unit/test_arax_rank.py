@@ -14,7 +14,8 @@ import os
 import sys
 
 import pytest
-from translator_tom import Response
+
+from tests.helpers.trapi import check_undelivered_response
 
 sys.path.insert(
     0, os.path.join(os.path.dirname(__file__), "..", "..", "workers", "arax_rank")
@@ -192,7 +193,7 @@ def test_row_data_has_no_nulls():
         [0.5, "", ""],
         [0.25, "", ""],
     ]
-    Response.from_dict(envelope)
+    check_undelivered_response(envelope)
 
 
 def test_golden_edge_confidences_match_arax():
@@ -322,7 +323,7 @@ def test_ranked_golden_is_valid_trapi_2():
     Response take additional properties); nothing is added to the edges, which
     2.0 closes (additionalProperties false)."""
     envelope = arax_rank(golden_envelope(), logger)
-    Response.from_dict(envelope)
+    check_undelivered_response(envelope)
 
 
 def test_manual_agent_is_read_from_the_top_level_agent_type():
@@ -372,7 +373,7 @@ def test_result_without_analyses_is_ranked_like_arax_ranks_one_binding_no_edges(
             assert port_result["analyses"] == arax_result["analyses"]
         else:
             assert port_result["essence"] == "drug 3"
-    Response.from_dict(port)
+    check_undelivered_response(port)
 
 
 def test_analysis_without_edge_bindings_is_ranked_like_an_empty_map():

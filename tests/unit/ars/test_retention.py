@@ -310,6 +310,45 @@ async def test_ownership_is_an_ars_message_row_with_that_id(monkeypatch):
     assert await retention._owned_by_a_tree(["not-a-uuid"]) == set()
 
 
+async def test_retained_bytes_starts_from_the_retained_rows(monkeypatch):
+    """The watchdog asks every sweep, so the sum starts from the (indexed,
+    few) retained rows rather than building every stored tree, and counts
+    only files on the volume. The SQL was checked against a real Postgres
+    to return the same total as summing _STORED_TREES' retained trees."""
+    from unittest.mock import MagicMock
+
+    import shepherd_utils.db as shepherd_db
+
+    seen = {}
+
+    async def _execute(sql, params=None):
+        seen["sql"] = sql
+        cur = MagicMock()
+        cur.fetchone = AsyncMock(return_value=(1234,))
+        return cur
+
+    conn = AsyncMock()
+    conn.execute.side_effect = _execute
+    pool = MagicMock()
+    pool.connection.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.connection.return_value.__aexit__ = AsyncMock(return_value=None)
+    monkeypatch.setattr(shepherd_db, "pool", pool)
+    monkeypatch.setattr(shepherd_db, "lift_statement_timeout", AsyncMock())
+
+    assert await retention.retained_bytes() == 1234
+    assert "FROM ars_message WHERE retain" in seen["sql"]
+    assert "data IS NULL" in seen["sql"]
+    assert "stored AS" not in seen["sql"]
+
+
+def test_the_retained_rows_are_indexed():
+    """Both DDL copies carry the partial index retained_bytes relies on."""
+    root = os.path.join(os.path.dirname(__file__), "..", "..", "..")
+    for path in ("shepherd_db/init_db.sql", "shepherd_utils/ars/schema.sql"):
+        with open(os.path.join(root, path)) as f:
+            assert "idx_ars_message_retained" in f.read(), path
+
+
 async def test_dropping_a_trees_payloads_takes_its_childrens_archives(
     tmp_path, monkeypatch
 ):

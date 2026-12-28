@@ -593,7 +593,7 @@ Behavioral deviations:
 18. **The ARS speaks TRAPI 2.0** (accepted 2026-09-23; upstream Relay was
     TRAPI 1.5 until PR #922, merged 2026-12-02 and pinned 2026-12-08). The
     hosted ARAs answer in 2.0, clients submit 2.0, and the ARS validates,
-    merges and serves 2.0, on `translator_tom` (TOM) 2.2 models and
+    merges and serves 2.0, on `translator_tom` (TOM) 2.6 models and
     TypedDicts. Upstream's own 2.0 merge, blocklist and ranker fusion now
     match the port's on the corpus; what still differs from upstream is
     below:

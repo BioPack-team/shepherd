@@ -19,11 +19,12 @@ from shepherd_server import base_routes
 from shepherd_server.base_routes import (
     ARATargetEnum,
     QueryIntakeError,
-    apply_query_status,
     query_status,
     query_status_code,
     run_sync_query,
 )
+
+from shepherd_utils.trapi import apply_query_status
 
 from .test_callback_size_limit import _make_request
 
@@ -241,10 +242,11 @@ def _patch_sync_query(mocker, row, response=None):
         new_callable=mocker.AsyncMock,
         return_value=("qid", "response_id", logger),
     )
+    # The route reads the stored bytes (raw=True), not a decoded response.
     mocker.patch(
         "shepherd_server.base_routes.get_message",
         new_callable=mocker.AsyncMock,
-        return_value=response,
+        return_value=None if response is None else orjson.dumps(response),
     )
     _patch_state(mocker, row)
 
@@ -325,7 +327,9 @@ def test_stored_description_does_not_override_the_aras_own():
 
 @pytest.mark.asyncio
 async def test_query_returns_an_error_code_when_the_response_is_missing(mocker):
-    _patch_sync_query(mocker, _row(state="COMPLETED", status="OK"), response=None)
+    _patch_sync_query(mocker, _row(state="COMPLETED", status="OK"))
+    # get_message raises KeyError for a blob that is gone.
+    base_routes.get_message.side_effect = KeyError("response_id")
     response = await run_sync_query(ARATargetEnum.ARAX, _query_request({"message": {}}))
     assert response.status_code == 500
     assert _body(response)["description"] == "Unable to get response"
@@ -395,21 +399,26 @@ def test_query_status_code_mapping(status, code):
 async def test_sync_query_response_is_finalized_as_trapi_2(mocker):
     """/query answers with a TRAPI 2.0 Response: version stamps, the query's
     parameters echoed back, the query's logs attached, and forbidden empties
-    (here an empty auxiliary_graphs) pruned."""
+    (here an empty auxiliary_graphs) pruned -- by save_response, which every
+    stored response went through, so the route can wrap the stored bytes."""
     from translator_tom import Response
+
+    from shepherd_utils.trapi import prepare_stored_response
 
     log = {"timestamp": "2024-01-01T00:00:00+00:00", "level": "INFO", "message": "hi"}
     _patch_sync_query(
         mocker,
         _row(state="COMPLETED", status="OK"),
-        response={
-            "message": {
-                "knowledge_graph": {"nodes": {}, "edges": {}},
-                "results": [],
-                "auxiliary_graphs": {},
-            },
-            "submitter": "infores:someone",
-        },
+        response=prepare_stored_response(
+            {
+                "message": {
+                    "knowledge_graph": {"nodes": {}, "edges": {}},
+                    "results": [],
+                    "auxiliary_graphs": {},
+                },
+                "submitter": "infores:someone",
+            }
+        ),
     )
     mocker.patch(
         "shepherd_server.base_routes.get_logs",

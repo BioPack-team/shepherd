@@ -16,8 +16,9 @@ from translator_tom import LogEntry, Response
 from shepherd_utils.ars import merge as ars_merge
 from shepherd_utils.ars import premerge as ars_premerge
 from shepherd_utils.ars.blocklist import remove_blocked
-from shepherd_utils.ars.trapi import strip_nulls, validate
+from shepherd_utils.ars.trapi import strip_nulls, validate, validate_stored
 from shepherd_utils.trapi import finalize_response
+from tests.helpers.trapi import check_undelivered_response
 
 CORPUS = pathlib.Path(__file__).resolve().parents[2] / "fixtures/ars_corpus"
 
@@ -49,8 +50,21 @@ def _edge(kl="not_provided", at="not_provided", **extra):
 def test_validate_is_pure():
     data = load("response_aragorn.json")
     before = copy.deepcopy(data)
-    assert validate(data)
+    assert validate_stored(data)
     assert data == before
+
+
+def test_schema_version_is_required_but_not_of_a_stored_response():
+    """2.0 requires Response.schema_version, which Shepherd only adds on
+    delivery: the stored form premerge validates must not fail for it."""
+    data = load("response_aragorn.json")
+    assert "schema_version" not in data
+    assert not validate(data)
+    assert validate_stored(data)
+    assert "schema_version" not in data
+    assert validate(finalize_response(data))
+    assert not validate_stored({"foo": "bar"})
+    assert not validate_stored(None)
 
 
 def test_validate_accepts_null_on_an_optional_member_as_tom_does():
@@ -58,14 +72,14 @@ def test_validate_accepts_null_on_an_optional_member_as_tom_does():
     job, which premerge runs first (so the ARS never passes nulls on)."""
     data = load("response_aragorn.json")
     data["message"]["knowledge_graph"]["nodes"]["CHEBI:6801"]["is_set"] = None
-    assert validate(data)
-    assert validate(strip_nulls(data))
+    assert validate_stored(data)
+    assert validate_stored(strip_nulls(data))
 
 
 def test_null_on_a_required_member_fails_once_stripped():
     data = load("response_aragorn.json")
     data["message"]["knowledge_graph"]["edges"]["e1"]["attributes"][0]["value"] = None
-    assert not validate(strip_nulls(data))
+    assert not validate_stored(strip_nulls(data))
 
 
 def test_validate_enforces_the_schema_any_of_rule():
@@ -74,15 +88,15 @@ def test_validate_enforces_the_schema_any_of_rule():
     do not express."""
     data = load("response_aragorn.json")
     data["message"]["results"][0]["analyses"][0].pop("edge_bindings")
-    Response.from_dict(data)  # the models alone accept it...
-    assert not validate(data)  # ...the ARS verdict does not
+    check_undelivered_response(data)  # the models alone accept it...
+    assert not validate_stored(data)  # ...the ARS verdict does not
 
 
 def test_validate_accepts_a_node_only_query_graph():
     """A 2.0 QueryGraph requires only nodes; edges and paths are optional."""
     data = load("response_aragorn.json")
     data["message"]["query_graph"].pop("edges")
-    assert validate(data)
+    assert validate_stored(data)
 
 
 def test_strip_nulls_leaves_free_form_values_alone():
@@ -118,7 +132,7 @@ def test_add_attribute_emits_no_nulls():
         {"attribute_type_id": "biothings_annotations", "value": {"a": 1}},
         {"attribute_type_id": "t", "value": 1},
     ]
-    Response.from_dict(
+    check_undelivered_response(
         {"message": {"knowledge_graph": {"nodes": {"G:1": node}, "edges": {}}}}
     )
 
@@ -400,4 +414,4 @@ def test_blocklist_prunes_2_0_bindings_and_leaves_no_forbidden_empties():
     assert set(message["knowledge_graph"]["edges"]) == {"ok"}
     for entry in data["logs"]:
         LogEntry.from_dict(entry)
-    assert validate(data)
+    assert validate_stored(data)

@@ -37,7 +37,8 @@ from shepherd_utils.ars import premerge as ars_premerge
 from shepherd_utils.ars import ranker_fusion
 from shepherd_utils.ars import scoring as ars_scoring
 from shepherd_utils.ars.blocklist import load_blocklist, remove_blocked
-from shepherd_utils.ars.trapi import validate
+from shepherd_utils.ars.trapi import validate_stored
+from tests.helpers.trapi import check_undelivered_response
 
 FIXTURES = pathlib.Path(__file__).resolve().parents[2] / "fixtures"
 CORPUS = FIXTURES / "ars_corpus"
@@ -429,7 +430,7 @@ def _validate_cases():
 def test_validate_verdict_parity(name):
     cases = _validate_cases()
     assert (
-        validate(cases[name]) == GOLDENS["validate"][name]
+        validate_stored(cases[name]) == GOLDENS["validate"][name]
     ), f"verdict mismatch for {name}"
 
 
@@ -510,10 +511,8 @@ def test_validation_verdicts_are_pinned_to_the_last_trapi15_record():
 @pytest.mark.parametrize("key", ["merge_ab", "merge_ba", "merge_pipeline_ab"])
 def test_merged_goldens_are_valid_trapi2(key):
     """The merged outputs the port must reproduce are TRAPI 2.0 messages."""
-    from translator_tom import Response
-
-    Response.from_dict(GOLDENS[key])
-    assert validate(GOLDENS[key])
+    check_undelivered_response(GOLDENS[key])
+    assert validate_stored(GOLDENS[key])
 
 
 @pytest.mark.parametrize(
@@ -527,10 +526,8 @@ def test_merged_goldens_are_valid_trapi2(key):
     ],
 )
 def test_corpus_responses_are_valid_trapi2(name):
-    from translator_tom import Response
-
-    Response.from_dict(load(name))
-    assert validate(load(name))
+    check_undelivered_response(load(name))
+    assert validate_stored(load(name))
 
 
 def test_no_golden_still_expects_an_upstream_crash():

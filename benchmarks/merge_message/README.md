@@ -95,7 +95,10 @@ overlap between callbacks and the attribute sizes are guesses.
     falls back to rust-value for that pass, and the run says so.
 - **rust-typed-zstd4t**: rust-typed, with zstd compressing on 4 threads.
 
-All variants compress at zstd level 3, as `zstandard.compress` does. The Rust
+The tables below were taken with every variant compressing at zstd level 3.
+`python_merge.py` now compresses with the worker's own encoder
+(`shepherd_utils.db.compress_blob`: `ZSTD_LEVEL`, default 1, on
+`ZSTD_THREADS`), so its compress times are lower than those shown. The Rust
 build uses mimalloc. With the system allocator, rust-typed is about 1.35x
 slower.
 

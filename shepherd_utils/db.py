@@ -3,6 +3,7 @@
 import asyncio
 import io
 import logging
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -16,6 +17,7 @@ from psycopg import OperationalError
 from psycopg_pool import AsyncConnectionPool
 
 from . import completion, redis_clients
+from .cpu import available_cpu_count
 from .config import settings
 from .logger import get_query_handler, resolve_log_level
 from .trapi import (
@@ -92,11 +94,6 @@ if settings.postgres_statement_timeout_ms > 0:
     )
 
 
-async def check_connection(conn):
-    """Check if the postgres connection is still alive."""
-    await conn.execute("SELECT 1")
-
-
 def pool_sizes(config=settings) -> Tuple[int, int]:
     """This process's (min, max) Postgres pool size.
 
@@ -124,6 +121,36 @@ def pool_sizes(config=settings) -> Tuple[int, int]:
 
 POOL_MIN_SIZE, POOL_MAX_SIZE = pool_sizes()
 
+# When a pooled connection last went idle: set when it is opened and each
+# time it goes back to the pool (``_mark_idle``).
+_IDLE_SINCE = "_shepherd_idle_since"
+
+
+async def _mark_idle(conn) -> None:
+    """Pool ``configure`` and ``reset`` hook: remember when the connection
+    went idle (opened, or back from use)."""
+    setattr(conn, _IDLE_SINCE, time.monotonic())
+
+
+async def check_idle_connection(conn) -> None:
+    """Pool ``check`` hook: ping a connection only if it sat idle.
+
+    A connection back from use moments ago is very likely alive, so it skips
+    the round trip; one idle ``postgres_pool_check_idle_sec`` or longer
+    (including one opened at startup and never used since) is pinged, and
+    the pool replaces it if the ping fails.
+    """
+    idle_since = getattr(conn, _IDLE_SINCE, None)
+    if (
+        idle_since is not None
+        and time.monotonic() - idle_since < settings.postgres_pool_check_idle_sec
+    ):
+        return
+    # an empty query outside any transaction: one round trip, and nothing
+    # left open for the caller
+    await AsyncConnectionPool.check_connection(conn)
+
+
 pool = AsyncConnectionPool(
     conninfo=CONNINFO,
     timeout=settings.postgres_pool_timeout,
@@ -131,7 +158,13 @@ pool = AsyncConnectionPool(
     max_size=POOL_MAX_SIZE,
     max_idle=300,
     max_lifetime=3600,
-    check=check_connection,
+    # Ping on checkout only after an idle spell (check_idle_connection): an
+    # unconditional SELECT 1 was a quarter of every pooled use's round trips
+    # (BEGIN/SELECT 1/query/COMMIT), while what it guards against -- a
+    # connection that died while pooled -- is one that sat idle.
+    check=check_idle_connection,
+    configure=_mark_idle,
+    reset=_mark_idle,
     # initialize with the connection closed
     open=False,
 )
@@ -257,9 +290,38 @@ def _get_sync_data_db() -> redis.Redis:
 # ---------------------------------------------------------------------------
 
 
+_compressors = threading.local()
+
+
+def _zstd_threads() -> int:
+    threads = int(settings.zstd_threads)
+    if threads < 0:
+        threads = available_cpu_count()
+    # One CPU: worker threads would only add the hand-off.
+    return 0 if threads <= 1 else threads
+
+
+def compress_blob(data: bytes) -> bytes:
+    """zstd-compress ``data`` into one frame that records its content size,
+    at ``settings.zstd_level`` with ``settings.zstd_threads`` worker threads.
+
+    Every blob Shepherd stores goes through here, so the codec is set in one
+    place. A ``ZstdCompressor`` is not safe to share between threads (the
+    save paths compress in ``asyncio.to_thread``), so each thread keeps its
+    own; it holds the worker-thread pool, which is why it is kept at all.
+    """
+    compressor = getattr(_compressors, "compressor", None)
+    if compressor is None:
+        compressor = zstandard.ZstdCompressor(
+            level=int(settings.zstd_level), threads=_zstd_threads()
+        )
+        _compressors.compressor = compressor
+    return compressor.compress(data)
+
+
 def encode_message(obj: Any) -> bytes:
     """Serialize a message to compressed bytes for storage in Redis."""
-    return zstandard.compress(orjson.dumps(obj))
+    return compress_blob(orjson.dumps(obj))
 
 
 def decompress_frame(blob: bytes) -> bytes:
@@ -363,13 +425,13 @@ def encode_callback_body(
     if not zstd_encoded:
         if not _starts_like_json_object(body[:64]):
             raise NotAJSONObjectError("request body is not a JSON object")
-        return zstandard.compress(body), len(body)
+        return compress_blob(body), len(body)
     size = zstandard.frame_content_size(body)
     if size == -1:
         data = decompress_zstd(body, max_bytes)
         if not _starts_like_json_object(data[:64]):
             raise NotAJSONObjectError("request body is not a JSON object")
-        return zstandard.compress(data), len(data)
+        return compress_blob(data), len(data)
     if max_bytes > 0 and size > max_bytes:
         raise DecompressedTooLargeError(
             f"zstd frame declares {size} decompressed bytes, over the "
@@ -452,6 +514,8 @@ ARS_CACHE_SCHEMA_MARKER_INDEX = "idx_ars_response_cache_source"
 ARS_AGENT_SCHEMA_MARKER_INDEX = "idx_ars_message_agent"
 # ars_message.data_size (durable payloads off Postgres, size-based retention).
 ARS_PAYLOAD_SCHEMA_MARKER_INDEX = "idx_ars_message_stored"
+# Partial index on retained rows (retention.retained_bytes).
+ARS_RETAINED_SCHEMA_MARKER_INDEX = "idx_ars_message_retained"
 
 
 async def _migrate_ars_registry(conn) -> None:
@@ -522,6 +586,7 @@ async def apply_schema_upgrades() -> None:
             ARS_CACHE_SCHEMA_MARKER_INDEX,
             ARS_AGENT_SCHEMA_MARKER_INDEX,
             ARS_PAYLOAD_SCHEMA_MARKER_INDEX,
+            ARS_RETAINED_SCHEMA_MARKER_INDEX,
         ]
         cursor = await conn.execute(
             "SELECT count(*) FROM pg_class WHERE relkind = 'i' AND relname = ANY(%s)",

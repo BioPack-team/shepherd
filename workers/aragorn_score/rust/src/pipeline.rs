@@ -13,6 +13,10 @@ use crate::{typed, value_ranker};
 pub type R<T> = Result<T, String>;
 
 pub const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+/// The level the scored blob is saved at: Shepherd's default
+/// (`ZSTD_LEVEL` in shepherd_utils/config.py), about 1.5x faster than
+/// zstd's default 3 for a similar ratio on TRAPI JSON.
+pub const ZSTD_LEVEL: i32 = 1;
 
 /// Decompress a zstd frame into one allocation of the size its header
 /// declares (as Shepherd's `decompress_frame` does); stream it when the
@@ -184,7 +188,7 @@ pub fn score_blob(blob: &[u8], solver: Solver, json: Backend) -> R<Scored> {
     let run = run(bytes, solver, json)?;
 
     let t = Instant::now();
-    let blob = zstd::bulk::compress(&run.out_bytes, 3).map_err(|e| format!("zstd compress: {e}"))?;
+    let blob = zstd::bulk::compress(&run.out_bytes, ZSTD_LEVEL).map_err(|e| format!("zstd compress: {e}"))?;
     let compress_ms = ms(t);
     Ok(Scored {
         blob,

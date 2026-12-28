@@ -24,6 +24,10 @@ def _echo(value):
     return value
 
 
+def _getpid(_):
+    return os.getpid()
+
+
 def _suicide(_):
     # Abruptly kill the child so the executor enters its broken state, mimicking
     # a kernel OOM kill of a worker processing an oversized message.
@@ -163,6 +167,58 @@ async def test_no_warmup_keeps_children_lazy():
         assert _children(pool) == 0
     finally:
         pool.shutdown()
+
+
+def _set_warm_flag():
+    os.environ["SHEPHERD_TEST_WARMED"] = "1"
+
+
+def _warm_flag(_):
+    return os.environ.get("SHEPHERD_TEST_WARMED")
+
+
+def _failing_warmup():
+    raise RuntimeError("no data here")
+
+
+async def test_warmup_runs_in_every_child_including_recycled_ones():
+    """The hook runs as each child starts, so the replacement that
+    ``max_tasks_per_child`` recycling starts is warmed too."""
+    loop = asyncio.get_running_loop()
+    pool = ProcessPoolManager(
+        max_workers=1, max_tasks_per_child=1, name="test pool", warmup=_set_warm_flag
+    )
+    try:
+        # The first task lands on the child that ran the spawn no-op; it
+        # recycles after this one, and the next lands on its replacement.
+        pids = set()
+        for _ in range(3):
+            assert await pool.run(loop, _warm_flag, None) == "1"
+            pids.add(await pool.run(loop, _getpid, None))
+        assert len(pids) > 1
+    finally:
+        pool.shutdown()
+
+
+async def test_a_failing_warmup_leaves_the_pool_working():
+    loop = asyncio.get_running_loop()
+    pool = ProcessPoolManager(max_workers=1, name="test pool", warmup=_failing_warmup)
+    try:
+        assert await pool.run(loop, _echo, "ok") == "ok"
+    finally:
+        pool.shutdown()
+
+
+def test_prewarm_follows_the_setting(monkeypatch):
+    from shepherd_utils import process_pool
+    from shepherd_utils.config import settings
+
+    monkeypatch.setattr(settings, "pool_prewarm", True)
+    assert process_pool.prewarm() is process_pool.spawn_now
+    assert process_pool.prewarm(_noop) is _noop
+    monkeypatch.setattr(settings, "pool_prewarm", False)
+    assert process_pool.prewarm() is None
+    assert process_pool.prewarm(_noop) is None
 
 
 # --- one task's death or timeout costs only that task (#212) --------------

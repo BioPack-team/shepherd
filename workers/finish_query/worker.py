@@ -45,9 +45,9 @@ from shepherd_utils.response_limit import (
     write_too_large_response,
 )
 from shepherd_utils.config import settings
-from shepherd_utils.shared import record_task_duration, run_poll_loop
+from shepherd_utils.shared import run_poll_loop
 from shepherd_utils.trapi import (
-    apply_query_status,
+    stamp_query_status,
     wrap_stored_response,
 )
 from shepherd_utils.logger import get_worker_logger
@@ -165,19 +165,8 @@ async def _check_callback_url(callback_url: str, logger: logging.Logger) -> bool
     return False
 
 
-def stamp_failure(stored: bytes, status: str, description: "str | None") -> bytes:
-    """``stored`` with a failed query's status stamped on, as ``/query`` does.
-
-    A stored response says nothing about how the query ended, so a caller of
-    an async query that failed or timed out got a body indistinguishable from
-    a clean answer. Only a failed query's response is decoded for this; an OK
-    one is delivered as stored.
-    """
-    response = orjson.loads(stored)
-    if not isinstance(response, dict):
-        return stored
-    apply_query_status(response, status, description)
-    return orjson.dumps(response)
+# Kept under its old name for callers and tests.
+stamp_failure = stamp_query_status
 
 
 # ``status`` recorded in ``shepherd_brain`` for a query whose response was lost
@@ -703,10 +692,15 @@ async def process_task(task, parent_ctx, logger: logging.Logger, limiter):
         finally:
             # Always wrap up the task to ACK it in the broker
             try:
-                await mark_task_as_complete(STREAM, GROUP, task[0], logger)
+                await mark_task_as_complete(
+                    STREAM,
+                    GROUP,
+                    task[0],
+                    logger,
+                    started_at=task[1].get("_started_at", ""),
+                )
             except Exception as e:
                 logger.error(f"Task {task[0]}: Failed to wrap up task: {e}")
-            await record_task_duration(STREAM, task, logger)
             limiter.release()
             logger.debug(f"Finished task {task[0]} in {time.time() - start}")
 

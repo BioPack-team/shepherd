@@ -88,6 +88,14 @@ def test_1_x_spellings_are_rejected_naming_the_fix(mutate, replacement):
         validate_query(query)
 
 
+def test_extra_message_properties_are_rejected():
+    """2.0's Message is ``additionalProperties: false``."""
+    query = _query()
+    query["message"]["not_trapi"] = 1
+    with pytest.raises(TRAPIRequestError, match="message.not_trapi"):
+        validate_query(query)
+
+
 def test_1_x_node_bindings_shape_is_invalid():
     query = _query()
     query["message"]["results"] = [{"node_bindings": {"n0": [{"id": "X:1"}]}}]
