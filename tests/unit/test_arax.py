@@ -15,6 +15,7 @@ import httpx
 import pytest
 from translator_tom import Response
 
+from tests.helpers.trapi import check_undelivered_response
 import workers.arax.worker as worker
 from workers.arax.worker import INTERNAL_ERROR, ARAXServiceError, arax
 from shepherd_utils.config import Settings
@@ -179,7 +180,7 @@ async def test_stored_arax_response_is_valid_trapi_2(db, span, query_logger):
     await arax(_task(), query_logger)
 
     saved = store["response_id"]
-    Response.from_dict(saved)
+    check_undelivered_response(saved)
     delivered = finalize_response(
         json.loads(json.dumps(saved)), query, store["logs"]["response_id"]
     )
@@ -280,7 +281,7 @@ async def test_unserializable_response_is_an_internal_error(db, span, mocker):
     assert f"[HTTP {INTERNAL_ERROR}]" in saved["description"]
     assert saved["message"]["query_graph"] == query["message"]["query_graph"]
     assert saved["message"]["results"] == []
-    Response.from_dict(saved)
+    check_undelivered_response(saved)
 
 
 @pytest.mark.asyncio

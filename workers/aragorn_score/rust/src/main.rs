@@ -16,7 +16,7 @@
 
 use std::time::Instant;
 
-use aragorn_score_rs::pipeline::{decompress, ms, run, run_value, ZSTD_MAGIC};
+use aragorn_score_rs::pipeline::{decompress, ms, run, run_value, ZSTD_LEVEL, ZSTD_MAGIC};
 use aragorn_score_rs::solve::Solver;
 use aragorn_score_rs::typed_input::{self, Backend};
 use serde_json::{json, Value};
@@ -169,7 +169,7 @@ fn main() {
         .expect("scoring failed");
 
         let t = Instant::now();
-        let compressed = zstd::bulk::compress(&run.out_bytes, 3).expect("zstd compress");
+        let compressed = zstd::bulk::compress(&run.out_bytes, ZSTD_LEVEL).expect("zstd compress");
         let compress_ms = ms(t);
 
         runs.push(vec![decompress_ms, run.parse_ms, run.score_ms, run.serialize_ms, compress_ms]);

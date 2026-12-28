@@ -97,7 +97,6 @@ def added(monkeypatch):
     monkeypatch.setattr(shared, "add_task", _add_task)
     monkeypatch.setattr(shared, "mark_task_as_complete", _noop)
     monkeypatch.setattr(shared, "save_logs", _noop)
-    monkeypatch.setattr(shared, "_record_task_duration", _noop)
     return calls
 
 
