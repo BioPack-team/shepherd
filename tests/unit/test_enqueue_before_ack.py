@@ -50,12 +50,11 @@ def acks(monkeypatch):
     """Record ACKs instead of touching the stream; stub the log/metric flushes."""
     acked = []
 
-    async def _mark(stream, group, msg_id, _logger, retries=0):
+    async def _mark(stream, group, msg_id, _logger, retries=0, started_at=""):
         acked.append(msg_id)
 
     monkeypatch.setattr(shared, "mark_task_as_complete", _mark)
     monkeypatch.setattr(shared, "save_logs", AsyncMock())
-    monkeypatch.setattr(shared, "_record_task_duration", AsyncMock())
     return acked
 
 

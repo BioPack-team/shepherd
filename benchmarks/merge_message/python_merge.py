@@ -30,13 +30,12 @@ from collections import defaultdict
 from pathlib import Path
 
 import orjson
-import zstandard
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from shepherd_utils import shared  # noqa: E402
-from shepherd_utils.db import decompress_frame  # noqa: E402
+from shepherd_utils.db import compress_blob, decompress_frame  # noqa: E402
 from shepherd_utils.trapi import prepare_stored_response  # noqa: E402
 from workers.merge_message import worker  # noqa: E402
 
@@ -168,7 +167,8 @@ def run_schedule(
         t2 = time.perf_counter()
         raw = orjson.dumps(acc)
         t3 = time.perf_counter()
-        accumulator_blob = zstandard.compress(raw)
+        # the worker's own encoder (ZSTD_LEVEL / ZSTD_THREADS)
+        accumulator_blob = compress_blob(raw)
         t4 = time.perf_counter()
         timer.t["merge"] += t1 - t0
         timer.t["prepare"] += t2 - t1

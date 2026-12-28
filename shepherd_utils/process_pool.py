@@ -98,8 +98,32 @@ def with_gc_paused(func):
 _ABORT_GRACE_SEC = 0.5
 
 
-def _init_pool_worker() -> None:
-    """Initializer run once per spawned worker process."""
+def spawn_now() -> None:
+    """A no-op submitted to a new executor so its child spawns -- and pays its
+    module re-import and ``warmup`` -- straight away rather than on the first
+    real task."""
+
+
+def prewarm(hook: Optional[Callable[[], object]] = None):
+    """The ``warmup`` argument for a ``ProcessPoolManager``: ``hook`` (or, by
+    default, just spawning the child) when ``settings.pool_prewarm`` is on,
+    else ``None`` (children spawn on first use)."""
+    from .config import settings
+
+    if not settings.pool_prewarm:
+        return None
+    return hook if hook is not None else spawn_now
+
+
+def _init_pool_worker(warmup: Optional[Callable[[], object]] = None) -> None:
+    """Initializer run once per spawned worker process.
+
+    Runs ``warmup`` last, in every child the executor ever starts: the first,
+    and each replacement after ``max_tasks_per_child`` recycles one. A warmup
+    that fails is logged and ignored -- an exception escaping an initializer
+    breaks the whole executor -- so whatever it was preparing is left to be
+    built on first use, as it would be without it.
+    """
     import faulthandler
 
     # Dump C-level tracebacks to stderr on a segfault / abort so a child crash
@@ -120,6 +144,13 @@ def _init_pool_worker() -> None:
         level=logging.INFO,
         format="%(asctime)s [worker %(process)d] %(levelname)s %(name)s: %(message)s",
     )
+    if warmup is not None:
+        try:
+            warmup()
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Pool child warmup failed; continuing without it.", exc_info=True
+            )
 
 
 def _budget_description(step: str) -> str:
@@ -154,12 +185,14 @@ class ProcessPoolManager:
             gets a slot. When a task exceeds it, its child is killed, its slot
             is rebuilt, and ``run`` raises ``asyncio.TimeoutError``. ``None`` /
             <= 0 disables the timeout.
-        warmup: a picklable, argument-less callable. When given, every
-            executor this manager creates (each slot's first, and each
-            rebuild) is submitted one call of it straight away, so its child
-            spawns -- and pays the spawn's module re-import plus whatever
-            ``warmup`` does -- before real work arrives instead of on a
-            query's critical path. ``None`` keeps children lazy.
+        warmup: a picklable, argument-less callable (see ``prewarm``). When
+            given, every executor this manager creates (each slot's first,
+            and each rebuild) spawns its child straight away, and every child
+            runs ``warmup`` as it starts -- including the replacements
+            ``max_tasks_per_child`` recycling starts -- so the spawn's module
+            re-import plus whatever ``warmup`` does happen before real work
+            arrives instead of on a query's critical path. A failing warmup
+            is logged and ignored. ``None`` keeps children lazy.
     """
 
     def __init__(
@@ -192,14 +225,14 @@ class ProcessPoolManager:
             "mp_context": self._ctx,
             "initializer": _init_pool_worker,
         }
+        if self._warmup is not None:
+            kwargs["initargs"] = (self._warmup,)
         if self._max_tasks_per_child and self._max_tasks_per_child > 0:
             kwargs["max_tasks_per_child"] = self._max_tasks_per_child
         executor = ProcessPoolExecutor(**kwargs)
         if self._warmup is not None:
             try:
-                executor.submit(self._warmup).add_done_callback(
-                    _consume_future_exception
-                )
+                executor.submit(spawn_now).add_done_callback(_consume_future_exception)
             except Exception as e:
                 logging.warning(f"{self._name}: pool warmup failed: {e}")
         return executor

@@ -1,4 +1,10 @@
 bmt==1.5.0
 lmdb
 numpy
-torch>=2.11.0
+# <2.16: 2.16.0 removed the deprecated torch.jit frontend, torch.jit.load
+# included, and with it every Python way of loading a TorchScript archive --
+# which is what the pathfinder embeddings LMDB holds under reranker:model.pt
+# (see load_reranker in scorer.py). Lifting this cap means exporting the
+# reranker from ranking-distillation in a format 2.16 can load
+# (torch.export), not a change here.
+torch>=2.11.0,<2.16

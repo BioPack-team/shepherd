@@ -1245,8 +1245,11 @@ def response_doc_for_validation(doc: dict) -> dict:
     Set aside: the lookup's own normalized log timestamps ("T"); ARAX's X
     view (attributes and sources stripped, ``detail_lookup`` /
     ``has_these_support_graphs`` added -- a UI view, not TRAPI), whose edges
-    are dropped; and LEGACY_PROVENANCE_EDGES."""
-    doc = copy.deepcopy(doc)
+    are dropped; and LEGACY_PROVENANCE_EDGES. The fixture's documents were
+    stored without the ``schema_version`` 2.0 requires, so it is filled in."""
+    from shepherd_utils.trapi import SCHEMA_VERSION
+
+    doc = {"schema_version": SCHEMA_VERSION, **copy.deepcopy(doc)}
     for entry in doc.get("logs") or []:
         if isinstance(entry, dict) and entry.get("timestamp") == "T":
             entry["timestamp"] = "2026-01-01T00:00:00Z"

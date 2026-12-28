@@ -50,13 +50,12 @@ from shepherd_utils.logger import (
     resolve_log_level,
 )
 from shepherd_utils.otel import setup_tracer
-from shepherd_utils.process_pool import ProcessPoolManager
+from shepherd_utils.process_pool import ProcessPoolManager, prewarm
 from shepherd_utils.response_limit import (
     fail_response_too_large,
     get_too_large_reason,
 )
 from shepherd_utils.shared import (
-    record_task_duration,
     run_poll_loop,
     filter_kgraph_orphans,
     merge_kgraph,
@@ -242,28 +241,34 @@ def merge_answer(target, result_message, answer, results, qnode_ids):
     # There are also cases where subpredicates in rules can lead to the same answer.  So here we
     # also unify that.   If we decide to pass rules along with the answers, we'll have to be a bit
     # more careful.
-    lookup_edgesets = [get_edgeset(result) for result in results["lookup"]]
-    earlier = _earlier_inferred_edges(target, result_message, results["lookup"])
     kg_edges = result_message["message"]["knowledge_graph"]["edges"]
-    aux_graphs = result_message["message"].get("auxiliary_graphs") or {}
-    # A rule result an earlier fold already turned into support for this
-    # answer is a repeat, as it would be within one fold.
-    creative_edgesets = {
-        frozenset((aux_graphs.get(aux_id) or {}).get("edges") or [])
-        for edge_id in earlier.values()
-        for aux_id in _support_attribute(kg_edges[edge_id]).get("value") or []
-    }
-    creative_results = []
-    for result in results["creative"]:
-        creative_edges = get_edgeset(result)
-        if creative_edges in lookup_edgesets:
-            continue
-        elif creative_edges in creative_edgesets:
-            continue
-        else:
-            creative_edgesets.add(creative_edges)
-            creative_results.append(result)
-    results["creative"] = creative_results
+    # Everything in steps 0 and 3 serves new rule results. An answer this
+    # pass brought none for -- most of them, once a query's results have
+    # accumulated over several passes -- skips it: otherwise every pass
+    # rebuilt each answer's support sets just to compare nothing against them.
+    earlier: dict = {}
+    if results["creative"]:
+        lookup_edgesets = [get_edgeset(result) for result in results["lookup"]]
+        earlier = _earlier_inferred_edges(target, result_message, results["lookup"])
+        aux_graphs = result_message["message"].get("auxiliary_graphs") or {}
+        # A rule result an earlier fold already turned into support for this
+        # answer is a repeat, as it would be within one fold.
+        creative_edgesets = {
+            frozenset((aux_graphs.get(aux_id) or {}).get("edges") or [])
+            for edge_id in earlier.values()
+            for aux_id in _support_attribute(kg_edges[edge_id]).get("value") or []
+        }
+        creative_results = []
+        for result in results["creative"]:
+            creative_edges = get_edgeset(result)
+            if creative_edges in lookup_edgesets:
+                continue
+            elif creative_edges in creative_edgesets:
+                continue
+            else:
+                creative_edgesets.add(creative_edges)
+                creative_results.append(result)
+        results["creative"] = creative_results
     # 1. Create node bindings for the original creative qnodes and lookup qnodes
     mergedresult = {"node_bindings": {}}
     for q in qnode_ids:
@@ -1268,6 +1273,7 @@ async def poll_for_tasks():
         max_tasks_per_child=settings.pool_max_tasks_per_child,
         name="merge_message process pool",
         task_timeout=settings.pool_task_timeout_sec,
+        warmup=prewarm(),
     )
 
     def _ingest_merge_logs(logger, entries):
@@ -1593,10 +1599,15 @@ async def poll_for_tasks():
             # lock this task has stopped working under.
             await _stop_keepalive(keepalive)
             try:
-                await mark_task_as_complete(STREAM, GROUP, task[0], logger)
+                await mark_task_as_complete(
+                    STREAM,
+                    GROUP,
+                    task[0],
+                    logger,
+                    started_at=task[1].get("_started_at", ""),
+                )
             except Exception as e:
                 logger.error(f"Task {task[0]}: Failed to wrap up task: {e}")
-            await record_task_duration(STREAM, task, logger)
             logger.debug(f"Finished task {task[0]} in {time.time() - start:.2f}s")
             # Unlike normal workers, this worker hand-rolls its lifecycle and
             # never calls wrap_up_task, so nothing else persists its logs. Flush

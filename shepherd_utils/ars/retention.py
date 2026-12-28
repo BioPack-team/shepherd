@@ -219,15 +219,32 @@ async def _drop_cache_entries(roots: Sequence[uuid.UUID]) -> int:
     return deleted
 
 
+# Bytes on the payload volume held by retained trees. Starts from the
+# retained rows (idx_ars_message_retained) instead of building every stored
+# tree the way _STORED_TREES does: retained trees are a handful, stored trees
+# are the whole volume, and this runs on every watchdog sweep. A tree is
+# retained when any member is (merged versions created after the retain call
+# don't carry the flag), so the members are found through the root, the same
+# way _STORED_TREES finds them. Only members with a file on the volume count.
+_RETAINED_BYTES = """
+    WITH roots AS (
+      SELECT DISTINCT COALESCE(ref, id) AS root FROM ars_message WHERE retain
+    )
+    SELECT COALESCE(sum(m.data_size), 0) FROM (
+      SELECT m.data_size FROM roots r JOIN ars_message m ON m.id = r.root
+      WHERE m.data IS NULL AND m.data_size IS NOT NULL
+      UNION ALL
+      SELECT m.data_size FROM roots r JOIN ars_message m ON m.ref = r.root
+      WHERE m.data IS NULL AND m.data_size IS NOT NULL
+    ) m
+"""
+
+
 async def retained_bytes() -> int:
     """Bytes on the payload volume that belong to retained trees."""
     async with shepherd_db.pool.connection(settings.postgres_pool_timeout) as conn:
         await shepherd_db.lift_statement_timeout(conn)
-        cur = await conn.execute(
-            _STORED_TREES
-            + "SELECT COALESCE(sum(file_bytes), 0) FROM trees WHERE retained",
-            {"terminal": _TERMINAL},
-        )
+        cur = await conn.execute(_RETAINED_BYTES)
         row = await cur.fetchone()
     return int(row[0] or 0) if row else 0
 

@@ -44,7 +44,6 @@ from shepherd_utils.logger import get_worker_logger
 from shepherd_utils.otel import setup_tracer
 from shepherd_utils.shared import (
     on_graceful_shutdown,
-    record_task_duration,
     run_poll_loop,
 )
 
@@ -228,10 +227,15 @@ async def process_task(task, parent_ctx, logger: logging.Logger, limiter):
             logger.error(f"Task {task[0]} failed: {e}", exc_info=True)
         finally:
             try:
-                await mark_task_as_complete(STREAM, GROUP, task[0], logger)
+                await mark_task_as_complete(
+                    STREAM,
+                    GROUP,
+                    task[0],
+                    logger,
+                    started_at=task[1].get("_started_at", ""),
+                )
             except Exception as e:
                 logger.error(f"Task {task[0]}: failed to ack: {e}")
-            await record_task_duration(STREAM, task, logger)
             await save_logs(task[1].get("message_pk", "ars"), logger)
             limiter.release()
 
