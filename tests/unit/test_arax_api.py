@@ -925,6 +925,21 @@ async def test_entity_get_and_post_go_to_the_synonymizer(status_client, mocker):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method,body",
+    [("GET", None), ("POST", b""), ("POST", b"null"), ("POST", b"{not json")],
+)
+async def test_entity_without_terms_is_a_bad_request(status_client, method, body):
+    async with status_client as client:
+        response = await client.request(method, "/entity", content=body)
+    assert response.status_code == 400
+    assert response.headers["content-type"] == "application/problem+json"
+    problem = response.json()
+    assert problem.pop("detail")
+    assert problem == {"type": "about:blank", "title": "Bad Request", "status": 400}
+
+
+@pytest.mark.asyncio
 async def test_meta_knowledge_graph_formats(status_client, mocker):
     import shepherd_utils.arax.KnowledgeSources.knowledge_source_metadata as ksm
 

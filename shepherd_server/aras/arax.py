@@ -613,17 +613,40 @@ def _normalizer_results(entities):
     return NodeSynonymizer().get_normalizer_results(entities)
 
 
+# ARAX's answer to an /entity request with nothing to look up (entity_api_impl)
+def _entity_bad_request(detail: str) -> Response:
+    return JSONResponse(
+        status_code=400,
+        media_type="application/problem+json",
+        content={
+            "type": "about:blank",
+            "title": "Bad Request",
+            "status": 400,
+            "detail": detail,
+        },
+    )
+
+
 @ARAX.get("/entity")
 async def get_entity(request: Request) -> Response:
     """ARAX's entity_controller.get_entity: q may be repeated."""
     q = request.query_params.getlist("q")
+    if not q:
+        return _entity_bad_request("Required query parameter q is missing")
     return _arax_json(await asyncio.to_thread(_normalizer_results, q))
 
 
 @ARAX.post("/entity")
 async def post_entity(request: Request) -> Response:
     """ARAX's entity_controller.post_entity: the body goes to the synonymizer as is."""
-    body = await request.json()
+    try:
+        body = await request.json()
+    except ValueError:  # no body at all, or not JSON
+        body = None
+    if body is None:
+        return _entity_bad_request(
+            "A request body with the terms to look up is required"
+        )
     return _arax_json(await asyncio.to_thread(_normalizer_results, body))
 
 
