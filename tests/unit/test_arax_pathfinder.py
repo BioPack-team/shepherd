@@ -367,6 +367,29 @@ def test_paths_are_searched_between_preferred_ids(mocker):
         "n1",
     )
 
+    # GitHub, where the synonymizer gets the Biolink model, does not answer
+    mocker.patch(f"{synonymizer}.__init__", side_effect=RuntimeError("no BMT"))
+    pf_worker.execute_pathfinding(
+        ["CHEBI:31690", "X:1"], ["n0", "n1"], ["biolink:Protein"], mocker.Mock()
+    )
+    assert pathfinder.get_paths.call_args.args[:2] == ("CHEBI:31690", "X:1")
+
+
+def test_two_ids_of_one_node_are_an_error(mocker):
+    synonymizer = "shepherd_utils.arax.NodeSynonymizer.node_synonymizer.NodeSynonymizer"
+    mocker.patch(f"{synonymizer}.__init__", return_value=None)
+    mocker.patch(
+        f"{synonymizer}.get_canonical_curies",
+        return_value={
+            "CHEBI:4672": {"preferred_curie": "CHEBI:59809"},
+            "CHEBI:59809": {"preferred_curie": "CHEBI:59809"},
+        },
+    )
+    with pytest.raises(ValueError, match="Both pinned nodes are CHEBI:59809"):
+        pf_worker.execute_pathfinding(
+            ["CHEBI:4672", "CHEBI:59809"], ["n0", "n1"], ["biolink:Gene"], mocker.Mock()
+        )
+
 
 def test_search_failure_propagates_instead_of_saving_error_blob(mocker):
     """A failed search raises rather than persisting a non-TRAPI error blob.

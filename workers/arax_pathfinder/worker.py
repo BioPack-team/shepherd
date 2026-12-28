@@ -205,11 +205,21 @@ def execute_pathfinding(
 ):
     # As ARAX's connect_nodes does: Retriever and the data files know a node by its
     # preferred id only. An id the Node Normalizer doesn't know is searched as it came.
-    canonical = NodeSynonymizer().get_canonical_curies(pinned_node_ids)
+    try:
+        canonical = NodeSynonymizer().get_canonical_curies(pinned_node_ids)
+    except RuntimeError as e:
+        # It loads the Biolink model from GitHub, which this worker doesn't need otherwise
+        logger.warning(f"Searching the ids as they came: {e}")
+        canonical = {}
     pinned_node_ids = [
-        canonical[curie]["preferred_curie"] if canonical[curie] else curie
+        canonical[curie]["preferred_curie"] if canonical.get(curie) else curie
         for curie in pinned_node_ids
     ]
+    if pinned_node_ids[0] == pinned_node_ids[1]:
+        raise ValueError(
+            f"Both pinned nodes are {pinned_node_ids[0]}. "
+            "Pathfinder queries require two different ones."
+        )
 
     blocked_curies, blocked_synonyms = get_blocked_list(logger)
 
