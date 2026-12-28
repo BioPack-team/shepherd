@@ -56,6 +56,10 @@
 #     resolve_name_resolver_url(), not the NAME_RESOLVER_URL fallback
 #   - from upstream master (7efb2b457; DEC-38): a qnode with set_interpretation MANY or ALL is an
 #     UnsupportedSetInterpretation error, since ARAX does no set logic and Retriever has none either
+#   - from upstream master (7efb2b457): a workflow the translator rejects keeps the translator's own error
+#     code (upstream 9485431 reported UnhandledError), a null `operations` beside a workflow is an absent
+#     one, and the Response echoes the workflow. Here `operations` is always a dict or null (upstream's can
+#     be a model), and the echo is the query's own list, not a list of ResponseWorkflowInner models
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import copy
 import sys
@@ -608,10 +612,14 @@ class ARAXQuery:
                 try:
                     self.convert_workflow_to_ARAXi(query)
                 except Exception as error:
+                    if response.status != 'OK':
+                        return response  # the translator already reported the problem with its own error code
                     exception_type, exception_value, exception_traceback = sys.exc_info()
                     response.error(f"An unhandled error occurred: {error}: {repr(traceback.format_exception(exception_type, exception_value, exception_traceback))}", error_code="UnhandledError")
                     return response
                 query_attributes["have_operations"] = True
+                #### Echo the workflow in the Response (TRAPI)
+                response.envelope.workflow = query['workflow']
 
             # #### If we have a query_graph in the input query
             if "have_query_graph" in query_attributes and "have_operations" not in query_attributes:
@@ -696,13 +704,14 @@ class ARAXQuery:
         # When convert_workflow_to_ARAXi is called, it's wrapped in a try/except, so raise an Exception to indicate
         # that something went wrong
         if not araxi:
-            response.error("Unable to translate workflow into ARAXi", error_code="TranslationFailed")
+            if response.status == 'OK':  # keep a more specific error the translator already reported
+                response.error("Unable to translate workflow into ARAXi", error_code="TranslationFailed")
             raise Exception
 
         # If there are not already operations, create empty stubs
-        if 'operations' not in query:
+        if query.get('operations') is None:
             query['operations'] = {}
-        if 'actions' not in query['operations']:
+        if not query['operations'].get('actions'):
             query['operations']['actions'] = []
 
         # Append the new workflow-based ARAXi onto the end of the existing actions if there are any

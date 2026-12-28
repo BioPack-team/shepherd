@@ -1026,8 +1026,7 @@ async def test_arax_rejects_a_workflow_operation_it_does_not_know(mocker):
     response = await api.arax_sync_query(query)
     body = json.loads(bytes(response.body))
     assert response.status_code == 400
-    assert body["status"] == "UnhandledError"
-    assert any(entry.get("code") == "NotImplementedError" for entry in body["logs"])
+    assert body["status"] == "NotImplementedError"
 
 
 # ---------------------------------------------------------------------------

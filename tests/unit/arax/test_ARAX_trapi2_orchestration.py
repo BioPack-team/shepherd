@@ -368,6 +368,23 @@ def test_connect_knodes_translation():
     ]
 
 
+def test_a_null_operations_beside_a_workflow_is_an_absent_one(monkeypatch):
+    from shepherd_utils.arax.ARAX_query import ARAXQuery
+
+    planned = []
+
+    def execute_processing_plan(self, query, mode="ARAX"):
+        planned.extend(query["operations"]["actions"])
+        return self.response
+
+    monkeypatch.setattr(ARAXQuery, "execute_processing_plan", execute_processing_plan)
+    query = _query(workflow=[{"id": "score"}])
+    query["operations"] = None
+    response = _run(query)
+    assert response.status == "OK", response.show()
+    assert planned == ["rank_results()"]
+
+
 # --- item 8 ----------------------------------------------------------------
 
 

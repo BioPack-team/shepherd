@@ -106,6 +106,15 @@ SET_QUERIES = (
 )
 for _case in SET_QUERIES:
     EXPECTED_DIFFERENCES[_case] = set(FIELDS)
+# Upstream master (7efb2b457): a workflow operation ARAX doesn't have keeps the
+# translator's own error code, where upstream 9485431 reported UnhandledError
+# with a traceback. See test_a_rejected_workflow_keeps_the_translators_error
+EXPECTED_DIFFERENCES["workflow_unknown_op"] = {
+    "error_code",
+    "message",
+    "envelope",
+    "logs",
+}
 # DEC-25: connect(action=xcrg) runs catrax-xcrg 1.1.0, not the xCRG
 # upstream's goldens were recorded with: it ranks the same answers with its new
 # ranker, sends its TF batches concurrently and logs differently; see
@@ -213,8 +222,38 @@ def test_query_matches_upstream(outputs, case):
             want, got = _sort_ids(want), _sort_ids(got)
         if field == "envelope":
             want, got = _sort_aux_graph_edges(want), _sort_aux_graph_edges(got)
+            # Only the port echoes the workflow (see
+            # test_the_response_echoes_the_workflow)
+            got = {k: v for k, v in got.items() if k != "workflow"} if got else got
         diff = _first_diff(want, got, field)
         assert diff is None, f"{case}: differs from upstream ARAX at {diff}"
+
+
+def test_the_response_echoes_the_workflow(outputs):
+    """Upstream master (7efb2b457): the Response repeats the workflow it ran;
+    upstream 9485431 left it out."""
+    upstream, port = outputs
+    echoed = {
+        name: (rec["envelope"] or {}).get("workflow")
+        for name, rec in port.items()
+        if (rec["envelope"] or {}).get("workflow") is not None
+    }
+    # neither of these could be translated, so nothing was run
+    untranslatable = ("workflow_unknown_op", "wf_filter_results_top_n_not_int")
+    assert echoed == {
+        name: query["workflow"]
+        for name, query in CASES
+        if "workflow" in query and name not in untranslatable
+    }
+    assert not any("workflow" in (rec["envelope"] or {}) for rec in upstream.values())
+
+
+def test_a_rejected_workflow_keeps_the_translators_error(outputs):
+    upstream, port = outputs
+    assert upstream["workflow_unknown_op"]["error_code"] == "UnhandledError"
+    assert port["workflow_unknown_op"]["error_code"] == "NotImplementedError"
+    assert port["workflow_unknown_op"]["http_status"] == 400
+    assert "Traceback" not in port["workflow_unknown_op"]["message"]
 
 
 def test_removed_filter_command_is_unrecognized(outputs):
