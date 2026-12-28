@@ -369,6 +369,43 @@ async def test_get_response_ignores_the_uis_x_prefix_on_a_shepherd_id(
     assert response.json()["validation_result"]["status"] == "PASS"
 
 
+@pytest.mark.parametrize("prefix", ["", "X"])
+@pytest.mark.parametrize("known_to_ars", [False, True])
+@pytest.mark.asyncio
+async def test_get_response_asks_the_ars_registry_about_a_uuid(
+    arax_client, mocker, prefix, known_to_ars
+):
+    """Issue 256: Shepherd's response ids are UUIDs, as long as ARS PKs. Only
+    an id its ARS knows is read from the ARS; it used to be every long id."""
+    response_id = "3f0c1f5e-8a55-4f0e-9a53-6f1f0f0f2b11"
+    stored = {"message": {"knowledge_graph": {"nodes": {}, "edges": {}}}}
+    mocker.patch(
+        "shepherd_utils.arax.ResponseCache.response_lookup.component_cache_get",
+        return_value=None,
+    )
+    load = mocker.patch("shepherd_utils.db.get_message_sync", return_value=stored)
+    fetch_ars = mocker.patch.object(
+        api, "_fetch_ars", new_callable=mocker.AsyncMock, return_value=(404, b"")
+    )
+    registry = mocker.patch(
+        "shepherd_utils.ars.db.get_message_row",
+        new_callable=mocker.AsyncMock,
+        return_value={"id": response_id} if known_to_ars else None,
+    )
+    async with arax_client as client:
+        response = await client.get(f"/response/{prefix}{response_id}")
+    registry.assert_awaited_once_with(response_id)
+    if known_to_ars:
+        assert response.status_code == 404
+        assert "Cannot fetch from ARS" in response.json()["detail"]
+        fetch_ars.assert_awaited_once()
+        load.assert_not_called()
+    else:
+        assert response.status_code == 200
+        load.assert_called_once_with(response_id)
+        fetch_ars.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_get_response_not_found_is_arax_404(arax_client, mocker):
     mocker.patch("shepherd_utils.db.get_message_sync", side_effect=KeyError)
