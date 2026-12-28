@@ -53,8 +53,8 @@ Hot spots, with each fix tried outside the repositories:
   `_find_fwd_edge_idx` walks the subject's whole row in Python. 200 edges out
   of a node of degree 10,000 take 0.5 s, and of degree 100,000 4.7 s. The row
   is sorted by object, so a binary search does it in under 10 ms.
-- **Scoring's features** are about 3 s of Python for 12,000 paths, a third of
-  it numpy reductions over 2 to 5 values in `path_scalars`. Plain Python
+- **Scoring's features** are about 3 s of Python for 12,000 paths, over half of
+  it `path_scalars`' numpy reductions over 2 to 5 values. Plain Python
   arithmetic there halves the total, with features equal to 1e-6.
 - **Gandalf's paired lookup** spends over half its time in `index_of`, looking
   up the same CURIEs again and again. Remembering them within the request

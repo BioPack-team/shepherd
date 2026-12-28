@@ -26,8 +26,6 @@ from starlette.datastructures import Headers
 from translator_tom.v2_0 import Infores
 from translator_tom.v2_0.model_dicts import EdgeDictUtil
 
-
-
 REPEAT = 3
 
 
@@ -125,9 +123,7 @@ async def main():
             out = orjson.dumps(response)
             times.append(time.perf_counter() - t0)
         (directory / "rehydrated.json").write_bytes(out)
-        report["rehydrate"] = {
-            "retriever relay": statistics.median(times[1:]) * 1e3
-        }
+        report["rehydrate"] = {"retriever relay": statistics.median(times[1:]) * 1e3}
     (directory / "retriever.report").write_text(json.dumps(report, indent=1))
 
 
