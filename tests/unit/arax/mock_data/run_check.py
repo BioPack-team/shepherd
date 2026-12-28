@@ -219,6 +219,10 @@ infer = {
     "problems": problems(response),
     "n_results": len(out_message.get("results") or []),
     "n_aux_graphs": len(out_message.get("auxiliary_graphs") or {}),
+    "node_attribute_types": {
+        curie: [a["attribute_type_id"] for a in node.get("attributes") or []]
+        for curie, node in out_message["knowledge_graph"]["nodes"].items()
+    },
     "predicted_drugs": sorted(
         e["subject"]
         for e in out_message["knowledge_graph"]["edges"].values()

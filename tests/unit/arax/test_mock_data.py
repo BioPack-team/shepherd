@@ -298,3 +298,7 @@ def test_infer_reads_the_mock_xdtd(araxquery_run):
     assert infer["n_results"] >= 2
     assert infer["n_aux_graphs"] >= 1
     assert "CHEBI:6801" in infer["predicted_drugs"]
+    # RTX #2964: every node carries the mapping table's extra_attributes
+    assert {tuple(types) for types in infer["node_attribute_types"].values()} == {
+        ("biolink:equivalent_identifiers", "biolink:description", "biolink:synonym")
+    }
