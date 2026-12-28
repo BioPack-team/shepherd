@@ -16,6 +16,8 @@
 #     Shepherd's Retriever (DEC-11), not SmartAPI's
 #   - from upstream trapi2.0 (db6140e7): the biolink:original_predicate standard
 #     constraint is named "original predicate" (was "kg2 ids")
+#   - from upstream master (7efb2b457): treats and ameliorates edges also list the knowledge_type
+#     "inferred", which ARAX answers itself with xDTD
 #   - upstream trapi2.0's _drop_empty_containers (2f78aa95) is in the /meta_knowledge_graph
 #     endpoint (shepherd_server/aras/arax.py), as upstream has it in its API impl
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
@@ -99,6 +101,11 @@ class KnowledgeSourceMetadata:
         for edge in meta_kg.get('edges', []):
             if 'knowledge_types' not in edge:
                 edge['knowledge_types'] = ['lookup']
+            # ARAX also answers knowledge_type 'inferred' treats queries itself, via xDTD (see
+            # ARAX_expander.get_inferred_answers), so advertise that
+            if edge.get('predicate') in ('biolink:treats', 'biolink:ameliorates') \
+                    and 'inferred' not in edge['knowledge_types']:
+                edge['knowledge_types'] = list(edge['knowledge_types']) + ['inferred']
         
         # Ensure all nodes have attributes field (TRAPI 1.4 optional but useful)
         for node_data in meta_kg.get('nodes', {}).values():
