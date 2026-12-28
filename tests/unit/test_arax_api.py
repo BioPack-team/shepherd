@@ -191,6 +191,7 @@ async def test_stream_of_a_failed_query_ends_with_arax_error_envelope(mocker):
 @pytest.mark.asyncio
 async def test_stream_without_worker_progress_ends_when_the_query_does(mocker):
     """A pathfinder query goes to arax.pathfinder, which relays nothing."""
+    mocker.patch.object(api.settings, "server_url", "https://shepherd.example.org")
     shepherd = FakeShepherd(mocker, {})
     shepherd.messages["rid"] = {"message": {"results": []}}
     shepherd.state = _row()
@@ -198,9 +199,14 @@ async def test_stream_without_worker_progress_ends_when_the_query_does(mocker):
     assert [json.loads(line) for line in lines] == [
         {
             "biolink_version": api.finalize_response({})["biolink_version"],
+            # what ARAX's own envelope says; its UI takes any status but these
+            # two ("OK", "Success") for an error
+            "description": "Normal completion",
+            "id": "https://shepherd.example.org/arax/response/rid",
             "logs": [SHEPHERD_LOG_ENTRY],
             "message": {"results": []},
             "schema_version": "2.0.0",
+            "status": "Success",
         }
     ]
 
@@ -215,6 +221,18 @@ async def test_a_streamed_querys_timeout_only_lengthens_the_wait(mocker, timeout
         {"stream_progress": True, "parameters": {"timeout": timeout}}
     )
     assert stream.call_args.args[3] == wait
+
+
+@pytest.mark.asyncio
+async def test_a_failed_pathfinder_query_is_not_a_success(mocker):
+    shepherd = FakeShepherd(mocker, {})
+    shepherd.messages["rid"] = {"message": {"results": []}, "status": "Error"}
+    shepherd.state = _row(status="ERROR")
+    response = await api.arax_sync_query({})
+    body = json.loads(bytes(response.body))
+    assert response.status_code == 500
+    assert body["status"] == "Error"
+    assert body.get("description") != "Normal completion"
 
 
 @pytest.mark.asyncio

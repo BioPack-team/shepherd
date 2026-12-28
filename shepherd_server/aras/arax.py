@@ -52,6 +52,7 @@ from shepherd_server.base_routes import (
     query_timeout,
     run_async_query,
     run_query,
+    trapi_response_url,
     wait_for_query,
 )
 from shepherd_server.aras import arax_status
@@ -161,7 +162,10 @@ async def arax_final_response(
     ``http_status``, and is answered with it, as ARAX's ``/query`` does.
     Anything else (an error response the worker wrote because ARAX could not
     answer, or a pathfinder query's response) is finished the way Shepherd's
-    generic ``/query`` does it.
+    generic ``/query`` does it. The ``arax.pathfinder`` worker's response says
+    nothing about how it went, and ARAX's UI shows an answer as an error unless
+    its ``status`` is "OK" or "Success", so a finished one also gets the
+    ``status``, ``description`` and ``id`` of ARAX's own envelope.
     """
     response_id = query_state[7]
     status = query_state[10]
@@ -172,7 +176,14 @@ async def arax_final_response(
     if is_arax_envelope(response):
         return response, response.get("http_status", 200)
     apply_query_status(response, status, query_description(query_state))
-    return response, query_status_code(status)
+    status_code = query_status_code(status)
+    if status_code == 200:
+        response.setdefault("status", "Success")
+        response.setdefault("description", "Normal completion")
+        response.setdefault(
+            "id", trapi_response_url(ARATargetEnum.ARAX.value, response_id)
+        )
+    return response, status_code
 
 
 async def arax_sync_query(query: dict, request: Optional[Request] = None) -> Response:
