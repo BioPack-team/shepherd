@@ -145,6 +145,7 @@ def test_pathfinder_task_searches_rehydrates_and_saves(mocker):
         ),
     )
     save = mocker.patch("workers.arax_pathfinder.worker.save_response_sync")
+    mocker.patch.object(pf_worker.settings, "arax_pathfinder_tier_version", "tier0-PF")
 
     pf_worker.arax_pathfinder_task("query-1", "resp-1", {}, logging.INFO)
 
@@ -187,7 +188,7 @@ def test_pathfinder_task_searches_rehydrates_and_saves(mocker):
     Message.from_dict(message["message"])
     check_undelivered_response(message)
     assert message["data_release_versions"] == {
-        "infores:arax": pf_worker.settings.arax_tier_version,
+        "infores:arax": "tier0-PF",
         "infores:dogpark-tier0": "1.0.2",
     }
     # Defaults are filled in on the message that gets saved.
@@ -362,8 +363,17 @@ def test_search_failure_propagates_instead_of_saving_error_blob(mocker):
     save.assert_not_called()
 
 
-@pytest.mark.parametrize("versions", [{"infores:dogpark-tier0": "1.0.2"}, None])
-def test_rehydrate_returns_the_graph_and_retrievers_data_versions(mocker, versions):
+@pytest.mark.parametrize(
+    "versions, kept",
+    [
+        ({"infores:dogpark-tier0": "1.0.2"}, {"infores:dogpark-tier0": "1.0.2"}),
+        (None, {}),
+        ("1.0.2", {}),
+    ],
+)
+def test_rehydrate_returns_the_graph_and_retrievers_data_versions(
+    mocker, versions, kept
+):
     client = mocker.patch("workers.arax_pathfinder.worker.httpx.Client")
     client.return_value.__enter__.return_value.post.return_value.json.return_value = {
         "message": {"knowledge_graph": REHYDRATED_KG},
@@ -371,7 +381,7 @@ def test_rehydrate_returns_the_graph_and_retrievers_data_versions(mocker, versio
     }
     assert pf_worker.rehydrate({}, "http://retriever.test/rehydrate", logging) == (
         REHYDRATED_KG,
-        versions or {},
+        kept,
     )
 
 

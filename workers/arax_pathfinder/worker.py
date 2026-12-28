@@ -133,8 +133,9 @@ def rehydrate(kg, rehydrate_url, logger):
             res = client.post(rehydrate_url, headers=headers, json=payload)
         res.raise_for_status()
         answer = res.json()
+        versions = answer.get("data_release_versions")
         return answer["message"]["knowledge_graph"], (
-            answer.get("data_release_versions") or {}
+            versions if isinstance(versions, dict) else {}
         )
 
     except httpx.HTTPStatusError as http_err:
@@ -382,9 +383,10 @@ def _arax_pathfinder_task(
         else:
             message["message"].pop("auxiliary_graphs", None)
         message["message"]["results"] = res
-        # As ARAX's connect does: its own databases' release and Retriever's
+        # As ARAX's connect does: the release of the databases it read (this
+        # worker's have their own setting) and Retriever's
         message["data_release_versions"] = {
-            "infores:arax": settings.arax_tier_version,
+            "infores:arax": settings.arax_pathfinder_tier_version,
             **retriever_versions,
         }
 
