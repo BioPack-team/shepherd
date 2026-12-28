@@ -1,6 +1,7 @@
 """Tests for the arax_pathfinder process-pool entrypoint."""
 
 import copy
+import json
 import logging
 from unittest.mock import MagicMock
 
@@ -334,6 +335,59 @@ def test_paths_are_searched_between_preferred_ids(mocker):
         ["CHEBI:31690", "X:1"], ["n0", "n1"], ["biolink:Protein"], mocker.Mock()
     )
     assert pathfinder.get_paths.call_args.args[:2] == ("CHEBI:31690", "X:1")
+
+
+@pytest.mark.parametrize(
+    "setting, parameter, searched_id, logged_mode",
+    [
+        ("on", None, "CHEBI:45783", None),
+        ("off", None, "CHEBI:31690", "off"),
+        ("on", "off", "CHEBI:31690", "off"),
+        ("off", "on", "CHEBI:45783", None),
+        # The two ids are the query's own, so query_nodes asks for them
+        ("on", "query_nodes", "CHEBI:45783", "query_nodes"),
+        ("on", "compare", "CHEBI:45783", "compare"),
+        ("off", "nonsense", "CHEBI:31690", "off"),
+        ("nonsense", None, "CHEBI:45783", None),
+    ],
+)
+def test_the_search_follows_the_node_normalization_mode(
+    mocker, setting, parameter, searched_id, logged_mode
+):
+    mocker.patch.object(pf_worker.settings, "arax_node_normalization", setting)
+    query = copy.deepcopy(QUERY)
+    query["message"]["query_graph"]["nodes"]["n0"]["ids"] = ["CHEBI:31690"]
+    if parameter:
+        query["parameters"] = {"arax_node_normalization": parameter}
+    _patch_query(mocker, query)
+    ask = mocker.patch.object(
+        pf_worker.NodeSynonymizer,
+        "_call_normalizer_api_uncompared",
+        return_value={
+            "CHEBI:31690": {
+                "id": {"identifier": "CHEBI:45783", "label": "imatinib"},
+                "type": ["biolink:SmallMolecule"],
+            },
+            "CHEBI:15365": None,
+        },
+    )
+    mocker.patch.object(pf_worker, "get_blocked_list", return_value=(set(), set()))
+    mocker.patch.object(pf_worker, "get_descendants", return_value=[])
+    pathfinder = mocker.patch.object(pf_worker, "Pathfinder").return_value
+    pathfinder.get_paths.return_value = (None, {}, {})
+    mocker.patch.object(pf_worker, "rehydrate", return_value=({}, {}))
+    mocker.patch.object(pf_worker, "save_response_sync")
+
+    logs = pf_worker.arax_pathfinder_task("query-7", "resp-7", {}, logging.INFO)
+
+    assert pathfinder.get_paths.call_args.args[:2] == (searched_id, "CHEBI:15365")
+    assert ask.called is (searched_id == "CHEBI:45783")
+    reports = [
+        json.loads(entry["message"].partition(": ")[2])
+        for entry in logs
+        if entry.get("code") == "NodeNormalizationComparison"
+    ]
+    assert [report["mode"] for report in reports] == [logged_mode] * bool(logged_mode)
 
 
 def test_two_ids_of_one_node_are_an_error(mocker):
