@@ -2,7 +2,9 @@
 pmid_length lookup, answered from memory, returns what the package's query
 returns."""
 
+import contextlib
 import json
+import pickle
 import random
 import sqlite3
 import sys
@@ -19,6 +21,10 @@ for _name in [n for n in sys.modules if n.split(".")[0] == "pathfinder"]:
         del sys.modules[_name]
 
 from pathfinder.core import BidirectionalPathFinder  # noqa: E402
+from pathfinder.core.model.Edge import Edge  # noqa: E402
+from pathfinder.core.model.Node import Node  # noqa: E402
+from pathfinder.core.model.Path import Path as SearchPath  # noqa: E402
+from pathfinder.core.model.PathContainer import PathContainer  # noqa: E402
 from pathfinder.core.repo.NGDRepository import NGDRepository  # noqa: E402
 from pathfinder.core.repo.NodeDegreeRepo import NodeDegreeRepo  # noqa: E402
 
@@ -255,3 +261,126 @@ def test_small_counts_are_held_as_32_bit_and_read_back_the_same(tmp_path):
     assert {curie: degrees.get(curie) for curie in rows} == rows
     assert degrees.get("NO:ROW") is None
     patches._degrees.pop(path, None)
+
+
+def _everything_as_released():
+    stack = contextlib.ExitStack()
+    for owner, name, original in patches.replaced():
+        stack.enter_context(mock.patch.object(owner, name, original))
+    return stack
+
+
+def _described(paths):
+    return [
+        (
+            str(path),
+            path.path_limit,
+            path.node.id if path.node else None,
+            [
+                (
+                    *(
+                        (n.id, n.name, n.degree, n.category)
+                        for n in (edge.source, edge.target)
+                    ),
+                    edge.weight,
+                    edge.weight_bar,
+                )
+                for edge in path.edges
+            ],
+        )
+        for path in paths
+    ]
+
+
+def _search_side(start, seed, universe=400, fan=60, top=12):
+    """What one search process returns: the paths of one and two hops from
+    ``start``, by the node they end at."""
+    rng = random.Random(seed)
+    container = PathContainer()
+
+    def node(n):
+        return Node(f"N:{n}", f"name {n}", rng.randrange(1, 5000), "Gene")
+
+    first = SearchPath.from_curie(2, Node(start, start, 100, "Disease"))
+    container.add_new_path(first)
+    one_hop = []
+    for n in rng.sample(range(universe), fan):
+        edge = Edge(first.node, node(n), rng.random(), rng.random())
+        one_hop.append(first.make_new_path(edge))
+        container.add_new_path(one_hop[-1])
+    for path in one_hop[:top]:
+        for n in rng.sample(range(universe), fan):
+            target = node(n)
+            if target not in path.node_set():
+                edge = Edge(path.edges[-1].target, target, rng.random(), None)
+                container.add_new_path(path.make_new_path(edge, 0))
+    return container
+
+
+def _joined(mocker):
+    """find_all_paths over two made-up search results."""
+    sides = {"A:1": _search_side("A:1", 1), "B:1": _search_side("B:1", 2)}
+
+    class Searches:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def submit(self, function, hops, node_id, *args):
+            return mock.Mock(result=lambda: (sides[node_id], {}))
+
+    mocker.patch.object(
+        BidirectionalPathFinder, "ProcessPoolExecutor", lambda **kwargs: Searches()
+    )
+    finder = BidirectionalPathFinder.BidirectionalPathFinder(
+        "retriever:http://x", "sqlite:a", "sqlite:b", 75, 10000, mock.Mock(), "dev"
+    )
+    paths, _ = finder.find_all_paths("A:1", "B:1", hops_numbers=4)
+    return sides, paths
+
+
+def test_the_paths_found_and_joined_are_the_packages(installed, mocker):
+    with _everything_as_released():
+        package_sides, package_paths = _joined(mocker)
+    sides, paths = _joined(mocker)
+
+    assert len(paths) > 500
+    assert {len(path.edges) for path in paths} == {2, 3, 4}
+    assert _described(paths) == _described(package_paths)  # in the same order
+    for start in sides:
+        for end, found in sides[start].path_dict.items():
+            assert _described(found) == _described(package_sides[start].path_dict[end])
+
+
+def test_a_search_side_is_the_same_after_pickling_and_smaller(installed):
+    with _everything_as_released():
+        package = pickle.dumps(_search_side("A:1", 1))
+    patched = pickle.dumps(_search_side("A:1", 1))
+
+    assert len(patched) < len(package)
+    for mine, theirs in zip(
+        pickle.loads(patched).path_dict.values(),
+        pickle.loads(package).path_dict.values(),
+    ):
+        assert _described(mine) == _described(theirs)
+
+
+@pytest.mark.parametrize("path_limit", [None, 0, 3])
+def test_a_longer_path_leaves_the_path_it_extends_as_it_was(installed, path_limit):
+    start, middle, end = (Node(f"N:{n}", f"n{n}", n + 1, "Gene") for n in range(3))
+    path = SearchPath.from_curie(2, start).make_new_path(Edge(start, middle, 0.5, 0.25))
+    before = _described([path])
+    edge = Edge(middle, end, 0.1, None)
+
+    longer = path.make_new_path(edge, path_limit)
+    with _everything_as_released():
+        expected = path.make_new_path(edge, path_limit)
+
+    assert _described([longer]) == _described([expected])
+    assert type(longer) is SearchPath
+    assert longer.edges is not path.edges
+    assert _described([path]) == before
+    longer.edges.append(Edge(end, start, 0.9, 0.9))
+    assert _described([path]) == before

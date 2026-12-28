@@ -23,16 +23,33 @@ as arrays). A pool child loads them once, before the pathfinder forks its two
 search processes, which share them. What the replacements return is what the
 package's queries return.
 
+The package also deep-copies every path it extends or joins:
+
+- ``Path.make_new_path``: a search extends a path by one edge on a deep copy
+  of it, edges and nodes included, for every one of the 100,000 or so paths
+  of a side.
+- ``BidirectionalPathFinder.find_all_paths``: the join deep-copies one
+  side's path for every pair of paths that meet (56% of the join, profiled
+  on made-up results of a real query's size).
+
+Nothing in the package changes an edge or a node once it is made, and a path
+only ever gets a new edge list. So here the copies are shallow: a new path
+has its own list of the same edges. The paths are the package's, edge for
+edge and in the same order; they also cost less to send back from the search
+processes, which pickle a shared edge once.
+
 The right fix is in the databases' build (``pmid_length`` before ``ngd``, or
 in a table of its own) or in the package (reading each table once); this is
 for the files and the release there are. It is written against one release:
 with any other version installed nothing is replaced and a warning says so.
 """
 
+import copy
 import logging
 import os
 import sqlite3
 import time
+import types
 from importlib import metadata
 
 PACKAGE = "catrax-pathfinder"
@@ -302,6 +319,7 @@ def install() -> bool:
         return False
     try:
         from pathfinder.core import BidirectionalPathFinder as bidirectional
+        from pathfinder.core.model.Path import Path
         from pathfinder.core.repo.NGDRepository import NGDRepository
         from pathfinder.core.repo.NodeDegreeRepo import NodeDegreeRepo
     except ImportError as error:
@@ -316,6 +334,14 @@ def install() -> bool:
     original = getattr(NodeDegreeRepo, name)
     _replaced.append((NodeDegreeRepo, name, original))
     setattr(NodeDegreeRepo, name, _degrees_from_memory(original))
+    name = "make_new_path"
+    _replaced.append((Path, name, getattr(Path, name)))
+    setattr(Path, name, make_new_path)
+    # The join calls copy.deepcopy on a path and then only appends to the
+    # copy's edge list: it is given a shallow copy (Path.__copy__ makes a new
+    # list of the same edges).
+    _replaced.append((bidirectional, "copy", bidirectional.copy))
+    bidirectional.copy = types.SimpleNamespace(deepcopy=copy.copy)
     # A search process that is spawned, not forked, starts from the package as
     # released: it is given this module's entry point, which installs first.
     _replaced.append((bidirectional, "run_bfs_process", bidirectional.run_bfs_process))
@@ -340,6 +366,20 @@ def run_bfs_process(*args, **kwargs):
     from pathfinder.core import BidirectionalPathFinder as bidirectional
 
     return bidirectional.run_bfs_process(*args, **kwargs)
+
+
+def make_new_path(self, last_edge, path_limit=None):
+    """As the package's: this path with one more edge, and one hop less to
+    go unless ``path_limit`` says otherwise. The new path has its own edge
+    list; the edges and nodes in it are this path's, not copies."""
+    new_path = type(self).__new__(type(self))
+    new_path.edges = self.edges + [last_edge]
+    new_path.node = self.node
+    if path_limit is not None:
+        new_path.path_limit = path_limit
+    else:
+        new_path.path_limit = self.path_limit - 1
+    return new_path
 
 
 def _from_memory(original):
