@@ -27,6 +27,7 @@
 #     Connect answer is only stored when http_status == 200 and it has results ("Not caching ..." otherwise)
 #   - xcrg is given the query's ids normalized to their preferred ids (upstream sends them as they came, and
 #     Retriever finds nothing for a non-preferred id); the response keeps the user's query graph
+#   - connect_nodes and xcrg ask for the drug-chemical conflated ids (see node_synonymizer.py)
 #   - Connect reads bypass_cache from the TRAPI 2.0 query parameters (as upstream trapi2.0 18ae5be1 does) and,
 #     like the port's Expand, still from the legacy query_options
 #   - from upstream trapi2.0 (7667278f, f8d7ee8d, 264aae6d, 090d73b7): catrax-pathfinder 3.1.0: Pathfinder(...,
@@ -428,7 +429,7 @@ class ARAXConnect:
         return pinned_nodes
 
     def get_normalize_nodes(self, nodes, pinned_qnode_id):
-        synonymizer = NodeSynonymizer()
+        synonymizer = NodeSynonymizer(drug_chemical_conflate=True)
         try:
             return synonymizer.get_canonical_curies(
                 curies=nodes[pinned_qnode_id].ids[0])[nodes[pinned_qnode_id].ids[0]]['preferred_curie']

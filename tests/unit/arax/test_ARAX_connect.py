@@ -62,8 +62,13 @@ PATHFINDER_QG = {
 
 
 class FakeSynonymizer:
+    """Finds another preferred id only when it is asked for conflated ones."""
+
+    def __init__(self, drug_chemical_conflate=False):
+        self.suffix = ".conflated" if drug_chemical_conflate else ""
+
     def get_canonical_curies(self, curies=None, **kw):
-        return {curies: {"preferred_curie": f"{curies}.canonical"}}
+        return {curies: {"preferred_curie": f"{curies}{self.suffix}"}}
 
 
 class FakePathfinder:
@@ -174,8 +179,8 @@ def test_connect_nodes_uses_shepherds_pathfinder_setup(pathfinder):
     # DEC-7: Shepherd's limits, whatever max_path_length / max_pathfinder_paths say
     assert call["hops_numbers"] == call["max_hops_to_explore"] == 4
     assert call["limit"] == 500
-    assert call["src_node_id"] == "CHEBI:1.canonical"
-    assert call["dst_node_id"] == "MONDO:1.canonical"
+    assert call["src_node_id"] == "CHEBI:1.conflated"
+    assert call["dst_node_id"] == "MONDO:1.conflated"
     assert call["category_constraints"] == []
     ((url, kwargs),) = pathfinder
     assert url == REHYDRATE
