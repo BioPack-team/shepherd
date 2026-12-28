@@ -52,8 +52,8 @@ LOGGER = get_worker_logger(STREAM)
 
 # The sqlite databases may sit on a read-only volume shared between pods, which
 # pathfinder's own sqlite3.connect() can't open when they're in WAL mode. Module
-# level, so every spawned pool child (which imports this module) gets it too, and
-# pathfinder's nested BFS pool inherits it by fork.
+# level, because every spawned pool child and every child of pathfinder's own
+# search pool starts as a new process and imports this module again.
 use_read_only_sqlite(*PATHFINDER_SQLITE_READERS)
 
 # pathfinder.telemetry.child_bootstrap() (run inside the process-pool child, and

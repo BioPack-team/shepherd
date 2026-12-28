@@ -10,13 +10,16 @@ read-only directory would not stop the writes); when not root, the directory
 is made read-only as well.
 """
 
+import asyncio
 import os
 import sqlite3
 import stat
 import subprocess
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from importlib import resources
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -32,6 +35,7 @@ from shepherd_utils.data_download import (
     arax_db_path,
     arax_pathfinder_sqlite_paths,
 )
+from shepherd_utils.process_pool import ProcessPoolManager
 
 
 def _to_wal(path):
@@ -157,41 +161,87 @@ def test_fisher_exact_test_reads_the_tier0_database(dirs):
         ComputeFTEST
     )  # skip the constructor's NodeSynonymizer
     fisher.sqlite_file_path = tier0
+    fisher.nodesynonymizer = SimpleNamespace(
+        get_canonical_curies=lambda curie: {curie: {"preferred_curie": curie}}
+    )
     assert fisher.size_of_given_type_in_KP("biolink:Drug") > 0
+    sizes, not_found = fisher.query_size_of_adjacent_nodes(
+        "CHEBI:6801", "biolink:Drug", "biolink:Disease"
+    )
+    assert sizes["CHEBI:6801"] > 0
+    assert not_found == []
 
 
-def test_autocomplete_keeps_its_cache_out_of_the_database_directory(dirs, tmp_path):
-    from shepherd_utils.arax.autocomplete import rtxcomplete
+def test_autocomplete_keeps_its_cache_out_of_the_database_directory(dirs, monkeypatch):
+    from shepherd_server.aras import arax as arax_api
 
     assert os.path.exists(arax_db_path(ARAX_AUTOCOMPLETE))
-    os.makedirs(arax_cache_path())
-    assert rtxcomplete.load()
-    names = [match["name"] for match in rtxcomplete.get_nodes_like("metf", 10)]
-    assert "metformin" in names
+    monkeypatch.setattr(arax_api, "_autocomplete_loaded", False)
+    assert "metformin" in arax_api._nodes_like("metf", 10, "callback")
     assert os.path.exists(os.path.join(arax_cache_path(), "rtxcomplete_cache.sqlite"))
+
+
+def test_meta_kg_backups_stay_out_of_the_database_directory(dirs):
+    from shepherd_utils.arax.KnowledgeSources.knowledge_source_metadata import (
+        KnowledgeSourceMetadata,
+    )
+
+    assert KnowledgeSourceMetadata()._save_backup_meta_kg({"nodes": {}, "edges": []})
+    (backup,) = os.listdir(arax_cache_path())
+    assert backup.startswith("meta_kg_")
 
 
 def test_pathfinder_repositories(dirs):
     from pathfinder.core.repo.NGDRepository import NGDRepository
     from pathfinder.core.repo.NodeDegreeRepo import NodeDegreeRepo
 
-    from shepherd_utils.arax.util import (
-        PATHFINDER_SQLITE_READERS,
-        use_read_only_sqlite,
-    )
+    # Importing it makes pathfinder and xcrg open the databases read-only
+    import shepherd_utils.arax.ARAX_connect  # noqa: F401
 
-    use_read_only_sqlite(*PATHFINDER_SQLITE_READERS)
     curie_ngd, tier0 = arax_pathfinder_sqlite_paths()
     assert "MONDO:0005148" in dict(NGDRepository(curie_ngd).get_curie_ngd("CHEBI:6801"))
     assert NodeDegreeRepo(tier0).get_node_degree("CHEBI:6801") > 0
 
 
+def _read_ngd_in_search_child(curie_ngd):
+    """Runs in a worker's pool child. Pathfinder starts its searches the same way."""
+    from pathfinder.core.repo.NGDRepository import NGDRepository
+
+    with ProcessPoolExecutor(max_workers=2) as search_children:
+        return search_children.submit(
+            NGDRepository(curie_ngd).get_curie_ngd, "CHEBI:6801"
+        ).result()
+
+
+@pytest.mark.parametrize("worker", ["arax", "arax_pathfinder"])
+def test_pathfinder_search_children(dirs, monkeypatch, worker):
+    """A search child is a new process that loads only the worker's main file, so what
+    the pool child has imported does not count there."""
+    # "python worker.py" makes worker.py the main script, which every child loads again
+    main = sys.modules["__main__"]
+    worker_file = Path(__file__).parents[3] / "workers" / worker / "worker.py"
+    monkeypatch.setattr(main, "__file__", str(worker_file))
+    monkeypatch.setattr(main, "__spec__", None)
+    curie_ngd, _ = arax_pathfinder_sqlite_paths()
+
+    async def run_in_pool():
+        pool = ProcessPoolManager(1)
+        try:
+            return await pool.run(
+                asyncio.get_running_loop(), _read_ngd_in_search_child, curie_ngd
+            )
+        finally:
+            pool.shutdown()
+
+    assert "MONDO:0005148" in dict(asyncio.run(run_in_pool()))
+
+
 def test_xcrg_readers(dirs):
     from xcrg import ngd, pmid
 
-    from shepherd_utils.arax.util import XCRG_SQLITE_READERS, use_read_only_sqlite
+    # Importing it makes pathfinder and xcrg open the databases read-only
+    import shepherd_utils.arax.ARAX_connect  # noqa: F401
 
-    use_read_only_sqlite(*XCRG_SQLITE_READERS)
     curie_ngd, _ = arax_pathfinder_sqlite_paths()
     curie_to_pmids = arax_db_path(ARAX_CURIE_TO_PMIDS)
     # xCRG keeps these connections open for the life of the process. It only logs a

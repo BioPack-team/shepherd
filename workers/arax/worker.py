@@ -44,6 +44,7 @@ from opentelemetry.propagate import extract, inject
 from opentelemetry.trace import Status, StatusCode, get_current_span
 
 from shepherd_utils import arax_normalization
+from shepherd_utils.arax.util import PATHFINDER_SQLITE_READERS, use_read_only_sqlite
 from shepherd_utils.arax_progress import finish_progress, push_progress
 from shepherd_utils.arax_tracing import instrument_arax
 from shepherd_utils.config import settings
@@ -82,6 +83,10 @@ CONSUMER = str(uuid.uuid4())[:8]
 TASK_LIMIT = 10
 tracer = setup_tracer(STREAM)
 LOGGER = get_worker_logger(STREAM)
+# connect(action=connect_nodes) runs catrax-pathfinder, which searches in child processes
+# of the pool child. Those start as new processes and load only this file, not the ARAX
+# library, so the read-only open that ARAX_connect.py sets up has to be set up here too.
+use_read_only_sqlite(*PATHFINDER_SQLITE_READERS)
 # The data files ARAX's actions read (DEC-6). curie_ngd and the tier0 overlay
 # sqlite (FET, Connect) are the pathfinder's, fetched by
 # ensure_arax_pathfinder_dbs; autocomplete is only used by the UI API. COHD is
