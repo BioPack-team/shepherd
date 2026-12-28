@@ -774,17 +774,7 @@ def test_qualified_regulates_query():
                             "biolink:object_aspect_qualifier": "activity"
                         }
                     ],
-                    "attributes": [
-                        {
-                            "id": "knowledge_source",
-                            "name": "knowledge source",
-                            "value": [
-                                "infores:retriever"
-                            ],
-                            "operator": "==",
-                            "not": False
-                        }
-                    ]
+                    "sources": {"behavior": "ALLOW", "values": ["infores:retriever"]}  # upstream master (7efb2b457): was a knowledge_source attribute constraint
                 }
             }
         }
@@ -858,19 +848,7 @@ def test_edge_constraints():
                     "subject": "n01",
                     # TRAPI 2.0: was "attribute_constraints": [...]
                     "constraints": {
-                        "attributes": [
-                            {
-                                "id": "knowledge_source",
-                                "name": "knowledge source",
-                                "value": [
-                                    "infores:retriever",
-                                    "infores:arax",
-                                    "infores:drugbank"
-                                ],
-                                "operator": "==",
-                                "not": False
-                            }
-                        ]
+                        "sources": {"behavior": "ALLOW", "values": ["infores:retriever", "infores:arax", "infores:drugbank"]}  # upstream master (7efb2b457): was a knowledge_source attribute constraint
                     }
                 }
             }
@@ -1336,17 +1314,7 @@ def test_no_query_ids_issue():
                 ],
                 # TRAPI 2.0: was "attribute_constraints": [...]
                 "constraints": {
-                    "attributes": [
-                        {
-                            "id": "knowledge_source",
-                            "name": "knowledge source",
-                            "value": [
-                                "infores:connections-hypothesis"
-                            ],
-                            "operator": "==",
-                            "not": False
-                        }
-                    ]
+                    "sources": {"behavior": "ALLOW", "values": ["infores:connections-hypothesis"]}  # upstream master (7efb2b457): was a knowledge_source attribute constraint
                 }
             }
         }
@@ -1475,16 +1443,7 @@ def test_treats_patch_issue_2328_a():
                 "knowledge_type": "inferred",
                 # TRAPI 2.0: was "attribute_constraints": [...]
                 "constraints": {
-                    "attributes": [
-                        {
-                            "id": "knowledge_source",
-                            "name": "knowledge source",
-                            "value": [
-                                "infores:arax"  # upstream trapi2.0 (74768823): was infores:arax-xdtd
-                            ],
-                            "operator": "=="
-                        }
-                    ]
+                    "sources": {"behavior": "ALLOW", "values": ["infores:arax"]}  # upstream master (7efb2b457): was a knowledge_source attribute constraint
                 }
             }
         }
