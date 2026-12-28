@@ -107,7 +107,7 @@ class FakeShepherd:
         return self.state
 
     async def _aget(self, key, logger):
-        return self._get(key) if key in self.messages else None
+        return self._get(key)  # a missing one is a KeyError, as in the real store
 
     async def _logs(self, key, logger):
         return json.loads(json.dumps(self.logs))
@@ -235,6 +235,15 @@ async def test_a_failed_pathfinder_query_is_not_a_success(mocker):
     assert body.get("description") != "Normal completion"
 
 
+def _assert_the_ui_shows(line, status, reason):
+    """ARAX's UI takes the line with ``logs`` as the answer; without one it
+    shows only a SyntaxError."""
+    final = json.loads(line)
+    assert (final["status"], final["description"]) == (status, reason)
+    assert [(x["level"], x["message"]) for x in final["logs"]] == [("ERROR", reason)]
+    Response.from_dict(final)
+
+
 @pytest.mark.asyncio
 async def test_stream_times_out(mocker):
     FakeShepherd(mocker, {})
@@ -244,10 +253,18 @@ async def test_stream_times_out(mocker):
             {"stream_progress": True, "parameters": {"timeout": 0}}
         )
     )
-    assert json.loads(lines[-1]) == {
-        "status": "TIMEOUT",
-        "description": "Query timeout",
-    }
+    _assert_the_ui_shows(lines[-1], "TIMEOUT", "Query timeout")
+
+
+@pytest.mark.asyncio
+async def test_a_lost_response_is_reported(mocker):
+    shepherd = FakeShepherd(mocker, {})
+    shepherd.state = _row()
+    lines = await _collect(await api.arax_stream_query({"stream_progress": True}))
+    _assert_the_ui_shows(lines[-1], "ERROR", "Unable to get response")
+    response = await api.arax_sync_query({})
+    assert response.status_code == 500
+    assert json.loads(response.body)["description"] == "Unable to get response"
 
 
 @pytest.mark.asyncio
@@ -1200,6 +1217,40 @@ async def test_query_accepts_arax_bodies(query_client, body):
     sync.assert_awaited_once()
     assert sync.await_args.args[0] == body
     stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refused_by,error,status_code",
+    [
+        ("parse_arax_query_body", api.TRAPIRequestError("why"), 400),
+        ("parse_arax_query_body", api.QueryBodyError("why"), 422),
+        ("parse_arax_query_body", api.QueryBodyTooLarge("why"), 413),
+        ("parse_arax_query_body", api.BodyReadTimeout("why"), 408),
+        ("run_query", api.QueryIntakeError("why"), 503),
+    ],
+)
+async def test_a_refused_query_tells_the_ui_why(mocker, refused_by, error, status_code):
+    """ARAX's UI cuts an answer at every "}" that ends a line, and shows the
+    ``detail`` of an error. Without either it shows only a SyntaxError."""
+    import httpx
+
+    mocker.patch.object(
+        api, "parse_arax_query_body", return_value={"stream_progress": True}
+    )
+    mocker.patch.object(api, refused_by, side_effect=error)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=api.ARAX), base_url="http://testserver"
+    ) as client:
+        response = await client.post("/query", json={})
+    assert response.status_code == status_code
+    assert response.headers["content-type"] == "application/json"
+    assert response.text.endswith("}\n")
+    assert response.json() == {
+        "status": "ERROR",
+        "description": "why",
+        "detail": "why",
+    }
 
 
 @pytest.mark.asyncio
