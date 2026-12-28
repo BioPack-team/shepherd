@@ -703,6 +703,8 @@ services:
     init: true
     environment:
       <<: *postgres_budget
+      # As for the arax worker above
+      ARAX_NODE_NORMALIZATION: "on"
     cpus: 6
     mem_limit: 22g
     build:

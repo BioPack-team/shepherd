@@ -17,6 +17,7 @@ from pathfinder.telemetry import child_bootstrap, flush_child, inject_context
 from shepherd_utils.config import settings
 from shepherd_utils.cpu import resolve_pool_workers
 from shepherd_utils.arax.NodeSynonymizer.node_synonymizer import NodeSynonymizer
+from shepherd_utils import arax_normalization
 from shepherd_utils.data_download import (
     arax_blocked_list_path,
     arax_pathfinder_sqlite_paths,
@@ -367,12 +368,23 @@ def _arax_pathfinder_task(
         )
 
     try:
-        result, aux_graphs, knowledge_graph = execute_pathfinding(
-            pinned_node_ids,
-            pinned_node_keys,
-            intermediate_categories,
-            logger,
-        )
+        with arax_normalization.query_mode(message):
+            result, aux_graphs, knowledge_graph = execute_pathfinding(
+                pinned_node_ids,
+                pinned_node_keys,
+                intermediate_categories,
+                logger,
+            )
+            normalization = arax_normalization.report()
+        # None in mode "on". Kept with the answer, as the arax worker does (DEC-34)
+        if normalization is not None:
+            logger.info(
+                {
+                    "code": arax_normalization.LOG_CODE,
+                    "message": f"Node normalization {normalization['mode']}: "
+                    f"{json.dumps(normalization, sort_keys=True)}",
+                }
+            )
         with tracer.start_as_current_span("arax_pathfinder.rehydrate"):
             logger.info("Rehydrating knowledge graph with retriever")
             knowledge_graph, retriever_versions = rehydrate(
