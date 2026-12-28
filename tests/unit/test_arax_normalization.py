@@ -69,6 +69,24 @@ def test_on_asks_the_node_normalizer(synonymizer):
     assert calls == [["MESH:D000068877"]]
 
 
+def test_the_node_normalizer_is_asked_for_the_conflated_drug(mocker):
+    """Retriever knows docetaxel by one id, CHEBI:59809. Without drug conflation
+    the Node Normalizer keeps CHEBI:4672, which finds nothing there."""
+
+    def nodenorm(url, json, timeout):
+        conflated = json.get("drug_chemical_conflate", False)
+        preferred = "CHEBI:59809" if conflated else "CHEBI:4672"
+        answer = {"id": {"identifier": preferred}, "type": ["biolink:SmallMolecule"]}
+        return mocker.Mock(json=lambda: dict.fromkeys(json["curies"], answer))
+
+    syn = NodeSynonymizer()
+    mocker.patch.object(syn._session, "post", side_effect=nodenorm)
+
+    result = syn.get_canonical_curies(["CHEBI:4672"])
+
+    assert result["CHEBI:4672"]["preferred_curie"] == "CHEBI:59809"
+
+
 def test_off_takes_curies_as_normalized_with_the_kps_names_and_categories(
     synonymizer,
 ):

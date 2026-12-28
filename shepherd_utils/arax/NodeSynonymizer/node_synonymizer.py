@@ -11,6 +11,8 @@
 #     types of the CURIE it picks, for off mode
 #   - from upstream trapi2.0 (b8e2f499): the always-empty in_kg2pre / name_kg2pre /
 #     category_kg2pre fields and the KG2pre provided_by / name / category attributes are removed
+#   - NodeNorm is asked with drug_chemical_conflate (upstream leaves it at its default, false): Retriever and ARAX's
+#     data files use the conflated ids, so a drug asked by another of its ids found nothing (docetaxel CHEBI:4672)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 """API-backed Node Synonymizer for CURIE/name normalization via SRI services."""
 import argparse
@@ -1031,7 +1033,8 @@ class NodeSynonymizer:  # pylint: disable=too-many-instance-attributes
                     response = self._session.post(
                         f"{self.api_base_url}"
                         "/get_normalized_nodes",
-                        json={"curies": batch},
+                        json={"curies": batch,
+                              "drug_chemical_conflate": True},
                         timeout=30)
                     response.raise_for_status()
                     batch_results = response.json()
