@@ -38,6 +38,14 @@ has its own list of the same edges. The paths are the package's, edge for
 edge and in the same order; they also cost less to send back from the search
 processes, which pickle a shared edge once.
 
+And a search runs its expansions on four threads (``traverse``), though all
+but the Retriever request of an expansion is Python that holds the
+interpreter lock: the threads take turns at it and pay for every handover.
+On made-up data, 76 expansions' local work took 49 s and 84 s of CPU on four
+threads, and 19 s and 31 s on one. Here an expansion (``process_path``) runs
+one at a time, and gives its turn up only while it waits for Retriever
+(``RetrieverRepo``'s ``requests.post``), so the requests still overlap.
+
 The right fix is in the databases' build (``pmid_length`` before ``ngd``, or
 in a table of its own) or in the package (reading each table once); this is
 for the files and the release there are. It is written against one release:
@@ -48,6 +56,7 @@ import copy
 import logging
 import os
 import sqlite3
+import threading
 import time
 import types
 from importlib import metadata
@@ -66,6 +75,10 @@ _replaced: list[tuple[object, str, object]] = []
 _lengths: dict[str, dict | None] = {}
 # degree database path -> Degrees, or None when there is no file
 _degrees: dict[str, "Degrees | None"] = {}
+# Held by the one thread of a search process that is running an expansion's
+# Python
+_turn = threading.Lock()
+_thread = threading.local()
 
 
 def sidecar_path(ngd_path: str) -> str:
@@ -319,7 +332,9 @@ def install() -> bool:
         return False
     try:
         from pathfinder.core import BidirectionalPathFinder as bidirectional
+        from pathfinder.core import BreadthFirstSearch as search
         from pathfinder.core.model.Path import Path
+        from pathfinder.core.repo import RetrieverRepo as retriever
         from pathfinder.core.repo.NGDRepository import NGDRepository
         from pathfinder.core.repo.NodeDegreeRepo import NodeDegreeRepo
     except ImportError as error:
@@ -342,6 +357,12 @@ def install() -> bool:
     # list of the same edges).
     _replaced.append((bidirectional, "copy", bidirectional.copy))
     bidirectional.copy = types.SimpleNamespace(deepcopy=copy.copy)
+    name = "process_path"
+    original = getattr(search, name)
+    _replaced.append((search, name, original))
+    setattr(search, name, _one_at_a_time(original))
+    _replaced.append((retriever, "requests", retriever.requests))
+    retriever.requests = _RequestsOutOfTurn(retriever.requests)
     # A search process that is spawned, not forked, starts from the package as
     # released: it is given this module's entry point, which installs first.
     _replaced.append((bidirectional, "run_bfs_process", bidirectional.run_bfs_process))
@@ -380,6 +401,42 @@ def make_new_path(self, last_edge, path_limit=None):
     else:
         new_path.path_limit = self.path_limit - 1
     return new_path
+
+
+def _one_at_a_time(original):
+    def process_path(*args, **kwargs):
+        """The package's expansion of one path, while no other thread of the
+        process runs one."""
+        with _turn:
+            _thread.has_turn = True
+            try:
+                return original(*args, **kwargs)
+            finally:
+                _thread.has_turn = False
+
+    return process_path
+
+
+class _RequestsOutOfTurn:
+    """The ``requests`` module as ``RetrieverRepo`` uses it, with ``post``
+    giving up the thread's turn while it waits for the answer."""
+
+    def __init__(self, requests):
+        self._requests = requests
+
+    def __getattr__(self, name):
+        return getattr(self._requests, name)
+
+    def post(self, *args, **kwargs):
+        if not getattr(_thread, "has_turn", False):
+            return self._requests.post(*args, **kwargs)
+        _thread.has_turn = False
+        _turn.release()
+        try:
+            return self._requests.post(*args, **kwargs)
+        finally:
+            _turn.acquire()
+            _thread.has_turn = True
 
 
 def _from_memory(original):

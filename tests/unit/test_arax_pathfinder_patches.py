@@ -5,9 +5,12 @@ returns."""
 import contextlib
 import json
 import pickle
+import queue
 import random
 import sqlite3
 import sys
+import threading
+import time
 from importlib import metadata
 from pathlib import Path
 from unittest import mock
@@ -21,10 +24,12 @@ for _name in [n for n in sys.modules if n.split(".")[0] == "pathfinder"]:
         del sys.modules[_name]
 
 from pathfinder.core import BidirectionalPathFinder  # noqa: E402
+from pathfinder.core import BreadthFirstSearch  # noqa: E402
 from pathfinder.core.model.Edge import Edge  # noqa: E402
 from pathfinder.core.model.Node import Node  # noqa: E402
 from pathfinder.core.model.Path import Path as SearchPath  # noqa: E402
 from pathfinder.core.model.PathContainer import PathContainer  # noqa: E402
+from pathfinder.core.repo import RetrieverRepo  # noqa: E402
 from pathfinder.core.repo.NGDRepository import NGDRepository  # noqa: E402
 from pathfinder.core.repo.NodeDegreeRepo import NodeDegreeRepo  # noqa: E402
 
@@ -384,3 +389,85 @@ def test_a_longer_path_leaves_the_path_it_extends_as_it_was(installed, path_limi
     assert _described([path]) == before
     longer.edges.append(Edge(end, start, 0.9, 0.9))
     assert _described([path]) == before
+
+
+class _Expansions:
+    """A stand-in for the pathfinder's repo: get_edges asks Retriever as
+    RetrieverRepo does, then does its own work. Counts how many threads are
+    in each part at once."""
+
+    def __init__(self, mocker, fail_on=None):
+        self.lock = threading.Lock()
+        self.working = self.most_working = 0
+        self.asking = self.most_asking = 0
+        self.fail_on = fail_on
+        module = RetrieverRepo.requests  # the package's, or the stand-in for it
+        mocker.patch.object(getattr(module, "_requests", module), "post", self.answer)
+
+    def answer(self, url, **kwargs):
+        with self.lock:
+            self.asking += 1
+            self.most_asking = max(self.most_asking, self.asking)
+        time.sleep(0.05)
+        with self.lock:
+            self.asking -= 1
+        return url
+
+    def work(self):
+        with self.lock:
+            self.working += 1
+            self.most_working = max(self.most_working, self.working)
+        time.sleep(0.002)
+        with self.lock:
+            self.working -= 1
+
+    def get_edges(self, curie):
+        self.work()
+        assert RetrieverRepo.requests.post(curie, timeout=1) == curie
+        if curie == self.fail_on:
+            raise ValueError("no answer")
+        self.work()
+        source = Node(curie)
+        if curie == "START":
+            targets = [Node(f"N:{n}") for n in range(12)]
+        else:
+            targets = [Node(f"{curie}/{n}") for n in range(3)]
+        return [Edge(source, target, 0.5, 0.5) for target in targets], {}
+
+
+def _search(repo):
+    container, paths = PathContainer(), queue.Queue()
+    first = SearchPath.from_curie(2, Node("START"))
+    paths.put(first)
+    container.add_new_path(first)
+    BreadthFirstSearch.traverse(repo, paths, container, 75)
+    return sorted(str(p) for found in container.path_dict.values() for p in found)
+
+
+def test_expansions_take_turns_and_their_retriever_requests_overlap(installed, mocker):
+    repo = _Expansions(mocker)
+    found = _search(repo)
+
+    assert repo.most_working == 1
+    assert repo.most_asking > 1
+    assert len(found) == 1 + 12 + 36
+
+    with _everything_as_released():
+        package = _Expansions(mocker)
+        assert _search(package) == found
+    assert package.most_working > 1
+
+
+def test_a_failed_expansion_gives_its_turn_back(installed, mocker):
+    with pytest.raises(RuntimeError, match="no answer"):
+        _search(_Expansions(mocker, fail_on="N:3"))
+    assert not patches._turn.locked()
+    assert len(_search(_Expansions(mocker))) == 49
+
+
+def test_a_request_outside_an_expansion_is_the_packages(installed, mocker):
+    post = mocker.patch.object(RetrieverRepo.requests._requests, "post")
+    assert RetrieverRepo.requests.post("url", json={}) is post.return_value
+    post.assert_called_once_with("url", json={})
+    assert not patches._turn.locked()
+    assert RetrieverRepo.requests.exceptions.HTTPError.__name__ == "HTTPError"
