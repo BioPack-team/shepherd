@@ -66,6 +66,7 @@ from shepherd_utils.db import get_logs, get_message, get_query_state
 from shepherd_utils.trapi import (
     TRAPIRequestError,
     finalize_response,
+    query_parameters,
     validate_query,
 )
 
@@ -447,14 +448,34 @@ def finish_stored_response(response_id: str, parameters: dict, logs: list):
     finished as a TRAPI 2.0 Response (``finalize_response``: versions, the
     query's ``parameters``, the query's logs) before ARAX validates and
     summarizes it, as it is when delivered.
+
+    A response that is gone from Redis is read from the archive finish_query
+    made, as the generic ``/response/{id}`` does. The archive has its own copy
+    of the query and the logs, because Redis has dropped those too.
     """
+    from shepherd_utils import response_archive
     from shepherd_utils.arax.ResponseCache import response_lookup
     from shepherd_utils.db import get_message_sync
 
     try:
         envelope = get_message_sync(response_id)
     except KeyError:
-        return response_lookup.not_found(response_id)
+        try:
+            archive = response_archive.load_archive_sync(response_id)
+        # BLE001 warns that catching every exception can hide bugs. Here the reason
+        # is logged and the caller gets a 404, as on the generic route
+        # (response_archive.load_archive). The store is a disk or S3 and a file in
+        # it can be damaged, so a list of exact errors would miss some and turn a
+        # dead link into a 500.
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger("shepherd.arax.response").error(
+                f"Could not read the archive of {response_id}: {e}"
+            )
+            archive = None
+        if archive is None:
+            return response_lookup.not_found(response_id)
+        envelope = orjson.loads(archive.response)
+        parameters, logs = dict(query_parameters(archive.query)), archive.logs
     if not isinstance(envelope, dict) or "message" not in envelope:
         return response_lookup.not_found(response_id)
     finalize_response(envelope, {"parameters": parameters}, logs)

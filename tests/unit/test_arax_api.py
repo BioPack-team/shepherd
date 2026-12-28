@@ -11,11 +11,13 @@ import logging
 import time
 
 import pytest
+import zstandard
 from translator_tom import Response
 
 import shepherd_server.aras.arax as api
 import workers.arax.worker as worker
 from shepherd_utils.arax_progress import DONE_MARKER
+from shepherd_utils.ars import payload_store
 from shepherd_utils.trapi import ENVELOPE_MEMBERS
 
 logger = logging.getLogger(__name__)
@@ -487,6 +489,64 @@ async def test_get_response_is_a_trapi_2_response(arax_client, mocker):
     assert body["logs"] == [SHEPHERD_LOG_ENTRY]
     assert body["validation_result"]["status"] == "PASS"
     Response.from_dict(body)
+
+
+ARCHIVED_ID = "0b9a6a5e-3c1f-4a55-9d0e-5f3c1a2b4d6e"
+
+
+@pytest.fixture
+def expired_response(mocker, tmp_path):
+    """A finished query that is gone from Redis and is not an ARS message."""
+    from shepherd_utils.arax.ResponseCache import response_lookup
+
+    mocker.patch.object(response_lookup, "component_cache_get", return_value=None)
+    mocker.patch.object(api.settings, "ars_payload_dir", str(tmp_path))
+    mocker.patch.object(api.settings, "payload_s3_bucket", "")
+    mocker.patch("shepherd_utils.db.get_message_sync", side_effect=KeyError)
+    mocker.patch.object(api, "_is_ars_message", return_value=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["", "X"])
+async def test_get_response_outlives_redis_in_the_archive(
+    arax_client, expired_response, prefix
+):
+    # what finish_query archives: the response, its query, then its status and
+    # logs (shepherd_utils/response_archive.py)
+    parts = [
+        {
+            "message": {"knowledge_graph": {"nodes": {}, "edges": {}}, "results": []},
+            "status": "Success",
+        },
+        {"message": {}, "parameters": {"log_level": "DEBUG"}},
+        {"status": "OK", "description": None, "logs": [SHEPHERD_LOG_ENTRY]},
+    ]
+    payload_store.write(
+        ARCHIVED_ID,
+        b"".join(zstandard.compress(json.dumps(part).encode()) for part in parts),
+        payload_store.ARA,
+    )
+    async with arax_client as client:
+        response = await client.get(f"/response/{prefix}{ARCHIVED_ID}")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "Success"
+    assert body["parameters"] == {"log_level": "DEBUG"}
+    assert body["logs"] == [SHEPHERD_LOG_ENTRY]
+    assert body["validation_result"]["status"] == "PASS"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archived", [None, b"not an archive"])
+async def test_get_response_without_a_readable_archive_is_404(
+    arax_client, expired_response, archived
+):
+    if archived is not None:
+        payload_store.write(ARCHIVED_ID, archived, payload_store.ARA)
+    async with arax_client as client:
+        response = await client.get(f"/response/{ARCHIVED_ID}")
+    assert response.status_code == 404
+    assert response.json()["title"] == "Response not found"
 
 
 class _FakeCursor:

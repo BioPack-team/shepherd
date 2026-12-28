@@ -263,6 +263,7 @@ Connect is checked by port-only tests (`test_ARAX_connect.py`), because DEC-7 ma
 
 - `GET /response/{id}` (API-07) is upstream's `get_response`, ported to `shepherd_utils/arax/ResponseCache/response_lookup.py`: the branch order, validator calls and result shapes, error tuples, actor lookups, `X` attribute stripping with `detail_lookup`, `Z` component reads and size strings are upstream's, including its quirks. One quirk: the URL branch's validation always ends in the "validator crashed" result, because it reads `validation_messages_text` before assigning it. What changes (DEC-3):
   - a Shepherd response id replaces ARAX's integer ids;
+  - a Shepherd response is read from Redis, and once it is gone there from the archive `finish_query` made (`shepherd_utils/response_archive.py`), with the query's `parameters` and logs from the same archive, as the generic `/response/{id}` does. The archive exists only with a payload store (`ARS_PAYLOAD_DIR` or `PAYLOAD_S3_BUCKET`), which the server and `finish_query` must share;
   - ARS PKs are read in-process from Shepherd's own `/ars` app, and `ars_host` is Shepherd's host;
   - the component cache is in Shepherd's data store (7-day TTL) rather than a per-process directory;
   - the actor lookup also knows Shepherd's `ara-shepherd-*` agent names.
