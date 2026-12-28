@@ -33,8 +33,9 @@ results, and evidence of the feature it exercises (an NGD attribute on the
 edges, xDTD's inferred edges, path bindings, a cache hit, the stream's kill
 token, ...). Cases that hit a recorded upstream ARAX defect (D-* in
 docs/ARAX_PORT_BASELINE.md, reproduced by the port on purpose) are expected to
-fail: XFAIL when they do, XPASS when they don't (D-23 only fires when the KP's
-answer includes support-graph edges, so it can XPASS on a small answer).
+fail: XFAIL when they do, XPASS when they don't. A defect the port has fixed is
+only expected with --target arax (D-23 only fires when the KP's answer includes
+support-graph edges, so it can XPASS on a small answer).
 
 A local Retriever answers hops fed by more than 300 ids with a 422 unless its
 OPENAPI__X_TRAPI__BATCH_SIZE_LIMIT is raised; the run says so when it sees one.
@@ -494,10 +495,12 @@ case(
             "e2": {"subject": "n2", "object": "n3"},
         },
     ),
-    known_defect="D-30",
     timeout=900,
-    note="a large answer leaves support-graph edges to pruned nodes in the KG, and "
-    "the template's Fisher's exact test fails on them (D-30)",
+    arax={
+        "known_defect": "D-30",
+        "note": "a large answer leaves support-graph edges to pruned nodes in the KG, "
+        "and the template's Fisher's exact test fails on them (D-30, fixed in Shepherd)",
+    },
 )
 case(
     "lookup_single_node",
@@ -985,7 +988,7 @@ case(
             "resultify()",
         ]
     ),
-    known_defect="D-23",
+    arax={"known_defect": "D-23"},
 )
 case(
     "dsl_filter_results",
@@ -1197,7 +1200,7 @@ case(
         ONE_HOP_NODES,
         ONE_HOP_EDGES,
     ),
-    known_defect="D-23",
+    arax={"known_defect": "D-23"},
 )
 case(
     "wf_connect_knodes",
