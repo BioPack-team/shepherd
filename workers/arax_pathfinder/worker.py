@@ -10,12 +10,17 @@ import uuid
 from pathlib import Path
 
 import httpx
+import orjson
 from biolink_helper_pkg import BiolinkHelper
 from opentelemetry import context as otel_context
 from pathfinder.Pathfinder import Pathfinder
 from pathfinder.telemetry import child_bootstrap, flush_child, inject_context
 
-from shepherd_utils import arax_pathfinder_patches, process_usage
+from shepherd_utils import (
+    arax_pathfinder_graph,
+    arax_pathfinder_patches,
+    process_usage,
+)
 from shepherd_utils.config import settings
 from shepherd_utils.cpu import resolve_pool_workers
 from shepherd_utils.data_download import (
@@ -23,6 +28,7 @@ from shepherd_utils.data_download import (
     arax_pathfinder_sqlite_paths,
     ensure_arax_blocked_list,
     ensure_arax_pathfinder_dbs,
+    ensure_arax_pathfinder_search_graph,
 )
 from shepherd_utils.db import (
     get_message_sync,
@@ -196,6 +202,65 @@ def parse_query_graph(qgraph):
     return pinned_node_keys, pinned_node_ids, intermediate_categories
 
 
+def lookup_edges(paths, timeout, logger) -> dict:
+    """The knowledge graph of every edge between the paths' neighbouring
+    nodes, whole, from one Retriever query."""
+    query = arax_pathfinder_graph.edge_lookup(
+        paths, f"arax-pathfinder@{settings.server_maturity}", timeout
+    )
+    logger.info(f"Looking up the edges of {len(query['parameters']['pairs'])} pairs")
+    with httpx.Client(timeout=timeout) as client:
+        response = client.post(
+            settings.sync_kg_retrieval_url,
+            content=orjson.dumps(query),
+            headers={"Content-Type": "application/json"},
+        )
+    response.raise_for_status()
+    message = orjson.loads(response.content)["message"]
+    return message.get("knowledge_graph") or {"nodes": {}, "edges": {}}
+
+
+def search_scored_graph(
+    graph, pinned_node_ids, pinned_node_keys, intermediate_categories, timeout, logger
+):
+    """What ``execute_pathfinding`` and ``rehydrate`` return, from the graph
+    scored beforehand and one lookup of the edges its paths take."""
+    source, target = (graph.index(curie) for curie in pinned_node_ids)
+    paths = []
+    with tracer.start_as_current_span("arax_pathfinder.search") as span:
+        if source is None or target is None:
+            missing = [c for c in pinned_node_ids if graph.index(c) is None]
+            logger.warning(f"Not in the search graph, so no paths: {missing}")
+        else:
+            blocked_curies, blocked_synonyms = get_blocked_list(logger)
+            found, joined = arax_pathfinder_graph.search(
+                graph,
+                source,
+                target,
+                get_descendants(intermediate_categories[0]),
+                blocked_curies,
+                blocked_synonyms,
+                MAX_PATHFINDER_PATHS,
+            )
+            paths = [([graph.curie(n) for n in nodes], score) for nodes, score in found]
+            span.set_attribute("arax_pathfinder.paths_joined", joined)
+            logger.info(f"Kept {len(paths)} of {joined} paths")
+        span.set_attribute("arax_pathfinder.paths", len(paths))
+    knowledge_graph = {"nodes": {}, "edges": {}}
+    if paths:
+        with tracer.start_as_current_span("arax_pathfinder.lookup"):
+            knowledge_graph = lookup_edges([p for p, _ in paths], timeout, logger)
+    result, aux_graphs, knowledge_graph, dropped = arax_pathfinder_graph.package_result(
+        paths, list(zip(pinned_node_keys, pinned_node_ids)), knowledge_graph
+    )
+    if dropped:
+        logger.warning(
+            f"Dropped {dropped} of {len(paths)} paths: Retriever has no edge for one "
+            "of their hops. The search graph may be from another graph release."
+        )
+    return result, aux_graphs, knowledge_graph
+
+
 def execute_pathfinding(
     pinned_node_ids, pinned_node_keys, intermediate_categories, logger
 ):
@@ -239,6 +304,30 @@ def execute_pathfinding(
     elapsed = time.perf_counter() - start
     logger.info(f"pathfinder.get_paths() finished in {elapsed:.3f} seconds")
 
+    return result, aux_graphs, knowledge_graph
+
+
+def search_with_package(
+    pinned_node_ids, pinned_node_keys, intermediate_categories, logger
+):
+    """The package's own search, which asks Retriever for each node it
+    expands and scores its edges, and its edges in full."""
+    with tracer.start_as_current_span("arax_pathfinder.search") as span:
+        usage = process_usage.snapshot()
+        children = resource.getrusage(resource.RUSAGE_CHILDREN)
+        try:
+            result, aux_graphs, knowledge_graph = execute_pathfinding(
+                pinned_node_ids,
+                pinned_node_keys,
+                intermediate_categories,
+                logger,
+            )
+        finally:
+            for key, value in search_usage(usage, children).items():
+                span.set_attribute(f"arax_pathfinder.process.{key}", value)
+    with tracer.start_as_current_span("arax_pathfinder.rehydrate"):
+        logger.info("Rehydrating knowledge graph with retriever")
+        knowledge_graph = rehydrate(knowledge_graph, settings.kg_rehydrate_url, logger)
     return result, aux_graphs, knowledge_graph
 
 
@@ -368,23 +457,21 @@ def _arax_pathfinder_task(
         )
 
     try:
-        with tracer.start_as_current_span("arax_pathfinder.search") as span:
-            usage = process_usage.snapshot()
-            children = resource.getrusage(resource.RUSAGE_CHILDREN)
-            try:
-                result, aux_graphs, knowledge_graph = execute_pathfinding(
-                    pinned_node_ids,
-                    pinned_node_keys,
-                    intermediate_categories,
-                    logger,
-                )
-            finally:
-                for key, value in search_usage(usage, children).items():
-                    span.set_attribute(f"arax_pathfinder.process.{key}", value)
-        with tracer.start_as_current_span("arax_pathfinder.rehydrate"):
-            logger.info("Rehydrating knowledge graph with retriever")
-            knowledge_graph = rehydrate(
-                knowledge_graph, settings.kg_rehydrate_url, logger
+        graph = arax_pathfinder_graph.open_graph(
+            settings.arax_pathfinder_search_graph_dir
+        )
+        if graph is not None:
+            result, aux_graphs, knowledge_graph = search_scored_graph(
+                graph,
+                pinned_node_ids,
+                pinned_node_keys,
+                intermediate_categories,
+                parameters["timeout"],
+                logger,
+            )
+        else:
+            result, aux_graphs, knowledge_graph = search_with_package(
+                pinned_node_ids, pinned_node_keys, intermediate_categories, logger
             )
     except Exception as e:
         # Let the failure reach run_task_lifecycle, which records it on the span
@@ -458,17 +545,33 @@ async def poll_for_tasks():
     # filenames, so a deployment whose mount path or ARAX_PATHFINDER_TIER_VERSION
     # disagrees with those settings downloads the databases again rather than
     # using the mounted copies.
-    ensure_arax_pathfinder_dbs(LOGGER)
+    ensure_arax_pathfinder_search_graph(LOGGER)
+    graph = arax_pathfinder_graph.open_graph(settings.arax_pathfinder_search_graph_dir)
+    if graph is None:
+        LOGGER.warning(
+            f"No search graph in {settings.arax_pathfinder_search_graph_dir}: scoring "
+            "every query's edges as it runs, which is much slower. See the README."
+        )
+        ensure_arax_pathfinder_dbs(LOGGER)
     # Fetch the blocked-concept list once here rather than per task, so the pool
     # children only ever read it. It lives on the same volume as the sqlite dbs,
     # so this is a no-op after the first run.
     ensure_arax_blocked_list(LOGGER)
-    # The files the pool children answer the pathfinder's neighbour lookups
-    # from: written once per database file, which takes one pass over each.
-    curie_ngd_path, node_degree_path = arax_pathfinder_sqlite_paths()
-    arax_pathfinder_patches.ensure_pmid_lengths(curie_ngd_path, LOGGER)
-    arax_pathfinder_patches.ensure_degrees(node_degree_path, LOGGER)
-    arax_pathfinder_patches.ensure_mapped(curie_ngd_path, node_degree_path, LOGGER)
+    if graph is None:
+        # The files the pool children answer the pathfinder's neighbour lookups
+        # from: written once per database file, which takes one pass over each.
+        curie_ngd_path, node_degree_path = arax_pathfinder_sqlite_paths()
+        arax_pathfinder_patches.ensure_pmid_lengths(curie_ngd_path, LOGGER)
+        arax_pathfinder_patches.ensure_degrees(node_degree_path, LOGGER)
+        arax_pathfinder_patches.ensure_mapped(curie_ngd_path, node_degree_path, LOGGER)
+    else:
+        started = time.perf_counter()
+        size = graph.read_through()
+        LOGGER.info(
+            f"Searching {settings.arax_pathfinder_search_graph_dir}: {len(graph):,} "
+            f"nodes, {len(graph.neighbors):,} scored neighbours; read {size / 1e9:.1f} "
+            f"GB in {time.perf_counter() - started:.1f} s"
+        )
     loop = asyncio.get_running_loop()
     # Size the pool by the pod's actual CPU allocation (cgroup limit), not
     # os.cpu_count() -- see aragorn_score.poll_for_tasks. Each child loads a full

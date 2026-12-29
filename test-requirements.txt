@@ -5,6 +5,8 @@ bmt==1.4.8
 # aragorn.graphenrich (workers/aragorn_graphenrich/requirements.txt)
 duckdb>=1.4,<2
 fakeredis
+# the graph engine: scoring its edges for the ARAX pathfinder (scripts/build_arax_pathfinder_graph.py)
+gandalf-csr==2.4.3
 # imported by upstream ARAX's test suite (tests/unit/arax/upstream_suite)
 graphviz
 httpx

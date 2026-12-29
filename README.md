@@ -183,6 +183,23 @@ directory, so it is downloaded once and then persists with the databases rather 
 by every new container. It is only fetched when absent — delete it from the volume to pick up an
 updated upstream list.
 
+**arax_pathfinder's search graph** (`./arax_pathfinder_search_graph/`) is optional and makes its queries
+far cheaper: every edge of gandalf's graph, scored beforehand with ARAX's model. The worker then
+searches those scores and makes one lookup for the edges of the paths it keeps, instead of about 150
+lookups and scoring the edges of each. It needs neither sqlite database once it has this. Build it from
+the graph gandalf serves, in an environment with Shepherd, `gandalf-csr` and `catrax-pathfinder`:
+
+```sh
+python scripts/build_arax_pathfinder_graph.py --graph gandalf_mmap \
+    --ngd arax_pathfinder_dbs/curie_ngd_v1.0_tier0-20260928.sqlite \
+    --degrees arax_pathfinder_dbs/tier0-info-for-overlay_v1.0_tier0-20260928.sqlite \
+    --out arax_pathfinder_search_graph
+```
+
+Build it again whenever gandalf's graph, either database, or `catrax-pathfinder` changes: the scores are
+those of the files it was built from (`meta.json` names them). `ARAX_PATHFINDER_SEARCH_GRAPH_URL` can
+point at a `.tar.gz` of its files instead. Remove the directory's contents to go back to scoring per query.
+
 **The ARAX port's data files** work the same way as the pathfinder databases: plain files over HTTPS,
 one volume-mounted directory (`ARAX_DBS_DIR`, default `arax_dbs`), fetched on first startup. Each
 worker requests only the files it opens (`ensure_arax_dbs([...])` in `shepherd_utils/data_download.py`),
