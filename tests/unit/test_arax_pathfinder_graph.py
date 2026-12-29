@@ -510,3 +510,24 @@ def test_a_graph_of_another_version_is_refused(world, tmp_path):
         search_graph.SearchGraph(str(tmp_path))
     assert search_graph.open_graph(str(tmp_path)) is None
     assert search_graph.open_graph(str(world.args.out)) is not None
+
+
+def test_a_rename_waits_for_another_program_to_let_go(tmp_path, monkeypatch):
+    written, target = tmp_path / "out.partial", tmp_path / "out"
+    written.mkdir()
+    replace, refusals = Path.replace, [PermissionError("in use")] * 2
+
+    def refuses_twice(self, to):
+        if refusals:
+            raise refusals.pop()
+        return replace(self, to)
+
+    monkeypatch.setattr(builder.time, "sleep", lambda _: None)
+    monkeypatch.setattr(Path, "replace", refuses_twice)
+    builder.move(written, target)
+    assert target.is_dir() and not written.exists()
+
+    refusals.append(PermissionError("in use"))
+    with pytest.raises(SystemExit, match="is complete"):
+        builder.move(target, written, patience=0)
+    assert target.is_dir()

@@ -57,6 +57,23 @@ def file_stamp(path) -> list:
     return [os.path.basename(path), stat.st_size, stat.st_mtime_ns]
 
 
+def move(source: Path, target: Path, patience: float = 60) -> None:
+    """Rename a file or directory just written. Windows refuses while another
+    program, such as a virus scanner, has it open, so it is tried for a while."""
+    give_up = time.monotonic() + patience
+    while True:
+        try:
+            source.replace(target)
+            return
+        except PermissionError as error:
+            if time.monotonic() >= give_up:
+                raise SystemExit(
+                    f"{source} is complete, but could not be renamed to {target} "
+                    f"({error}). Close what has it open and rename it."
+                ) from error
+            time.sleep(0.5)
+
+
 def read_only(path):
     return sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
 
@@ -321,7 +338,7 @@ def score_part(part):
     partial = path.with_suffix(".partial")
     with open(partial, "wb") as file:
         np.savez(file, counts=counts, neighbors=neighbors, weights=weights)
-    os.replace(partial, path)
+    move(partial, path)
     return len(neighbors)
 
 
@@ -404,7 +421,7 @@ def assemble(args, parts, inputs, graph) -> None:
         "graph_metadata": graph.graph_metadata,
     }
     (partial / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    partial.replace(args.out)
+    move(partial, args.out)
     size = sum(file.stat().st_size for file in args.out.iterdir())
     logging.info(
         f"{args.out}: {len(offsets) - 1:,} nodes, {int(offsets[-1]):,} scored "
