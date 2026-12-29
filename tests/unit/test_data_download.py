@@ -8,6 +8,7 @@ import logging
 import os
 import sqlite3
 import tarfile
+import time
 import urllib.request  # noqa: F401  (patched by name in the timeout tests)
 from pathlib import Path
 
@@ -394,6 +395,75 @@ def test_ensure_arax_dbs_replaces_an_empty_file(tmp_path, mocker):
     data_download.ensure_arax_dbs([data_download.ARAX_COHD], logger)
 
     assert target.read_bytes() == b"cohd"
+
+
+@pytest.mark.parametrize(
+    "timeout, silent_sec, name, removed",
+    [
+        (60, 7200, "shepherd-download-abc.part", True),
+        # Another container can still write to it
+        (60, 1800, "shepherd-download-abc.part", False),
+        (7200, 7200, "shepherd-download-abc.part", False),
+        (0, 7200, "shepherd-download-abc.part", False),
+        # Not ours
+        (60, 7200, "tmpabc.part", False),
+    ],
+)
+def test_only_temp_files_of_dead_downloads_are_removed(
+    tmp_path, mocker, timeout, silent_sec, name, removed
+):
+    target = tmp_path / "dbs[1]"  # [1] is a pattern for glob
+    target.mkdir()
+    mocker.patch.object(data_download.settings, "arax_dbs_dir", str(target))
+    mocker.patch.object(data_download.settings, "dataset_download_timeout_sec", timeout)
+    cohd = target / "COHDdatabase_v1.0_KG2.8.0.db"
+    part = target / name
+    last_write = time.time() - silent_sec
+    for path in (cohd, part):
+        path.write_bytes(b"x")
+        os.utime(path, (last_write, last_write))
+
+    data_download.ensure_arax_dbs([data_download.ARAX_COHD], logger)
+
+    assert cohd.exists()
+    assert part.exists() is not removed
+
+
+def test_a_temp_file_that_can_not_be_removed_is_only_a_warning(
+    tmp_path, mocker, caplog
+):
+    mocker.patch.object(data_download.settings, "arax_dbs_dir", str(tmp_path))
+    (tmp_path / "COHDdatabase_v1.0_KG2.8.0.db").write_bytes(b"cohd")
+    part = tmp_path / "shepherd-download-abc.part"
+    part.mkdir()  # os.remove can't delete a folder
+    os.utime(part, (0, 0))
+
+    data_download.ensure_arax_dbs([data_download.ARAX_COHD], logger)
+
+    assert f"Could not remove {part}" in caplog.text
+
+
+def test_a_killed_download_leaves_a_file_that_is_removed_later(tmp_path, mocker):
+    mocker.patch.object(data_download.settings, "arax_dbs_dir", str(tmp_path))
+
+    def killed(url, path, logger):
+        two_hours_ago = time.time() - 7200
+        os.utime(path, (two_hours_ago, two_hours_ago))
+        raise KeyboardInterrupt  # like a kill, this skips the cleanup of errors
+
+    mocker.patch.object(data_download, "_download", side_effect=killed)
+    with pytest.raises(KeyboardInterrupt):
+        data_download.ensure_arax_dbs([data_download.ARAX_COHD], logger)
+    assert len(os.listdir(tmp_path)) == 1
+
+    mocker.patch.object(
+        data_download,
+        "_download",
+        side_effect=lambda url, path, logger: Path(path).write_bytes(b"cohd"),
+    )
+    data_download.ensure_arax_dbs([data_download.ARAX_COHD], logger)
+
+    assert os.listdir(tmp_path) == ["COHDdatabase_v1.0_KG2.8.0.db"]
 
 
 def test_ensure_arax_dbs_rejects_unknown_names(mocker):
