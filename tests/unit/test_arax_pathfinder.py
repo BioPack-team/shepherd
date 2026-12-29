@@ -232,6 +232,33 @@ def test_parse_query_graph_reads_required_intermediate_categories():
 
 
 @pytest.mark.parametrize(
+    "constraints, expected",
+    [
+        pytest.param(None, set(), id="no_constraint"),
+        pytest.param([{}], set(), id="constraint_without_a_category"),
+        pytest.param(
+            [{"required_intermediate_categories": ["biolink:Gene"]}],
+            {"biolink:Gene", "biolink:Protein"},
+            id="gene",
+        ),
+    ],
+)
+def test_only_a_query_with_a_category_filters_paths(mocker, constraints, expected):
+    """With any category, even biolink:NamedThing, pathfinder drops every path of
+    one or two edges, so a query without one has to send an empty set."""
+    mocker.patch.object(
+        pf_worker, "get_descendants", return_value={"biolink:Gene", "biolink:Protein"}
+    )
+    qgraph = copy.deepcopy(QUERY["message"]["query_graph"])
+    if constraints is not None:
+        qgraph["paths"]["p0"]["constraints"] = constraints
+
+    _, _, categories = pf_worker.parse_query_graph(qgraph)
+
+    assert pf_worker.categories_to_keep(categories) == expected
+
+
+@pytest.mark.parametrize(
     "qgraph, expected",
     [
         pytest.param(
