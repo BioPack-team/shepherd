@@ -5,8 +5,8 @@ biolink-helper-pkg==1.0.1
 bmt==1.4.8
 CacheControl==0.14.4
 catrax-pathfinder==3.1.0
-# xCRG for connect(action=xcrg), as upstream ARAX trapi2.0 pins it (DEC-25)
-catrax-xcrg==1.0.1.dev2
+# xCRG for connect(action=xcrg), as upstream ARAX master pins it (DEC-25)
+catrax-xcrg==1.1.0
 networkx>=3.0
 numpy>=1.24.0
 pandas
@@ -15,5 +15,5 @@ requests
 requests-cache==1.2.1
 # Client spans for ARAX's KP, Node Normalizer and Connect calls
 # (shepherd_utils.arax_tracing)
-opentelemetry-instrumentation-aiohttp-client==0.63b1
-opentelemetry-instrumentation-requests==0.63b1
+opentelemetry-instrumentation-aiohttp-client==0.66b0
+opentelemetry-instrumentation-requests==0.66b0

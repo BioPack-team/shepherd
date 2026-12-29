@@ -7,8 +7,8 @@
 #     goes to Retriever (DEC-4). The rest -- the knowledge_types / attributes
 #     fill-in, the standard attribute constraints, the simple format, the 1 h cache
 #     and the backups -- is upstream's
-#   - the JSON backups are kept in settings.arax_dbs_dir (Shepherd's writable ARAX data
-#     volume) instead of next to this file
+#   - the JSON backups are kept in arax_cache_path() (Shepherd's writable ARAX directory;
+#     settings.arax_dbs_dir by default) instead of next to this file
 #   - get_kg_predicates (no callers; it read KG2C_allowed_predicate_triples.csv) and
 #     main() are removed (dead code, DEC-5)
 #   - from upstream trapi2.0 (7fd99e72): Retriever's meta-KG is fetched with
@@ -16,6 +16,8 @@
 #     Shepherd's Retriever (DEC-11), not SmartAPI's
 #   - from upstream trapi2.0 (db6140e7): the biolink:original_predicate standard
 #     constraint is named "original predicate" (was "kg2 ids")
+#   - from upstream master (7efb2b457): treats and ameliorates edges also list the knowledge_type
+#     "inferred", which ARAX answers itself with xDTD
 #   - upstream trapi2.0's _drop_empty_containers (2f78aa95) is in the /meta_knowledge_graph
 #     endpoint (shepherd_server/aras/arax.py), as upstream has it in its API impl
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
@@ -36,11 +38,13 @@ from typing import Optional, Dict, Any
 
 from shepherd_utils.arax.RTXConfiguration import RTXConfiguration
 from shepherd_utils.config import settings
+from shepherd_utils.data_download import arax_cache_path
 
 
 def _backup_dir() -> str:
-    os.makedirs(settings.arax_dbs_dir, exist_ok=True)
-    return settings.arax_dbs_dir
+    backup_dir = arax_cache_path()
+    os.makedirs(backup_dir, exist_ok=True)
+    return backup_dir
 
 
 # Expand queries Retriever with tiers=[0] (see trapi_querier.py), so the meta KG we advertise is the tier 0 one
@@ -99,6 +103,11 @@ class KnowledgeSourceMetadata:
         for edge in meta_kg.get('edges', []):
             if 'knowledge_types' not in edge:
                 edge['knowledge_types'] = ['lookup']
+            # ARAX also answers knowledge_type 'inferred' treats queries itself, via xDTD (see
+            # ARAX_expander.get_inferred_answers), so advertise that
+            if edge.get('predicate') in ('biolink:treats', 'biolink:ameliorates') \
+                    and 'inferred' not in edge['knowledge_types']:
+                edge['knowledge_types'] = list(edge['knowledge_types']) + ['inferred']
         
         # Ensure all nodes have attributes field (TRAPI 1.4 optional but useful)
         for node_data in meta_kg.get('nodes', {}).values():

@@ -9,6 +9,7 @@
 #     log texts/comments say "tier0 info-for-overlay sqlite" / "info-for-overlay sqlite" instead of KG2c/infores:rtx-kg2;
 #     KPSelector(log=...) without kg2_mode; RTX_CONFIG.kg2c_sqlite_path is info_for_overlay_sqlite_path (090d73b7)
 #   - TRAPI 2.0: the virtual edges carry the required top-level knowledge_level / agent_type; upstream sets none, so they take compute_ngd's values for ARAX's virtual edges (statistical_association / automated_agent)
+#   - the tier0 sqlite is opened read-only with util.connect_to_sqlite_read_only, so a WAL-mode file on a volume the worker can't write to still opens
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 # ruff: noqa: E402
 # This class will perform fisher's exact test to evalutate the significance of connection between
@@ -18,7 +19,6 @@ import json
 import os
 import re
 import scipy.stats as stats
-import sqlite3
 import sys
 import traceback
 from datetime import datetime
@@ -466,7 +466,7 @@ class ComputeFTEST:
 
             query_nodes = list(set(mapping.values()))
             # Get connected to info-for-overlay sqlite
-            connection = sqlite3.connect(self.sqlite_file_path)
+            connection = util.connect_to_sqlite_read_only(self.sqlite_file_path)
             cursor = connection.cursor()
             # Extract the neighbor count data
             placeholders = ",".join("?" for _ in query_nodes)
@@ -567,7 +567,7 @@ class ComputeFTEST:
         node_type = ComputeFTEST.convert_string_biolinkformat(node_type)
 
         # Get connected to info-for-overlay sqlite
-        connection = sqlite3.connect(self.sqlite_file_path)
+        connection = util.connect_to_sqlite_read_only(self.sqlite_file_path)
         cursor = connection.cursor()
 
         # Extract total count of nodes with certain type in the info-for-overlay sqlite

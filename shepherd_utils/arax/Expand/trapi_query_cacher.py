@@ -30,6 +30,8 @@
 #     matters more here, where the Redis TTL is days and renewed on each hit
 #   - from upstream trapi2.0 (d4585991): a cached timeout (-1) older than
 #     AGE_BEFORE_TIMEOUT_RETRY_HOURS is a miss on lookup, and refresh_cache skips timed-out entries
+#   - an HTTP 200 whose status says the KP did not run the query (Retriever's QueryTooLarge) is not cached, and
+#     counts as a failed refresh; upstream keeps it as an empty answer
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 
 """
@@ -63,6 +65,20 @@ AGE_BEFORE_TIMEOUT_RETRY_HOURS = 0.02
 NO_CACHED_RESPONSE = -2
 CONNECTION_ERROR = -1
 TEST_QUERY_FAILURE = False
+
+# Shepherd: Retriever's statuses for a query that it ran (TERMINAL_SUCCESS in its utils/job_status.py)
+KP_SUCCESS_STATUSES = ('Success', 'Complete')
+
+# Shepherd: a KP can answer HTTP 200 without having run the query. Retriever does so for a hop that is too big:
+#   {"status": "QueryTooLarge", "description": "Query too large: it would build ...", "message": {"results": []}}
+# Returns "QueryTooLarge: Query too large: it would build ..." for it, and None for a real answer, empty or not
+def get_kp_refusal(response_data: Any) -> str | None:
+    if not isinstance(response_data, dict) or response_data.get('status') in (None, *KP_SUCCESS_STATUSES):
+        return None
+    message = response_data.get('message')
+    if isinstance(message, dict) and message.get('results'):
+        return None
+    return f"{response_data['status']}: {response_data.get('description')}"
 
 # Keys in the data store
 KEY_PREFIX = "arax_kp_cache"
@@ -313,6 +329,9 @@ class KPQueryCacher:
             elapsed_time = timeout
             error = 'Timeout'
         #eprint(f"*** Fetched a response with http_code={http_code}, n_results={n_results} from the cache in {elapsed_time:.3f} seconds with error={error}")
+
+        if get_kp_refusal(response_data):
+            return response_data, http_code, elapsed_time, error
 
         #### And store that result in the cache
         #eprint("*** Store the response in the cache")
@@ -663,7 +682,7 @@ class KPQueryCacher:
                 record['last_refresh_elapsed'] = elapsed
                 record['last_attempted_refresh_http_code'] = status_code
 
-                if error:
+                if error or get_kp_refusal(response_data):
                     # Refresh failed
                     status_code_message = status_code
                     if status_code_message == -1:

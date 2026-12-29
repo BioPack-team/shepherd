@@ -12,10 +12,12 @@
 #   - the block list is the vendored KnowledgeSources/general_concepts.json (ARAX's own)
 #   - the RTXKG2-mode check around original_query_graph is dropped (E-5)
 #   - main() is dropped
-#   - xcrg runs upstream's PyPI package catrax-xcrg (1.0.1.dev2), as upstream trapi2.0 does (0513ea95,
-#     fce9cfdd; DEC-25): xcrg.Config / xcrg.run_query / an xcrg.Reporter adapter. xCRG is given the
+#   - xcrg runs upstream's PyPI package catrax-xcrg (1.1.0), as upstream trapi2.0 (0513ea95, fce9cfdd)
+#     and master (52476539a) do (DEC-25): xcrg.Config / xcrg.run_query / an xcrg.Reporter adapter. xCRG is given the
 #     message's query graph and the query's parameters (xcrg_query), not the whole message: the port's
 #     message may hold the empty auxiliary_graphs 2.0 forbids, which the package rejects
+#   - pathfinder's and xcrg's sqlite reads go through util.use_read_only_sqlite, so the databases open on a
+#     read-only volume shared between pods
 #   - TRAPI 2.0: convert_to_trapi builds one NodeBinding per qnode and one PathBinding per path (ids) in a plain
 #     Analysis (no PathfinderAnalysis), and AuxiliaryGraph(edges) without attributes; an aux graph without edges is
 #     left out, with its path-binding ids and any analysis/result left empty. The cached-result path no longer
@@ -23,6 +25,9 @@
 #     PathConstraint.required_intermediate_categories
 #   - from upstream trapi2.0 (a9665495, #2939): a cached xCRG answer with 0 results is never reused, and a
 #     Connect answer is only stored when http_status == 200 and it has results ("Not caching ..." otherwise)
+#   - xcrg is given the query's ids normalized to their preferred ids (upstream sends them as they came, and
+#     Retriever finds nothing for a non-preferred id); the response keeps the user's query graph
+#   - connect_nodes and xcrg ask for the drug-chemical conflated ids (see node_synonymizer.py)
 #   - Connect reads bypass_cache from the TRAPI 2.0 query parameters (as upstream trapi2.0 18ae5be1 does) and,
 #     like the port's Expand, still from the legacy query_options
 #   - from upstream trapi2.0 (7667278f, f8d7ee8d, 264aae6d, 090d73b7): catrax-pathfinder 3.1.0: Pathfinder(...,
@@ -33,6 +38,9 @@
 #   - from upstream trapi2.0 (01740b70): convert_to_trapi starts a missing KG as KnowledgeGraph(nodes={}, edges={})
 #     (not a dict) and tolerates its edges being None. Upstream's otel spans around get_paths / convert_to_trapi
 #     are not taken (shepherd_utils.arax_tracing instruments the HTTP calls)
+#   - from upstream master (9e2320ff2): an xCRG answer without a schema_version / biolink_version keeps ARAX's
+#     own (2.0 requires schema_version); the data_release_versions of xCRG's answer (cached or not) and of
+#     Retriever's rehydrate answer are added to the envelope's
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import json
 import logging
@@ -44,6 +52,9 @@ import xcrg
 from shepherd_utils.config import settings
 from shepherd_utils.arax.RTXConfiguration import RTXConfiguration
 from pathfinder.Pathfinder import Pathfinder
+from shepherd_utils.arax.util import PATHFINDER_SQLITE_READERS, XCRG_SQLITE_READERS, use_read_only_sqlite
+
+use_read_only_sqlite(*PATHFINDER_SQLITE_READERS, *XCRG_SQLITE_READERS)
 
 
 def eprint(*args, **kwargs): print(*args, file=sys.stderr, **kwargs)
@@ -55,6 +66,7 @@ import copy
 import time
 
 from shepherd_utils.arax.Path_Finder.utility import get_curie_ngd_path, get_curie_to_pmids_path, get_info_for_overlay_db_path
+import shepherd_utils.arax.Expand.expand_utilities as eu
 from shepherd_utils.arax.Expand.trapi_query_cacher import KPQueryCacher
 from shepherd_utils.arax.ARAX_messenger import ARAXMessenger
 
@@ -354,6 +366,8 @@ class ARAXConnect:
                 self.response.envelope.biolink_version = (
                     response_data.get("biolink_version") or self.response.envelope.biolink_version
                 )
+                ARAXMessenger.merge_data_release_versions(self.response.envelope,
+                                                          response_data.get("data_release_versions"))
                 self.response.data["xcrg_connect"] = True
                 self.response.total_results_count = len(response_data['message'].get("results") or [])
 
@@ -415,7 +429,7 @@ class ARAXConnect:
         return pinned_nodes
 
     def get_normalize_nodes(self, nodes, pinned_qnode_id):
-        synonymizer = NodeSynonymizer()
+        synonymizer = NodeSynonymizer(drug_chemical_conflate=True)
         try:
             return synonymizer.get_canonical_curies(
                 curies=nodes[pinned_qnode_id].ids[0])[nodes[pinned_qnode_id].ids[0]]['preferred_curie']
@@ -461,7 +475,7 @@ class ARAXConnect:
             return None
         if len(path.constraints[0].required_intermediate_categories) > 1:
             self.response.error(f"Currently, PathFinder can only handle one constraint node. "
-                                f"Number of constraint nodes: {len(path.intermediate_categories)}")
+                                f"Number of constraint nodes: {len(path.constraints[0].required_intermediate_categories)}")
 
         return path.constraints[0].required_intermediate_categories[0]
 
@@ -563,7 +577,15 @@ class ARAXConnect:
         if self.response.status != 'OK' or resp == -1:
             return self.response
 
+        query_graph = self.message.query_graph
         query = xcrg_query(self.response.envelope.to_dict())
+        #### Shepherd: Retriever matches preferred ids only, so ask it with those, as connect_nodes does. The answer's
+        #### nodes then have the preferred ids too. (Expand sends the query's ids as they came, DEC-9)
+        for qnode in (query["message"]["query_graph"].get("nodes") or {}).values():
+            if qnode.get("ids"):
+                qnode["ids"] = eu.get_canonical_curies_list(qnode["ids"], self.response, drug_chemical_conflate=True)
+        if self.response.status != 'OK':
+            return self.response
         qedge_keys = list(query["message"].get("query_graph", {}).get("edges", {}))
         qedge_key = qedge_keys[0] if qedge_keys else "xcrg"
         rtx_config = RTXConfiguration()
@@ -605,8 +627,16 @@ class ARAXConnect:
             return self.response
 
         self.response.envelope.message = ARAXMessenger().from_dict(xcrg_response["message"])
-        self.response.envelope.schema_version = xcrg_response.get("schema_version")
-        self.response.envelope.biolink_version = xcrg_response.get("biolink_version")
+        self.response.envelope.message.query_graph = query_graph
+        # Fall back to ARAX's own values: TRAPI 2.0 requires schema_version, so it must never become None
+        self.response.envelope.schema_version = (
+            xcrg_response.get("schema_version") or self.response.envelope.schema_version
+        )
+        self.response.envelope.biolink_version = (
+            xcrg_response.get("biolink_version") or self.response.envelope.biolink_version
+        )
+        ARAXMessenger.merge_data_release_versions(self.response.envelope,
+                                                  xcrg_response.get("data_release_versions"))
         self.response.total_results_count = len(xcrg_response["message"].get("results") or [])
         elapsed = round(time.time() - start)
         self.response.update_query_plan(
@@ -698,7 +728,11 @@ class ARAXConnect:
                 settings.kg_rehydrate_url, headers=headers, json=payload, timeout=30
             )
             res.raise_for_status()
-            return res.json()["message"]["knowledge_graph"]
+            rehydrate_response = res.json()
+            # TRAPI 2.0: forward Retriever's data_release_versions into ARAX's response
+            ARAXMessenger.merge_data_release_versions(self.response.envelope,
+                                                      rehydrate_response.get("data_release_versions"))
+            return rehydrate_response["message"]["knowledge_graph"]
 
         except requests.exceptions.HTTPError as http_err:
             self.response.error(f"HTTP error occurred: {http_err}")

@@ -34,23 +34,35 @@ download, so production -- where the data is already mounted -- is
 unaffected.
 """
 
+import glob
 import logging
 import os
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from shepherd_utils.config import settings
 
+# The names of our temp files start with this, so that the cleanup in
+# _remove_stale_parts can't meet a file of another program.
+PART_PREFIX = "shepherd-download-"
+STALE_PART_SEC = 3600
+
 
 def _missing_files(target_dir: str, required_files: List[str]) -> List[str]:
-    """Return the required files that are not present under ``target_dir``."""
+    """Return the required files that are not present under ``target_dir``.
+
+    An empty file counts as missing: ``sqlite3.connect`` creates one when a query
+    opens a database that was not downloaded yet, and no dataset file is empty.
+    """
+    paths = {name: os.path.join(target_dir, name) for name in required_files}
     return [
         name
-        for name in required_files
-        if not os.path.exists(os.path.join(target_dir, name))
+        for name, path in paths.items()
+        if not os.path.exists(path) or os.path.getsize(path) == 0
     ]
 
 
@@ -114,6 +126,12 @@ def _download(url: str, dest_path: str, logger: logging.Logger) -> None:
             f"transfer stalled -- check for an egress proxy or a rate limit, or "
             f"raise DATASET_DOWNLOAD_TIMEOUT_SEC."
         ) from e
+    # http.client ends a body that was cut off like a complete one
+    if total is not None and read != total:
+        raise RuntimeError(
+            f"download failed for {url}: the connection closed after {read} of "
+            f"{total} bytes."
+        )
     logger.info(f"Download complete: {read / 1e6:.0f} MB")
 
 
@@ -201,6 +219,32 @@ def ensure_lmdb_dataset(
     logger.info(f"{name}: dataset ready in {target_dir}.")
 
 
+def _remove_stale_parts(target_dir: str, logger: logging.Logger) -> None:
+    """Delete the temp files that killed downloads left in ``target_dir``.
+
+    A worker that is stopped during a download (``docker stop``, out of memory)
+    can't clean up, and the next download starts a new temp file. So each such
+    stop would keep up to 39 GB (ExplainableDTD) on the volume.
+
+    Another container can download into the same folder right now. Its file
+    changes all the time, because a download without new data for
+    ``dataset_download_timeout_sec`` fails. With that limit off, a download can
+    be silent for any time, so nothing is deleted.
+    """
+    timeout = float(settings.dataset_download_timeout_sec)
+    if timeout <= 0:
+        return
+    pattern = os.path.join(glob.escape(target_dir), f"{PART_PREFIX}*.part")
+    for part in glob.glob(pattern):
+        try:
+            if time.time() - os.path.getmtime(part) > STALE_PART_SEC + timeout:
+                os.remove(part)
+                logger.info(f"Removed {part}, left by an interrupted download.")
+        # The folder is mounted read-only, or another worker removed the file first
+        except OSError as e:
+            logger.warning(f"Could not remove {part}: {e}")
+
+
 def ensure_http_files_dataset(
     name: str,
     target_dir: str,
@@ -221,6 +265,7 @@ def ensure_http_files_dataset(
     """
     logger = logger or logging.getLogger("shepherd.data_download")
     required_files = list(file_sources.keys())
+    _remove_stale_parts(target_dir, logger)
 
     missing = _missing_files(target_dir, required_files)
     if not missing:
@@ -249,7 +294,9 @@ def ensure_http_files_dataset(
         # Download to a temp file in the same dir first, then atomically rename,
         # so a partial/interrupted transfer is never mistaken for a complete
         # file (same reasoning as the tar.gz download above).
-        tmp_fd, tmp_path = tempfile.mkstemp(suffix=".part", dir=target_dir)
+        tmp_fd, tmp_path = tempfile.mkstemp(
+            prefix=PART_PREFIX, suffix=".part", dir=target_dir
+        )
         os.close(tmp_fd)
         try:
             _download(url, tmp_path, logger)
@@ -385,11 +432,12 @@ def ensure_arax_pathfinder_dbs(logger: Optional[logging.Logger] = None) -> None:
     docker-compose.yml).
 
     The version tag shows up in the filename (e.g.
-    ``curie_ngd_v1.0_tier0-20260928.sqlite``) but not in the URL path -- the
-    ``tier0`` segment in ``arax_pathfinder_sqlite_base_url`` is fixed, not the
-    tier version. Only the filename templates are filled in from
-    ``arax_pathfinder_tier_version``. Bumping to a new tier is one env var
-    change (``ARAX_PATHFINDER_TIER_VERSION``).
+    ``curie_ngd_v1.0_tier0-20260928.sqlite``), filled in from
+    ``arax_pathfinder_tier_version``, and also in the release folder named by
+    ``arax_pathfinder_sqlite_base_url`` (``.../current_release/<tier>/artifacts``
+    in ARAX's S3 bucket), which is not templated. Bumping to a new tier means
+    changing both (``ARAX_PATHFINDER_TIER_VERSION`` and
+    ``ARAX_PATHFINDER_SQLITE_BASE_URL``).
     """
     curie_ngd_path, node_degree_path = arax_pathfinder_sqlite_paths()
     target_dir = settings.arax_pathfinder_dbs_dir
@@ -512,12 +560,18 @@ def arax_db_path(name: str) -> str:
     return os.path.join(settings.arax_dbs_dir, arax_db_filename(name))
 
 
+def arax_cache_path() -> str:
+    """The writable directory for the files the ARAX port creates at runtime
+    (Biolink cache, meta-KG backups, autocomplete fragment cache):
+    ``arax_cache_dir`` when set, else ``arax_dbs_dir``. Kept apart from the
+    databases so ``arax_dbs_dir`` can be a read-only volume shared by pods."""
+    return settings.arax_cache_dir or settings.arax_dbs_dir
+
+
 def arax_biolink_cache_path() -> str:
     """Where ARAX's BiolinkHelper caches the Biolink model and lookup map:
-    ``arax_biolink_cache_dir`` when set, else ``{arax_dbs_dir}/biolink``."""
-    return settings.arax_biolink_cache_dir or os.path.join(
-        settings.arax_dbs_dir, "biolink"
-    )
+    ``arax_biolink_cache_dir`` when set, else ``{arax_cache_path()}/biolink``."""
+    return settings.arax_biolink_cache_dir or os.path.join(arax_cache_path(), "biolink")
 
 
 def arax_db_url(name: str) -> str:

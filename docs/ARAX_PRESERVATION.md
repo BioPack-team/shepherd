@@ -13,12 +13,12 @@ Three kinds of test, all in `tests/unit/` and run in CI:
 | Kind | What it compares | Where |
 |---|---|---|
 | **Upstream parity** | The port against goldens recorded by running **upstream ARAX's own code** (RTXteam/RTX @ 9485431) on the same inputs: a mock Retriever, synthetic data files, and deterministic stand-ins for NodeNorm, COHD's web lookup and NCBI eUtils. Upstream ran on TRAPI 1.6; those records are kept (`goldens_trapi16.json.gz`) and the goldens the port is compared with are their TRAPI 2.0 translation, derived offline by `trapi2_goldens.py` (DEC-20). Every field is compared: status, message, envelope, log lines, and every request sent to the KP. The port may differ only where a recorded decision says so, and each such difference is pinned by its own test. | `arax/test_query_parity.py` (75 end-to-end `ARAXQuery` cases), `arax/test_expand_parity.py` (37), `arax/test_response_parity.py` (28 `/response/{id}` lookups), `arax/test_aux_parity.py` (meta-KG and autocomplete) |
-| **Upstream's own test suite** | Upstream's `code/ARAX/test/*.py`, run against the port through an import shim, adapted to TRAPI 2.0 only at `# TRAPI 2.0:` markers (DEC-20). | `arax/upstream_suite/` (327 tests) |
+| **Upstream's own test suite** | Upstream's `code/ARAX/test/*.py`, run against the port through an import shim, adapted to TRAPI 2.0 only at `# TRAPI 2.0:` markers (DEC-20). | `arax/upstream_suite/` (333 tests) |
 | **Shepherd-side tests** | The pieces that are Shepherd's own: the worker, the server's `/arax` routes, the KP cache store, the data files. | `arax/test_trapi_query_cacher.py`, `test_arax.py`, `test_arax_api.py`, `arax/test_ARAX_connect.py`, `arax/test_mock_data.py` |
 
-Upstream's suite has 327 tests. Offline, 87 of them pass on upstream ARAX
-itself, and those 87 pass on the port. Two more are the port's recorded
-DEC-4 difference and run as strict xfails. The other 238 need the Translator
+Upstream's suite has 333 tests. Offline, 98 of them pass on upstream ARAX
+itself, and those 98 pass on the port. Two more are the port's recorded
+DEC-4 difference and run as strict xfails. The other 233 need the Translator
 services or ARAX's real databases on upstream too. Running them is the live
 check (see [Needs live services](#needs-live-services)).
 
@@ -112,10 +112,9 @@ upstream suite's `test_ARAX_infer.py` covers the rest with `--arax-live`.
 - **Routing:** the query graph interpreter recognizes an MVP2 query, either
   inferred or the one-hop lookup shape (`xcrg.is_valid_query`), and runs
   `connect(action=xcrg)`, which calls xCRG with Shepherd's Retriever.
-- **Package:** upstream's PyPI `catrax-xcrg==1.0.1.dev2`, as upstream ARAX
-  `trapi2.0` pins it (DEC-25). Its known bugs are tracked in Shepherd's issues:
-  - BioPack-team/shepherd#273: the ranker raises on a Biolink agent type it
-    has no weight for;
+- **Package:** upstream's PyPI `catrax-xcrg==1.1.0`, as upstream ARAX
+  `master` pins it (DEC-25). Its known bugs are tracked in Shepherd's issues
+  (1.1.0 fixed BioPack-team/shepherd#273, the ranker's missing agent types):
   - BioPack-team/shepherd#274: lookups carry no `tiers` or `timeout`;
   - BioPack-team/shepherd#275: it reads only the tier0-20260928 data formats;
   - BioPack-team/shepherd#276: one NaN in a Retriever answer fails the run.
@@ -133,7 +132,7 @@ upstream suite's `test_ARAX_infer.py` covers the rest with `--arax-live`.
   tests pass; 2 are xfails for DEC-4 (Shepherd's Retriever instead of a
   per-maturity URL).
 - **`test_xcrg.py`:** ARAX's side of the call (the query it hands xCRG,
-  routing, the log adapter), plus strict xfails for #273 and #274.
+  routing, the log adapter), plus a strict xfail for #274.
 - **`test_ARAX_connect.py`:** Shepherd's wiring (the `xcrg.Config` fields),
   the cache and `bypass_cache`.
 - **`test_mock_data.py`:** a strict xfail while #275 stands (the mock
@@ -186,7 +185,7 @@ them (DEC-1):
 | Feature | What the port does | Cases |
 |---|---|---|
 | "not" (`exclude: true`) | As ARAX (Expand's kryptonite edges) | `araxi_exclude`, `trapi_exclude`, `trapi_optional_and_exclude_mixed`; Expand parity `kryptonite`, `fda_constraint_not` |
-| "any" / "all" (`is_set`, `set_interpretation`, `member_ids`) | As ARAX: accepted and sent to the KP, `set_interpretation` and `member_ids` included; ARAX itself does no set logic, so ALL/MANY are the KP's to answer (Retriever does not support them, D-25). A set qnode's categories are dropped, as for any qnode with ids | `trapi_set_interpretation_all`, `trapi_set_interpretation_many_and_is_set`, `araxi_is_set_and_option_group` |
+| "any" / "all" (`is_set`, `set_interpretation`, `member_ids`) | A set is `set_interpretation: COLLATE` (DEC-24); the 1.x `is_set` that the UI sends is read as that (DEC-39). `MANY` and `ALL` are an `UnsupportedSetInterpretation` error (400), as in upstream `master`, since neither ARAX nor Retriever does set logic (DEC-38) | `trapi_set_interpretation_all`, `trapi_set_interpretation_many_and_is_set`, `araxi_is_set_and_option_group` |
 | Optional groups | As ARAX, including its crash when a result lacks the optional part (D-27) | `optional_group_query`, `araxi_is_set_and_option_group`, Expand parity `optional_group` |
 | Query by name | ARAXi's `add_qnode(name=...)`, resolved through NameRes. A TRAPI qnode with a `name` and no `ids` is resolved the same way (Shepherd's D-25 fix; upstream ignores the name). The UI resolves names itself, through autocomplete and `/entity` | `araxi_create_envelope_and_name`, `araxi_unknown_name`, `trapi_qnode_name`, `dsl_infer_no_qg` |
 

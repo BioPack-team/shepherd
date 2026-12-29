@@ -49,3 +49,14 @@ class ResponseTests(unittest.TestCase):
             self.assertIsNotNone(datetime.fromisoformat(entry["timestamp"]).utcoffset())
             self.assertIn(entry["level"], {"ERROR", "WARNING", "INFO", "DEBUG"})
             LogEntry.from_dict(entry)
+
+
+def test_merging_a_response_again_adds_only_its_new_entries():
+    """Upstream master (7efb2b457): Expand's pruning merges one sub-response
+    after each step, which used to repeat its earlier entries."""
+    response, step = ARAXResponse(), ARAXResponse()
+    step.info("first")
+    response.merge(step)
+    step.info("second")
+    response.merge(step)
+    assert [entry["message"] for entry in response.messages] == ["first", "second"]

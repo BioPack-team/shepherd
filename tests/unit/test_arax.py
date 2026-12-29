@@ -8,6 +8,7 @@ that need no KP; whole-query parity with upstream ARAX is covered by
 ``tests/unit/arax/test_query_parity.py``.
 """
 
+import asyncio
 import json
 import logging
 
@@ -536,6 +537,46 @@ async def test_legacy_pathfinder_query_is_still_routed(db, mocker, remote_arax):
     assert json.loads(task[1]["workflow"]) == [{"id": "arax.pathfinder"}]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "missing, error, starts",
+    [
+        ("COHDdatabase", RuntimeError("HTTP 404 Not Found"), True),
+        ("COHDdatabase", OSError(30, "Read-only file system"), True),
+        ("ExplainableDTD", RuntimeError("HTTP 404 Not Found"), False),
+    ],
+)
+async def test_the_worker_starts_without_cohd_but_not_without_xdtd(
+    mocker, tmp_path, missing, error, starts
+):
+    """COHD has no public download, and only overlay_clinical_info reads it."""
+
+    def download(url, path, logger):
+        if missing in url:
+            raise error
+        with open(path, "wb") as f:
+            f.write(b"data")
+
+    mocker.patch("shepherd_utils.data_download._download", side_effect=download)
+    mocker.patch.object(worker.settings, "arax_internal_default", True)
+    mocker.patch.object(worker.settings, "arax_dbs_dir", str(tmp_path))
+    for name in ("ensure_arax_pathfinder_dbs", "warm_biolink_cache"):
+        mocker.patch.object(worker, name)
+    for name in ("kp_cache_refresh_loop", "run_poll_loop"):
+        mocker.patch.object(worker, name, new_callable=mocker.AsyncMock)
+    mocker.patch.object(worker, "ProcessPoolManager")
+
+    if starts:
+        await worker.poll_for_tasks()
+    else:
+        with pytest.raises(RuntimeError, match="HTTP 404"):
+            await worker.poll_for_tasks()
+
+    assert worker.run_poll_loop.await_count == (1 if starts else 0)
+    if starts:
+        assert len(list(tmp_path.iterdir())) == 3
+
+
 def test_warm_biolink_cache_builds_the_lookup_map(tmp_path, mocker, caplog):
     """The worker builds the map at startup; the first query then finds it."""
     import os
@@ -606,8 +647,26 @@ def test_kp_cache_refresh_failure_releases_the_lock(
         side_effect=RuntimeError("kp down"),
     )
     assert worker.refresh_kp_cache_once(logger) is True
-    assert "KP cache refresh failed: RuntimeError: kp down" in caplog.text
+    (record,) = [r for r in caplog.records if "KP cache refresh failed" in r.message]
+    assert record.levelname == "ERROR"
+    assert "RuntimeError: kp down" in record.message
+    assert record.exc_info
     assert arax_kp_cache_store.get(worker.KP_CACHE_REFRESH_LOCK_KEY) is None
+
+
+@pytest.mark.asyncio
+async def test_kp_cache_refresh_loop_logs_an_error_and_goes_on(mocker, caplog):
+    """The refresh catches its own failures; this one is the lock's, say."""
+    loop = mocker.Mock()
+    loop.run_in_executor = mocker.AsyncMock(side_effect=RuntimeError("redis down"))
+    sleep = mocker.patch.object(
+        worker.asyncio, "sleep", side_effect=[None, asyncio.CancelledError]
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await worker.kp_cache_refresh_loop(loop, logger)
+    records = [r for r in caplog.records if "KP cache refresh failed" in r.message]
+    assert [(r.levelname, bool(r.exc_info)) for r in records] == [("ERROR", True)] * 2
+    assert sleep.call_count == 2
 
 
 @pytest.mark.asyncio

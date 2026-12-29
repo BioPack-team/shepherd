@@ -1,13 +1,20 @@
 """Upstream trapi2.0's Infer change in the ARAX port
 (docs/ARAX_TRAPI2_UPSTREAM_SYNC.md, item 35; f7812633, #2922): the xDTD curies
 are used as given, with no NodeSynonymizer (DEC-9). End to end, the infer
-cases in test_query_parity.py cover it."""
+cases in test_query_parity.py cover it.
+
+Also upstream master's #2964 (d0a24d017): the attributes of xDTD's nodes and
+the qualifiers of its path edges. End to end, test_mock_data.py covers it."""
+
+import json
 
 import pandas as pd
 import pytest
 
 from shepherd_utils.arax import ARAX_infer
 from shepherd_utils.arax.ARAX_response import ARAXResponse
+from shepherd_utils.arax.Infer.scripts.build_mapping_db import EdgeInfo, NodeInfo
+from shepherd_utils.arax.Infer.scripts.infer_utilities import InferUtilities
 from shepherd_utils.arax.NodeSynonymizer import node_synonymizer
 from shepherd_utils.arax.openapi_server.models.message import Message
 from shepherd_utils.arax.openapi_server.models.q_edge import QEdge
@@ -87,3 +94,50 @@ def test_curies_in_a_query_graph_are_used_as_given(xdtd_calls):
         ("scores", None, "DOID:9352"),
         ("paths", None, "DOID:9352"),
     ]
+
+
+@pytest.mark.parametrize(
+    "extra_attributes, want",
+    [
+        (
+            json.dumps(
+                {
+                    "equivalent_identifiers": ["CHEBI:1", "UNII:1"],
+                    "description": None,
+                    "chembl_prodrug": False,
+                }
+            ),
+            {
+                "biolink:equivalent_identifiers": ["CHEBI:1", "UNII:1"],
+                "biolink:chembl_prodrug": False,
+            },
+        ),
+        (None, {}),
+        ("not json", {}),
+    ],
+)
+def test_node_attributes_come_from_the_extra_attributes(extra_attributes, want):
+    node = NodeInfo("CHEBI:1", "drug", ["biolink:Drug"], extra_attributes)
+    attributes = InferUtilities._build_node_attributes(node)
+    assert {a.attribute_type_id: a.value for a in attributes} == want
+
+
+def test_a_qualifier_with_several_values_becomes_one_qualifier_each():
+    extras = {
+        "sources": [],
+        "publications": ["PMID:1"],
+        "anatomical_context_qualifier": ["UBERON:1", " UBERON:2 ", ""],
+        "object_aspect_qualifier": "activity",
+    }
+    edge = EdgeInfo("A", "biolink:affects", "B", "e1", None, json.dumps(extras))
+    attributes, qualifiers = InferUtilities()._build_edge_attributes_and_qualifiers(
+        edge, extras, "infores:ctd"
+    )
+    assert [(q.qualifier_type_id, q.qualifier_value) for q in qualifiers] == [
+        ("biolink:anatomical_context_qualifier", "UBERON:1"),
+        ("biolink:anatomical_context_qualifier", "UBERON:2"),
+        ("biolink:object_aspect_qualifier", "activity"),
+    ]
+    assert {a.attribute_type_id: a.value for a in attributes[1:]} == {
+        "biolink:publications": ["PMID:1"]
+    }

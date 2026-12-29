@@ -283,7 +283,7 @@ Valid disease categories: biolink:Disease, biolink:PhenotypicFeature.
         self.response.data['parameters'] = parameters
         self.parameters = parameters
 
-        # Dynamically dispatch to __drug_treatment_graph_expansion or __chemical_gene_regulation_graph_expansion
+        # Dynamically dispatch to __drug_treatment_graph_expansion
         getattr(self, '_' + self.__class__.__name__ + '__' + parameters['action'])() # thank you https://stackoverflow.com/questions/11649848/call-methods-by-string
 
         self.response.debug(f"Applying Infer to Message with parameters {parameters}")  # TODO: re-write this to be more specific about the actual action being performed

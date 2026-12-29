@@ -13,7 +13,7 @@ every reader in the port accepts:
 - ``autocomplete``: the UI's node-name autocomplete
 - with ``--pathfinder``, also ``curie_ngd`` and the tier0 overlay file
   (Connect, xCRG, the Fisher exact test), which normally download from
-  kg2webhost.rtx.ai
+  ARAX's public S3 bucket
 
 The content is built from a small seed of real, well-known curies, plus the
 nodes and edges of any saved TRAPI 2.0 responses given with ``--from-trapi``

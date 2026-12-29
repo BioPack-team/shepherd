@@ -11,6 +11,9 @@
 #     types of the CURIE it picks, for off mode
 #   - from upstream trapi2.0 (b8e2f499): the always-empty in_kg2pre / name_kg2pre /
 #     category_kg2pre fields and the KG2pre provided_by / name / category attributes are removed
+#   - NodeSynonymizer(drug_chemical_conflate=True) asks NodeNorm with that flag, for the ids of an xCRG or Pathfinder
+#     query: Retriever and ARAX's data files use the conflated ids (docetaxel CHEBI:4672 is CHEBI:59809 there). All other
+#     uses ask as upstream does. With the flag metformin has 335 equivalent ids, not 18, too many for get_normalizer_results
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 """API-backed Node Synonymizer for CURIE/name normalization via SRI services."""
 import argparse
@@ -214,7 +217,8 @@ class NodeSynonymizer:  # pylint: disable=too-many-instance-attributes
 
     def __init__(self, sqlite_file_name: Optional[str] = None,
                  autocomplete: bool = True,
-                 use_async: bool = False):
+                 use_async: bool = False,
+                 drug_chemical_conflate: bool = False):
         # sqlite_file_name: kept for interface compat so existing
         # callers don't break. The new implementation ignores it
         # entirely — no local database is used.
@@ -236,6 +240,10 @@ class NodeSynonymizer:  # pylint: disable=too-many-instance-attributes
         # ARAX callers send small name lists where the overhead
         # of an event loop isn't worth it.
         self._use_async = use_async
+
+        # Shepherd: one choice per instance, as the cache below, so
+        # answers with and without the flag never mix.
+        self._drug_chemical_conflate = drug_chemical_conflate
 
         self.api_base_url = self.resolve_node_normalizer_url().rstrip("/")
         self.name_resolver_url = self.resolve_name_resolver_url().rstrip("/")
@@ -1027,11 +1035,14 @@ class NodeSynonymizer:  # pylint: disable=too-many-instance-attributes
             for i in range(0, len(uncached_curies),
                            batch_size):
                 batch = uncached_curies[i:i + batch_size]
+                payload: dict[str, Any] = {"curies": batch}
+                if self._drug_chemical_conflate:
+                    payload["drug_chemical_conflate"] = True
                 try:
                     response = self._session.post(
                         f"{self.api_base_url}"
                         "/get_normalized_nodes",
-                        json={"curies": batch},
+                        json=payload,
                         timeout=30)
                     response.raise_for_status()
                     batch_results = response.json()

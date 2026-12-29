@@ -22,8 +22,14 @@ from typing import Optional
 from urllib.parse import urlparse
 
 import shepherd_utils.db as db
+from shepherd_utils import response_archive
 from shepherd_utils.config import settings
-from shepherd_utils.db import data_db_client, get_message, get_recent_queries
+from shepherd_utils.db import (
+    data_db_client,
+    get_message,
+    get_query_state,
+    get_recent_queries,
+)
 
 LOGGER = logging.getLogger("shepherd.arax.status")
 TOKEN_TTL_SEC = 24 * 3600
@@ -147,8 +153,19 @@ async def recent_queries(last_n_hours=None, mode=None) -> dict:
 
 
 async def query_by_id(id_):
-    """ARAXQueryTracker.get_query_by_id: the stored input query, or None."""
-    return await get_message(str(id_), LOGGER)
+    """ARAXQueryTracker.get_query_by_id: the stored input query, or None.
+
+    A query that is gone from Redis is read from the archive finish_query made,
+    which is stored by the id of the query's response.
+    """
+    try:
+        return await get_message(str(id_), LOGGER)
+    except KeyError:
+        row = await get_query_state(str(id_), LOGGER)
+        if row is None:
+            return None
+        archive = await response_archive.load_archive(row[7], LOGGER)
+        return archive.query if archive else None
 
 
 async def query_parameters_for_response(response_id: str) -> dict:

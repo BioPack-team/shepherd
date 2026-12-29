@@ -703,6 +703,8 @@ services:
     init: true
     environment:
       <<: *postgres_budget
+      # As for the arax worker above
+      ARAX_NODE_NORMALIZATION: "on"
     cpus: 6
     mem_limit: 22g
     build:
@@ -719,8 +721,8 @@ services:
     volumes:
       - ./logs:/app/logs
       - ./.env:/app/.env
-      # First run? The worker downloads its two sqlite dbs from
-      # kg2webhost.rtx.ai, plus the ARAX blocked-concept list from GitHub, on
+      # First run? The worker downloads its two sqlite dbs from ARAX's
+      # public S3 bucket, plus the ARAX blocked-concept list from GitHub, on
       # startup -- no credentials needed. All three live here, so they persist
       # across restarts instead of being re-fetched by each new container. Set
       # ARAX_PATHFINDER_TIER_VERSION in your .env if you need a tier other than

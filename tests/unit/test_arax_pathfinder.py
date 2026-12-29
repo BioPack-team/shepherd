@@ -1,55 +1,15 @@
-"""Tests for the arax_pathfinder process-pool entrypoint.
-
-The worker imports ``pathfinder.Pathfinder`` and ``biolink_helper_pkg``, which
-are installed only inside its container (see
-``workers/arax_pathfinder/requirements.txt``) and are not in
-``test-requirements.txt``. We stub both into ``sys.modules`` before importing
-the worker, the same trick ``tests/conftest.py`` uses for ``shepherd_utils.otel``.
-"""
+"""Tests for the arax_pathfinder process-pool entrypoint."""
 
 import copy
+import json
 import logging
-import sys
-import types
 from unittest.mock import MagicMock
 
 import pytest
+from translator_tom import Message
 
-if "pathfinder" not in sys.modules:
-    _pathfinder_pkg = types.ModuleType("pathfinder")
-    _pathfinder_mod = types.ModuleType("pathfinder.Pathfinder")
-    _pathfinder_mod.Pathfinder = MagicMock(name="Pathfinder")
-    _pathfinder_pkg.Pathfinder = _pathfinder_mod
-    sys.modules["pathfinder"] = _pathfinder_pkg
-    sys.modules["pathfinder.Pathfinder"] = _pathfinder_mod
-
-if "pathfinder.telemetry" not in sys.modules:
-    # child_bootstrap()'s return value is unpacked as (tracer, ctx) and ctx is
-    # attached/detached via the real opentelemetry.context API, so it has to be
-    # a real Context -- an arbitrary Mock would raise inside otel_context.attach.
-    import opentelemetry.context as _otel_context
-
-    _pathfinder_telemetry_mod = types.ModuleType("pathfinder.telemetry")
-    _pathfinder_telemetry_mod.inject_context = MagicMock(
-        name="inject_context", return_value={}
-    )
-    _pathfinder_telemetry_mod.child_bootstrap = MagicMock(
-        name="child_bootstrap",
-        return_value=(MagicMock(name="child_tracer"), _otel_context.get_current()),
-    )
-    _pathfinder_telemetry_mod.flush_child = MagicMock(name="flush_child")
-    sys.modules["pathfinder"].telemetry = _pathfinder_telemetry_mod
-    sys.modules["pathfinder.telemetry"] = _pathfinder_telemetry_mod
-
-if "biolink_helper_pkg" not in sys.modules:
-    _biolink_mod = types.ModuleType("biolink_helper_pkg")
-    _biolink_mod.BiolinkHelper = MagicMock(name="BiolinkHelper")
-    sys.modules["biolink_helper_pkg"] = _biolink_mod
-
-from translator_tom import Message  # noqa: E402
-
-from tests.helpers.trapi import check_undelivered_response  # noqa: E402
-from workers.arax_pathfinder import worker as pf_worker  # noqa: E402
+from tests.helpers.trapi import check_undelivered_response
+from workers.arax_pathfinder import worker as pf_worker
 
 LOGGER = logging.getLogger(__name__)
 
@@ -139,9 +99,13 @@ def test_pathfinder_task_searches_rehydrates_and_saves(mocker):
     )
     rehydrate = mocker.patch(
         "workers.arax_pathfinder.worker.rehydrate",
-        return_value=copy.deepcopy(REHYDRATED_KG),
+        return_value=(
+            copy.deepcopy(REHYDRATED_KG),
+            {"infores:dogpark-tier0": "1.0.2"},
+        ),
     )
     save = mocker.patch("workers.arax_pathfinder.worker.save_response_sync")
+    mocker.patch.object(pf_worker.settings, "arax_pathfinder_tier_version", "tier0-PF")
 
     pf_worker.arax_pathfinder_task("query-1", "resp-1", {}, logging.INFO)
 
@@ -183,6 +147,10 @@ def test_pathfinder_task_searches_rehydrates_and_saves(mocker):
     }
     Message.from_dict(message["message"])
     check_undelivered_response(message)
+    assert message["data_release_versions"] == {
+        "infores:arax": "tier0-PF",
+        "infores:dogpark-tier0": "1.0.2",
+    }
     # Defaults are filled in on the message that gets saved.
     assert message["parameters"]["tiers"] == [0]
 
@@ -194,7 +162,7 @@ def test_pathfinder_task_saves_empty_graphs_when_no_paths_found(mocker):
         "workers.arax_pathfinder.worker.execute_pathfinding",
         return_value=(None, None, None),
     )
-    mocker.patch("workers.arax_pathfinder.worker.rehydrate", return_value=None)
+    mocker.patch("workers.arax_pathfinder.worker.rehydrate", return_value=(None, {}))
     save = mocker.patch("workers.arax_pathfinder.worker.save_response_sync")
 
     pf_worker.arax_pathfinder_task("query-2", "resp-2", {}, logging.INFO)
@@ -239,7 +207,10 @@ def test_kg_without_edges_is_saved_with_an_empty_edges_map(mocker):
     )
     mocker.patch(
         "workers.arax_pathfinder.worker.rehydrate",
-        return_value={"nodes": {"MONDO:0005148": {"categories": ["biolink:Disease"]}}},
+        return_value=(
+            {"nodes": {"MONDO:0005148": {"categories": ["biolink:Disease"]}}},
+            {},
+        ),
     )
     save = mocker.patch("workers.arax_pathfinder.worker.save_response_sync")
 
@@ -258,6 +229,33 @@ def test_parse_query_graph_reads_required_intermediate_categories():
     _, pinned_ids, categories = pf_worker.parse_query_graph(qgraph)
     assert pinned_ids == ["MONDO:0005148", "CHEBI:15365"]
     assert categories == ["biolink:Gene"]
+
+
+@pytest.mark.parametrize(
+    "constraints, expected",
+    [
+        pytest.param(None, set(), id="no_constraint"),
+        pytest.param([{}], set(), id="constraint_without_a_category"),
+        pytest.param(
+            [{"required_intermediate_categories": ["biolink:Gene"]}],
+            {"biolink:Gene", "biolink:Protein"},
+            id="gene",
+        ),
+    ],
+)
+def test_only_a_query_with_a_category_filters_paths(mocker, constraints, expected):
+    """With any category, even biolink:NamedThing, pathfinder drops every path of
+    one or two edges, so a query without one has to send an empty set."""
+    mocker.patch.object(
+        pf_worker, "get_descendants", return_value={"biolink:Gene", "biolink:Protein"}
+    )
+    qgraph = copy.deepcopy(QUERY["message"]["query_graph"])
+    if constraints is not None:
+        qgraph["paths"]["p0"]["constraints"] = constraints
+
+    _, _, categories = pf_worker.parse_query_graph(qgraph)
+
+    assert pf_worker.categories_to_keep(categories) == expected
 
 
 @pytest.mark.parametrize(
@@ -332,6 +330,109 @@ def test_unanswerable_query_graph_raises(mocker, qgraph, expected):
     save.assert_not_called()
 
 
+def test_paths_are_searched_between_preferred_ids(mocker):
+    """Retriever and the data files know a node by its preferred id only, with
+    drug and chemical ids conflated."""
+    synonymizer = "shepherd_utils.arax.NodeSynonymizer.node_synonymizer.NodeSynonymizer"
+    init = mocker.patch(f"{synonymizer}.__init__", return_value=None)
+    mocker.patch(
+        f"{synonymizer}.get_canonical_curies",
+        return_value={"CHEBI:31690": {"preferred_curie": "CHEBI:45783"}, "X:1": None},
+    )
+    mocker.patch.object(pf_worker, "get_blocked_list", return_value=(set(), set()))
+    mocker.patch.object(pf_worker, "get_descendants", return_value=[])
+    pathfinder = mocker.patch.object(pf_worker, "Pathfinder").return_value
+    pathfinder.get_paths.return_value = (None, {}, {})
+
+    pf_worker.execute_pathfinding(
+        ["CHEBI:31690", "X:1"], ["n0", "n1"], ["biolink:Protein"], mocker.Mock()
+    )
+
+    assert pathfinder.get_paths.call_args.args[:4] == (
+        "CHEBI:45783",
+        "X:1",
+        "n0",
+        "n1",
+    )
+    init.assert_called_once_with(drug_chemical_conflate=True)
+
+    # GitHub, where the synonymizer gets the Biolink model, does not answer
+    mocker.patch(f"{synonymizer}.__init__", side_effect=RuntimeError("no BMT"))
+    pf_worker.execute_pathfinding(
+        ["CHEBI:31690", "X:1"], ["n0", "n1"], ["biolink:Protein"], mocker.Mock()
+    )
+    assert pathfinder.get_paths.call_args.args[:2] == ("CHEBI:31690", "X:1")
+
+
+@pytest.mark.parametrize(
+    "setting, parameter, searched_id, logged_mode",
+    [
+        ("on", None, "CHEBI:45783", None),
+        ("off", None, "CHEBI:31690", "off"),
+        ("on", "off", "CHEBI:31690", "off"),
+        ("off", "on", "CHEBI:45783", None),
+        # The two ids are the query's own, so query_nodes asks for them
+        ("on", "query_nodes", "CHEBI:45783", "query_nodes"),
+        ("on", "compare", "CHEBI:45783", "compare"),
+        ("off", "nonsense", "CHEBI:31690", "off"),
+        ("nonsense", None, "CHEBI:45783", None),
+    ],
+)
+def test_the_search_follows_the_node_normalization_mode(
+    mocker, setting, parameter, searched_id, logged_mode
+):
+    mocker.patch.object(pf_worker.settings, "arax_node_normalization", setting)
+    query = copy.deepcopy(QUERY)
+    query["message"]["query_graph"]["nodes"]["n0"]["ids"] = ["CHEBI:31690"]
+    if parameter:
+        query["parameters"] = {"arax_node_normalization": parameter}
+    _patch_query(mocker, query)
+    ask = mocker.patch.object(
+        pf_worker.NodeSynonymizer,
+        "_call_normalizer_api_uncompared",
+        return_value={
+            "CHEBI:31690": {
+                "id": {"identifier": "CHEBI:45783", "label": "imatinib"},
+                "type": ["biolink:SmallMolecule"],
+            },
+            "CHEBI:15365": None,
+        },
+    )
+    mocker.patch.object(pf_worker, "get_blocked_list", return_value=(set(), set()))
+    mocker.patch.object(pf_worker, "get_descendants", return_value=[])
+    pathfinder = mocker.patch.object(pf_worker, "Pathfinder").return_value
+    pathfinder.get_paths.return_value = (None, {}, {})
+    mocker.patch.object(pf_worker, "rehydrate", return_value=({}, {}))
+    mocker.patch.object(pf_worker, "save_response_sync")
+
+    logs = pf_worker.arax_pathfinder_task("query-7", "resp-7", {}, logging.INFO)
+
+    assert pathfinder.get_paths.call_args.args[:2] == (searched_id, "CHEBI:15365")
+    assert ask.called is (searched_id == "CHEBI:45783")
+    reports = [
+        json.loads(entry["message"].partition(": ")[2])
+        for entry in logs
+        if entry.get("code") == "NodeNormalizationComparison"
+    ]
+    assert [report["mode"] for report in reports] == [logged_mode] * bool(logged_mode)
+
+
+def test_two_ids_of_one_node_are_an_error(mocker):
+    synonymizer = "shepherd_utils.arax.NodeSynonymizer.node_synonymizer.NodeSynonymizer"
+    mocker.patch(f"{synonymizer}.__init__", return_value=None)
+    mocker.patch(
+        f"{synonymizer}.get_canonical_curies",
+        return_value={
+            "CHEBI:4672": {"preferred_curie": "CHEBI:59809"},
+            "CHEBI:59809": {"preferred_curie": "CHEBI:59809"},
+        },
+    )
+    with pytest.raises(ValueError, match="Both pinned nodes are CHEBI:59809"):
+        pf_worker.execute_pathfinding(
+            ["CHEBI:4672", "CHEBI:59809"], ["n0", "n1"], ["biolink:Gene"], mocker.Mock()
+        )
+
+
 def test_search_failure_propagates_instead_of_saving_error_blob(mocker):
     """A failed search raises rather than persisting a non-TRAPI error blob.
 
@@ -350,6 +451,28 @@ def test_search_failure_propagates_instead_of_saving_error_blob(mocker):
         pf_worker.arax_pathfinder_task("query-4", "resp-4", {}, logging.INFO)
 
     save.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "versions, kept",
+    [
+        ({"infores:dogpark-tier0": "1.0.2"}, {"infores:dogpark-tier0": "1.0.2"}),
+        (None, {}),
+        ("1.0.2", {}),
+    ],
+)
+def test_rehydrate_returns_the_graph_and_retrievers_data_versions(
+    mocker, versions, kept
+):
+    client = mocker.patch("workers.arax_pathfinder.worker.httpx.Client")
+    client.return_value.__enter__.return_value.post.return_value.json.return_value = {
+        "message": {"knowledge_graph": REHYDRATED_KG},
+        "data_release_versions": versions,
+    }
+    assert pf_worker.rehydrate({}, "http://retriever.test/rehydrate", logging) == (
+        REHYDRATED_KG,
+        kept,
+    )
 
 
 def test_rehydrate_failure_propagates(mocker):

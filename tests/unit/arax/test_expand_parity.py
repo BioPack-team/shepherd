@@ -59,6 +59,12 @@ EXPECTED_DIFFERENCES = {
     # See test_single_node_is_rejected
     "single_node": set(FIELDS),
 }
+# DEC-29b (upstream master 7efb2b457): a knowledge source in
+# constraints.attributes is refused; upstream 9485431 read it as an allow / deny
+# list. See test_knowledge_source_attribute_constraints_are_refused
+KNOWLEDGE_SOURCE_ATTRIBUTE_CASES = ("ks_denylist", "ks_allowlist_retriever")
+for _case in KNOWLEDGE_SOURCE_ATTRIBUTE_CASES:
+    EXPECTED_DIFFERENCES[_case] = set(FIELDS)
 # TRAPI 2.0 (H5 in trapi2_goldens.py): these cases bind a subclass child to a
 # qnode with several ids, and upstream learned which one it fulfils from
 # NodeBinding.query_id, which 2.0 removed. Without it ARAX keeps no parent for
@@ -215,7 +221,26 @@ def test_kp_list_leaves_every_other_kp_skipped(outputs):
     }
 
 
-@pytest.mark.parametrize("case", QUERY_ID_LOST["expand_parity"])
+@pytest.mark.parametrize("case", KNOWLEDGE_SOURCE_ATTRIBUTE_CASES)
+def test_knowledge_source_attribute_constraints_are_refused(outputs, case):
+    """DEC-29b (upstream master 7efb2b457): Expand names the TRAPI 2.0 place for
+    them and sends nothing."""
+    _, port = outputs
+    rec = port[case]
+    assert rec["exception"] is None
+    assert rec["status"] == "ERROR"
+    assert rec["error_code"] == "UnsupportedConstraint"
+    assert rec["requests"] == []
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        c
+        for c in QUERY_ID_LOST["expand_parity"]
+        if c not in KNOWLEDGE_SOURCE_ATTRIBUTE_CASES
+    ],
+)
 def test_subclass_parent_is_not_expressible_in_trapi2(outputs, case):
     """TRAPI 2.0 has no NodeBinding.query_id: a subclass child that Retriever
     bound to a qnode with several ids (in any of the case's queries) has no

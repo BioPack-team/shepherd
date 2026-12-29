@@ -1,7 +1,9 @@
 # ARAX port: upstream `trapi2.0` changes to port
 
 This is the list of upstream changes Shepherd's ARAX port needs to take to
-catch up with upstream's TRAPI 2.0 branch.
+catch up with upstream's TRAPI 2.0 branch. Sections 1 to 5 cover that branch.
+[Section 6](#6-second-sync-upstream-master-3d4ce77-to-419df9aaa) covers what upstream
+`master` added after it, up to `419df9aaa` (2026-12-15).
 
 - **Port baseline:** `RTXteam/RTX` `master` @ `9485431` (see `shepherd_utils/arax/README.md`).
 - **Target:** `RTXteam/RTX` `trapi2.0` @ `3d4ce77` (2026-11-16). It descends from
@@ -246,11 +248,11 @@ Status (2026-11-23):
 - **D1** done (DEC-25): `catrax-xcrg==1.0.1.dev2`. Its known bugs are BioPack-team/shepherd#273, #274, #275 and #276.
 - **D2** done (DEC-23).
 - **D3** done (DEC-22).
-- **D4** decided: keep `parameters.timeout` as the whole-query timeout. It's a UI issue (DEC-29a).
+- **D4** decided: keep `parameters.timeout` as the whole-query timeout. It's a UI issue (DEC-29a). Changed later for streamed queries, which is how the UI calls: there it is the per-KP timeout (DEC-40).
 - **Data (items 35-37 and 43-46)** done for the ARAX files (DEC-30). Item 35 is done in
   `infer_utilities` here and in `ARAX_infer` with items 31-35. Item 46 (the config rename) is done
   below. The pathfinder files (`curie_ngd`, tier0-info-for-overlay) move in a separate PR.
-- **D9** decided: read both sources (DEC-29b). **D10** decided: keep Shepherd's (DEC-29c). **D11** decided: keep the local offset; the heartbeat now has one (DEC-29d).
+- **D9** decided: read both sources (DEC-29b). Changed later: only `constraints.sources`, as upstream (item 64). **D10** decided: keep Shepherd's (DEC-29c). **D11** decided: keep the local offset; the heartbeat now has one (DEC-29d).
 - **D5** done (DEC-24).
 - **D6** done (DEC-26). A qnode `name` is still resolved (D-25).
 - **D7** done (DEC-27).
@@ -263,12 +265,11 @@ Status (2026-11-23):
   `test_connect_knodes_runs_upstream_trapi2_translation`). Item 8 reads `additional_properties` and
   the legacy `query_options` (merged, `additional_properties` wins), and the response still carries
   `query_options`. `bypass_cache` in Connect is item 22.
-- **Items 9-16** done (Expand; item 17 was DEC-27). Item 9 keeps DEC-29b: the allow/deny lists merge
-  `constraints.sources` and the knowledge-source attribute constraints, and only a DENY list removes
+- **Items 9-16** done (Expand; item 17 was DEC-27). Item 9: only a DENY list removes
   KPs. Item 12 reads `AgentTypeEnum` from BiolinkHelper's cached Biolink model YAML, as item 2 does;
   the request-body stripping is golden rule H19. Items 14-16 fix D-23 and D-30: six query-parity cases
   that crashed upstream @ 9485431 on support-graph edges without `qedge_keys` now run
-  (`wf_filter_kgraph_numeric` then stops at the ranker's D-20 `KeyError`), and Expand's log after an
+  (`wf_filter_kgraph_numeric` then stopped at the ranker's D-20 `KeyError`, until item 52), and Expand's log after an
   `exclude` qedge and the support graphs of pruned edges differ (expected differences, pinned by
   `test_filters_run_on_support_graph_edges`, `test_exclude_sweeps_orphan_nodes_and_support_graphs`
   and `test_only_reachable_support_graphs_are_kept`). New port-only Expand cases cover the 2.0-only
@@ -382,7 +383,9 @@ Keep Shepherd's version (no action):
 - pydantic and FastAPI plumbing (private-attribute renames, `model_construct`,
   routers, `request_context`, fork/rlimit);
 - OTel spans (#2923);
-- the background tasker and database manager (#2908);
+- the background tasker and database manager (#2908), except its logging change
+  (45442b20e): a failed KP-cache or meta-KG refresh is logged at ERROR with a
+  traceback;
 - MySQL/S3 tracker changes and the async tracker status mapping (DEC-15);
 - KG2, Plover and neo4j removal, and `kg2_mode` in KPSelector;
 - deleted dead code: DTD_querier, predict_drug_treats_disease, GraphSage, old
@@ -400,3 +403,80 @@ Keep Shepherd's version (no action):
 4. The data bump as one package: items 43-46 (with 35-37), then re-derive the goldens.
 5. API and UI: item 8, items 38-39, and D4.
 6. The DECIDE items, starting with D1 (xCRG) and D2 (single-node).
+
+## 6. Second sync: upstream `master`, `3d4ce77` to `419df9aaa`
+
+Upstream merged `trapi2.0` into `master`, so the target is `master` from now on.
+
+- **From:** `RTXteam/RTX` `3d4ce77` (2026-11-16), where sections 1 to 5 end.
+- **To:** `RTXteam/RTX` `master` @ `419df9aaa` (2026-12-15).
+- **Method:** as above: every hunk of the upstream files the port is based on, plus
+  `config_dbs.json`, `requirements.txt`, `openapi.yaml`, the API implementations and
+  upstream's tests, each checked against the port.
+
+The item numbers go on from section 2.
+
+### Ported (PORT and DATA)
+
+51. **`data_release_versions` from the KPs** (9e2320ff2). The versions Retriever and
+    xCRG report (e.g. `translator_kg`) are added to ARAX's own in the envelope, from
+    Expand, Connect and the cached Connect answers. ARAX's own schema and Biolink
+    version stay when xCRG reports none. Shepherd only: the `arax_pathfinder` worker adds
+    ARAX's and Retriever's too, as Connect does.
+52. **Results that bind a removed edge** (7efb2b457). Both rankers and the
+    ResultTransformer skip a bound edge that a `filter_kgraph_*` step took out of the
+    KG, where they raised `KeyError`. This fixes the second part of D-20 and shows D-31.
+53. **xDTD node attributes and multi-value qualifiers** (d0a24d017, #2964). xDTD's
+    nodes carry their attributes (`description`, `xref`, `synonym`, ...), and a
+    qualifier with several values becomes several qualifiers.
+54. **`MANY` and `ALL` set queries** (7efb2b457) are an `UnsupportedSetInterpretation`
+    error, 400 (DEC-38).
+55. **Workflows** (7efb2b457). A workflow the translator rejects keeps the translator's
+    own error code; a null `operations` beside a workflow counts as an absent one; the
+    Response repeats the workflow. `overlay_connect_knodes` counts an empty
+    `categories` list as none.
+56. **Expand's settings** (7efb2b457) are kept on `response.expand_settings`, so a query
+    with only ARAXi operations no longer loses `kp_timeout`, `prune_threshold` and
+    `return_minimal_metadata`.
+57. **`parameters.timeout` as `kp_timeout`** (7efb2b457), only for a `stream_progress`
+    query (DEC-40).
+58. **Meta-KG** (7efb2b457). `treats` and `ameliorates` edges also list the
+    `knowledge_type` `inferred`.
+59. **`ARAXResponse.merge`** (7efb2b457) adds each log entry once.
+60. **catrax-xcrg** 1.0.1.dev2 → 1.1.0 (11f7383af, 52476539a; DEC-25). It needs
+    `opentelemetry-api>=1.45`, so Shepherd's OpenTelemetry pins moved to 1.45.0 /
+    0.66b0. This fixes BioPack-team/shepherd#273.
+61. **reasoner-validator** 7.1.3 → 7.1.4 (bae114bb2; DEC-33), which validates against
+    TRAPI 2.0.0-beta3.
+62. **ExplainableDTD** v1.0 → v1.1 (f356e6bb2, #2963), and the default download host is
+    ARAX's public S3 bucket. The schema is unchanged. COHD is not in the bucket.
+63. **Upstream's tests**: three new messenger tests (98 offline upstream tests now), and
+    `constraints.sources` instead of `knowledge_source` attribute constraints in
+    `test_ARAX_expand.py`.
+64. **Knowledge sources in `constraints.attributes`** (7efb2b457). `knowledge_source`,
+    `primary_knowledge_source` and `aggregator_knowledge_source` are an
+    `UnsupportedConstraint` error, 400, with a hint to use `constraints.sources`
+    (DEC-29b). The port kept reading them at first, but Retriever refuses them, so it
+    gave nothing for that edge: a lookup ended as a success with 0 results, a "what
+    treats" query had only xDTD's predictions, and an optional or excluded edge was
+    ignored.
+
+No golden changes. What differs from the goldens (recorded from `9485431`) is listed in
+`test_query_parity.py`, `test_aux_parity.py` and `test_expand_parity.py`, each with a
+test of the new behavior: items 52, 54, 55, 58 and 64.
+
+### Already there
+
+- `add_qpath` on a QG without paths, and `additional_properties: null` (7efb2b457).
+- Logs in time order (7efb2b457): Shepherd's log store sorts them when it delivers them.
+- `not` on attribute constraints (7efb2b457): pydantic broke it upstream; the port has
+  its own models.
+- `Response.schema_version`, which TRAPI 2.0.0-beta3 requires (6b234e9d2): Shepherd adds
+  it to every Response.
+
+### Not applicable
+
+- the forked `/asyncquery` child (DEC-15), ARAX's response URL and its S3 buckets (DEC-3);
+- the SmartAPI Retriever-CI hack, which the port never took;
+- FastAPI, the generated pydantic models and their "one of" wrappers (DEC-20);
+- the deployment changes (9d896fa5f).

@@ -11,8 +11,10 @@ stopped it.
 import asyncio
 import gc
 import logging
+import time
 
 from shepherd_utils import shared
+from shepherd_utils.config import settings
 
 
 class _Limiter:
@@ -131,3 +133,37 @@ async def test_a_polling_error_is_logged_and_polling_resumes(monkeypatch):
 
     assert len(calls) == 2
     assert handled == ["0-0"]
+
+
+async def test_the_broker_clock_starts_once_with_the_polling(monkeypatch):
+    """The hour a worker spent on its downloads is not a broker outage, but an
+    outage still counts after an error restarted the polling."""
+    an_hour_ago = time.monotonic() - 3600
+    monkeypatch.setattr(settings, "broker_unhealthy_exit_sec", 300.0)
+    monkeypatch.setattr(shared.broker_health, "_last_success", an_hour_ago)
+    events = []
+    monkeypatch.setattr(shared, "_hard_exit", lambda code: events.append("exit"))
+
+    async def _get_tasks(stream, group, consumer, limit):
+        events.append("poll")
+        shared._exit_if_broker_wedged(stream, logging.getLogger("t"))
+        if events.count("poll") == 1:
+            shared.broker_health._last_success = an_hour_ago
+            raise ConnectionError("redis went away")
+        await asyncio.Event().wait()
+        yield
+
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(shared, "get_tasks", _get_tasks)
+    monkeypatch.setattr(shared.asyncio, "sleep", lambda delay: real_sleep(0))
+
+    async def handler(*args):
+        pass
+
+    loop_task = asyncio.create_task(shared.run_poll_loop("s", "g", "c", 1, handler))
+    for _ in range(50):
+        await real_sleep(0)
+    loop_task.cancel()
+    await asyncio.wait_for(loop_task, timeout=2)
+
+    assert events == ["poll", "poll", "exit"]

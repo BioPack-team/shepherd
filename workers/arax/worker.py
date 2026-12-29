@@ -44,6 +44,7 @@ from opentelemetry.propagate import extract, inject
 from opentelemetry.trace import Status, StatusCode, get_current_span
 
 from shepherd_utils import arax_normalization
+from shepherd_utils.arax.util import PATHFINDER_SQLITE_READERS, use_read_only_sqlite
 from shepherd_utils.arax_progress import finish_progress, push_progress
 from shepherd_utils.arax_tracing import instrument_arax
 from shepherd_utils.config import settings
@@ -82,14 +83,18 @@ CONSUMER = str(uuid.uuid4())[:8]
 TASK_LIMIT = 10
 tracer = setup_tracer(STREAM)
 LOGGER = get_worker_logger(STREAM)
+# connect(action=connect_nodes) runs catrax-pathfinder, which searches in child processes
+# of the pool child. Those start as new processes and load only this file, not the ARAX
+# library, so the read-only open that ARAX_connect.py sets up has to be set up here too.
+use_read_only_sqlite(*PATHFINDER_SQLITE_READERS)
 # The data files ARAX's actions read (DEC-6). curie_ngd and the tier0 overlay
 # sqlite (FET, Connect) are the pathfinder's, fetched by
-# ensure_arax_pathfinder_dbs; autocomplete is only used by the UI API.
+# ensure_arax_pathfinder_dbs; autocomplete is only used by the UI API. COHD is
+# only read by overlay_clinical_info, so the worker starts without it.
 ARAX_WORKER_DBS = (
     ARAX_CURIE_TO_PMIDS,
     ARAX_EXPLAINABLE_DTD,
     ARAX_FDA_APPROVED_DRUGS,
-    ARAX_COHD,
 )
 # This process's pool-child setup (done once, by the warmup or the first task)
 # and the number of tasks it has run
@@ -218,16 +223,6 @@ def run_arax_stream(query: dict, response_id: str) -> tuple[dict, int]:
         if last is not None:
             push_progress(response_id, last)
         last = line
-    if last is None:
-        # ARAX's stream checks whether the query thread is already done before
-        # its loop, so a query that finishes first (an input error, say)
-        # streams nothing at all, not even the envelope. The query did run;
-        # its envelope is the response, finished as the stream would have.
-        response = araxq.response
-        response.status = response.status.replace("DONE,", "")
-        if response.envelope.status == "OK":
-            response.envelope.status = "Success"
-        return response.envelope.to_dict(), getattr(response, "http_status", 200)
     envelope = json.loads(last)
     return envelope, getattr(araxq.response, "http_status", 200)
 
@@ -817,8 +812,9 @@ async def process_task(task, parent_ctx, logger: logging.Logger, limiter, loop, 
 def warm_biolink_cache(logger: logging.Logger) -> None:
     """Build ARAX's Biolink lookup map before the first query does.
 
-    BiolinkHelper caches the map in ``arax_biolink_cache_path()`` (on the
-    mounted ``arax_dbs`` volume by default, so it survives restarts)
+    BiolinkHelper caches the map in ``arax_biolink_cache_path()`` (under
+    ``arax_cache_path()``: the mounted ``arax_dbs`` volume unless
+    ``ARAX_CACHE_DIR`` is set, so by default it survives restarts)
     (downloading the Biolink model YAML on a cold cache) and builds it on first
     use, which otherwise lands on the first query after each container start.
     The pool children read the same cached files. A failure only logs: the
@@ -865,7 +861,7 @@ def refresh_kp_cache_once(logger: logging.Logger) -> bool:
     try:
         KPQueryCacher().refresh_cache()
     except Exception as e:
-        logger.warning(f"KP cache refresh failed: {type(e).__name__}: {e}")
+        logger.error(f"KP cache refresh failed: {type(e).__name__}: {e}", exc_info=True)
     finally:
         if db.get(KP_CACHE_REFRESH_LOCK_KEY) == token.encode():
             db.delete(KP_CACHE_REFRESH_LOCK_KEY)
@@ -883,7 +879,9 @@ async def kp_cache_refresh_loop(loop, logger: logging.Logger) -> None:
         try:
             await loop.run_in_executor(None, refresh_kp_cache_once, logger)
         except Exception as e:
-            logger.warning(f"KP cache refresh failed: {type(e).__name__}: {e}")
+            logger.error(
+                f"KP cache refresh failed: {type(e).__name__}: {e}", exc_info=True
+            )
         await asyncio.sleep(max(1.0, interval - (time.monotonic() - started)))
 
 
@@ -898,6 +896,11 @@ async def poll_for_tasks():
     ensure_arax_pathfinder_dbs(LOGGER)
     if settings.arax_internal_default:
         ensure_arax_dbs(ARAX_WORKER_DBS, LOGGER)
+        try:
+            ensure_arax_dbs((ARAX_COHD,), LOGGER)
+        # OSError: a volume mounted read-only, or no space left for the download
+        except (OSError, RuntimeError) as e:
+            LOGGER.error(f"No COHD file, so overlay_clinical_info will fail: {e}")
     else:
         LOGGER.info(
             "ARAX_INTERNAL_DEFAULT is false; skipping the in-process ARAX data "

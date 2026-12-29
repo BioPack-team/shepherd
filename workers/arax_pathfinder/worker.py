@@ -14,8 +14,11 @@ from opentelemetry import context as otel_context
 from pathfinder.Pathfinder import Pathfinder
 from pathfinder.telemetry import child_bootstrap, flush_child, inject_context
 
+from shepherd_utils.arax.util import PATHFINDER_SQLITE_READERS, use_read_only_sqlite
 from shepherd_utils.config import settings
 from shepherd_utils.cpu import resolve_pool_workers
+from shepherd_utils.arax.NodeSynonymizer.node_synonymizer import NodeSynonymizer
+from shepherd_utils import arax_normalization
 from shepherd_utils.data_download import (
     arax_blocked_list_path,
     arax_pathfinder_sqlite_paths,
@@ -47,6 +50,12 @@ CONSUMER = str(uuid.uuid4())[:8]
 TASK_LIMIT = 10
 tracer = setup_tracer(STREAM)
 LOGGER = get_worker_logger(STREAM)
+
+# The sqlite databases may sit on a read-only volume shared between pods, which
+# pathfinder's own sqlite3.connect() can't open when they're in WAL mode. Module
+# level, because every spawned pool child and every child of pathfinder's own
+# search pool starts as a new process and imports this module again.
+use_read_only_sqlite(*PATHFINDER_SQLITE_READERS)
 
 # pathfinder.telemetry.child_bootstrap() (run inside the process-pool child, and
 # again inside pathfinder's own nested BFS-leg pool) reads this raw env var
@@ -114,7 +123,8 @@ def get_descendants(category: str):
 
 
 def rehydrate(kg, rehydrate_url, logger):
-    """POST the knowledge graph to the retriever and return the rehydrated one.
+    """POST the knowledge graph to the retriever. Returns the rehydrated one and
+    the ``data_release_versions`` of the retriever's answer.
 
     Synchronous because it runs inside the process-pool child alongside the
     pathfinding, so the (potentially very large) knowledge graph never has to
@@ -131,7 +141,11 @@ def rehydrate(kg, rehydrate_url, logger):
         with httpx.Client(timeout=REHYDRATE_TIMEOUT_SEC) as client:
             res = client.post(rehydrate_url, headers=headers, json=payload)
         res.raise_for_status()
-        return res.json()["message"]["knowledge_graph"]
+        answer = res.json()
+        versions = answer.get("data_release_versions")
+        return answer["message"]["knowledge_graph"], (
+            versions if isinstance(versions, dict) else {}
+        )
 
     except httpx.HTTPStatusError as http_err:
         logger.error(f"HTTP error occurred: {http_err}")
@@ -174,7 +188,7 @@ def parse_query_graph(qgraph):
     if len(set(pinned_node_ids)) != 2:
         raise ValueError("Pathfinder queries require two pinned nodes.")
 
-    intermediate_categories = ["biolink:NamedThing"]
+    intermediate_categories = []
     path_key = next(iter(qgraph["paths"].keys()))
     qpath = qgraph["paths"][path_key]
     constraints = qpath.get("constraints", None) or []
@@ -194,9 +208,41 @@ def parse_query_graph(qgraph):
     return pinned_node_keys, pinned_node_ids, intermediate_categories
 
 
+def categories_to_keep(intermediate_categories):
+    """The categories pathfinder filters the paths by. An empty set keeps every path.
+
+    It has to be empty when the query names no category, as in ARAX's connect_nodes.
+    biolink:NamedThing and its descendants do not mean "any node" here: pathfinder's
+    filter drops every path of one or two edges, whatever the categories are.
+    """
+    if not intermediate_categories:
+        return set()
+    return get_descendants(intermediate_categories[0])
+
+
 def execute_pathfinding(
     pinned_node_ids, pinned_node_keys, intermediate_categories, logger
 ):
+    # As ARAX's connect_nodes does: Retriever and the data files know a node by its
+    # preferred id only. An id the Node Normalizer doesn't know is searched as it came.
+    try:
+        canonical = NodeSynonymizer(drug_chemical_conflate=True).get_canonical_curies(
+            pinned_node_ids
+        )
+    except RuntimeError as e:
+        # It loads the Biolink model from GitHub, which this worker doesn't need otherwise
+        logger.warning(f"Searching the ids as they came: {e}")
+        canonical = {}
+    pinned_node_ids = [
+        canonical[curie]["preferred_curie"] if canonical.get(curie) else curie
+        for curie in pinned_node_ids
+    ]
+    if pinned_node_ids[0] == pinned_node_ids[1]:
+        raise ValueError(
+            f"Both pinned nodes are {pinned_node_ids[0]}. "
+            "Pathfinder queries require two different ones."
+        )
+
     blocked_curies, blocked_synonyms = get_blocked_list(logger)
 
     curie_ngd_path, node_degree_path = arax_pathfinder_sqlite_paths()
@@ -210,7 +256,7 @@ def execute_pathfinding(
         settings.server_maturity,
     )
 
-    descendants = get_descendants(intermediate_categories[0])
+    descendants = categories_to_keep(intermediate_categories)
 
     start = time.perf_counter()
     logger.info("Starting pathfinder.get_paths()")
@@ -343,15 +389,26 @@ def _arax_pathfinder_task(
         )
 
     try:
-        result, aux_graphs, knowledge_graph = execute_pathfinding(
-            pinned_node_ids,
-            pinned_node_keys,
-            intermediate_categories,
-            logger,
-        )
+        with arax_normalization.query_mode(message):
+            result, aux_graphs, knowledge_graph = execute_pathfinding(
+                pinned_node_ids,
+                pinned_node_keys,
+                intermediate_categories,
+                logger,
+            )
+            normalization = arax_normalization.report()
+        # None in mode "on". Kept with the answer, as the arax worker does (DEC-34)
+        if normalization is not None:
+            logger.info(
+                {
+                    "code": arax_normalization.LOG_CODE,
+                    "message": f"Node normalization {normalization['mode']}: "
+                    f"{json.dumps(normalization, sort_keys=True)}",
+                }
+            )
         with tracer.start_as_current_span("arax_pathfinder.rehydrate"):
             logger.info("Rehydrating knowledge graph with retriever")
-            knowledge_graph = rehydrate(
+            knowledge_graph, retriever_versions = rehydrate(
                 knowledge_graph, settings.kg_rehydrate_url, logger
             )
     except Exception as e:
@@ -378,6 +435,12 @@ def _arax_pathfinder_task(
         else:
             message["message"].pop("auxiliary_graphs", None)
         message["message"]["results"] = res
+        # As ARAX's connect does: the release of the databases it read (this
+        # worker's have their own setting) and Retriever's
+        message["data_release_versions"] = {
+            "infores:arax": settings.arax_pathfinder_tier_version,
+            **retriever_versions,
+        }
 
         message = add_shepherd_arax_to_edge_sources(message)
 

@@ -45,6 +45,20 @@ def outputs(tmp_path_factory):
     return upstream, port
 
 
+def _with_inferred_treats(value):
+    """Upstream master (7efb2b457): treats edges also list "inferred", which
+    ARAX answers with xDTD; upstream 9485431's goldens have only "lookup"."""
+    if isinstance(value, list):
+        return [_with_inferred_treats(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    value = {key: _with_inferred_treats(item) for key, item in value.items()}
+    if value.get("predicate") == "biolink:treats":
+        assert value["knowledge_types"] == ["lookup"]
+        value["knowledge_types"] = ["lookup", "inferred"]
+    return value
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -57,8 +71,30 @@ def outputs(tmp_path_factory):
 )
 def test_meta_kg_matches_upstream(outputs, case):
     upstream, port = outputs
-    diff = _first_diff(upstream["meta_kg"][case], port["meta_kg"][case], case)
+    want = _with_inferred_treats(upstream["meta_kg"][case])
+    diff = _first_diff(want, port["meta_kg"][case], case)
     assert diff is None, f"differs from upstream ARAX at {diff}"
+
+
+@pytest.mark.parametrize(
+    "edge, knowledge_types",
+    [
+        ({"predicate": "biolink:treats"}, ["lookup", "inferred"]),
+        ({"predicate": "biolink:ameliorates"}, ["lookup", "inferred"]),
+        ({"predicate": "biolink:affects"}, ["lookup"]),
+        (
+            {"predicate": "biolink:treats", "knowledge_types": ["inferred"]},
+            ["inferred"],
+        ),
+    ],
+)
+def test_meta_kg_lists_the_inferred_queries_arax_answers(edge, knowledge_types):
+    from shepherd_utils.arax.KnowledgeSources.knowledge_source_metadata import (
+        KnowledgeSourceMetadata,
+    )
+
+    meta_kg = KnowledgeSourceMetadata()._add_reasoner_api_info({"edges": [edge]})
+    assert meta_kg["edges"][0]["knowledge_types"] == knowledge_types
 
 
 def test_autocomplete_matches_upstream(outputs):

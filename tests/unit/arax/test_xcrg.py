@@ -128,7 +128,7 @@ def _context(config=None):
 
 @pytest.mark.xfail(
     strict=True,
-    reason="BioPack-team/shepherd#274: catrax-xcrg 1.0.1.dev2 sends no "
+    reason="BioPack-team/shepherd#274: catrax-xcrg 1.1.0 sends no "
     "parameters.tiers / parameters.timeout to Retriever",
 )
 def test_retriever_lookups_carry_tiers_and_timeout():
@@ -159,13 +159,9 @@ def test_retriever_lookups_carry_tiers_and_timeout():
         "manual_validation_of_automated_agent",
     ],
 )
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason="BioPack-team/shepherd#273: catrax-xcrg 1.0.1.dev2's ranker raises "
-    "on a Biolink agent_type it has no weight for",
-)
 def test_ranker_scores_every_biolink_agent_type(agent_type):
+    """BioPack-team/shepherd#273: catrax-xcrg 1.0.1.dev2's ranker had no weight
+    for these agent types and raised."""
     ranker = ranking.Custom_Ranker()
     statement = ranking.Qualified_Statement(
         num_publications=0,

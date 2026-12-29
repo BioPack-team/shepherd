@@ -29,6 +29,7 @@ from starlette.responses import HTMLResponse
 from shepherd_server.base_routes import (
     BODY_READ_TIMEOUT_CODE,
     CLIENT_CLOSED_REQUEST_CODE,
+    DEFAULT_SYNC_TIMEOUT,
     QUERY_BODY_ERROR_CODE,
     QUERY_ERROR_CODE,
     QUERY_INVALID_CODE,
@@ -51,6 +52,7 @@ from shepherd_server.base_routes import (
     query_timeout,
     run_async_query,
     run_query,
+    trapi_response_url,
     wait_for_query,
 )
 from shepherd_server.aras import arax_status
@@ -58,11 +60,17 @@ from shepherd_server.openapi import set_open_api_schema
 from shepherd_utils import completion
 from shepherd_utils.arax_progress import is_done, read_progress
 from shepherd_utils.config import settings
+from shepherd_utils.data_download import arax_cache_path
 from shepherd_utils.process_pool import ProcessPoolManager
 from shepherd_utils.db import get_logs, get_message, get_query_state
-from shepherd_utils.trapi import TRAPIRequestError, finalize_response, validate_query
+from shepherd_utils.trapi import (
+    TRAPIRequestError,
+    finalize_response,
+    query_parameters,
+    validate_query,
+)
 
-ARAX = FastAPI(title="Shepherd ARAX")
+ARAX = FastAPI(title="Shepherd ARAX", telemetry={"tracing": False})
 
 # How often the streaming endpoint looks for new progress lines (ARAX's own
 # stream loop sleeps 0.2 s between checks)
@@ -92,8 +100,34 @@ def _heartbeat_line() -> str:
     )
 
 
-def _error_line(description: str, status: str = "ERROR") -> str:
-    return json.dumps({"status": status, "description": description}) + "\n"
+# ARAX's UI (postQuery_ARAX in rtx.js) reads an answer of /query in pieces, cut
+# at every "}" that ends a line. The piece with `logs` is the answer, and a piece
+# with `detail` is an error. If it gets neither, it shows only a SyntaxError. The
+# two functions below end a query without its response in a form the UI can show.
+
+
+# The last line of a stream: a TRAPI Response that says why there is no answer.
+def _error_line(query: dict, description: str, status: str = "ERROR") -> str:
+    log_entry = {
+        "timestamp": datetime.now().astimezone().isoformat(),
+        "level": "ERROR",
+        "code": status,
+        "message": description,
+    }
+    response = {"status": status, "description": description}
+    return json.dumps(finalize_response(response, query, [log_entry])) + "\n"
+
+
+# The answer to a query that was refused, or that failed before its stream began.
+def _error_response(
+    status_code: int, description: str, status: str = "ERROR"
+) -> Response:
+    body = {"status": status, "description": description, "detail": description}
+    return Response(
+        content=json.dumps(body) + "\n",
+        status_code=status_code,
+        media_type="application/json",
+    )
 
 
 def is_arax_envelope(response: dict) -> bool:
@@ -159,18 +193,29 @@ async def arax_final_response(
     ``http_status``, and is answered with it, as ARAX's ``/query`` does.
     Anything else (an error response the worker wrote because ARAX could not
     answer, or a pathfinder query's response) is finished the way Shepherd's
-    generic ``/query`` does it.
+    generic ``/query`` does it. The ``arax.pathfinder`` worker's response says
+    nothing about how it went, and ARAX's UI shows an answer as an error unless
+    its ``status`` is "OK" or "Success", so a finished one also gets the
+    ``status``, ``description`` and ``id`` of ARAX's own envelope.
     """
     response_id = query_state[7]
     status = query_state[10]
-    response = await get_message(response_id, logger)
-    if response is None:
+    try:
+        response = await get_message(response_id, logger)
+    except KeyError:
         return None, QUERY_ERROR_CODE
     finalize_response(response, query, await get_logs(response_id, logger))
     if is_arax_envelope(response):
         return response, response.get("http_status", 200)
     apply_query_status(response, status, query_description(query_state))
-    return response, query_status_code(status)
+    status_code = query_status_code(status)
+    if status_code == 200:
+        response.setdefault("status", "Success")
+        response.setdefault("description", "Normal completion")
+        response.setdefault(
+            "id", trapi_response_url(ARATargetEnum.ARAX.value, response_id)
+        )
+    return response, status_code
 
 
 async def arax_sync_query(query: dict, request: Optional[Request] = None) -> Response:
@@ -178,10 +223,7 @@ async def arax_sync_query(query: dict, request: Optional[Request] = None) -> Res
     try:
         query_id, _, logger = await run_query(ARATargetEnum.ARAX, query)
     except QueryIntakeError as e:
-        return ORJSONResponse(
-            content={"status": "ERROR", "description": str(e)},
-            status_code=QUERY_UNAVAILABLE_CODE,
-        )
+        return _error_response(QUERY_UNAVAILABLE_CODE, str(e))
     timeout = query_timeout(query)
     logger.info(f"Query running with {timeout} second timeout.")
     try:
@@ -190,16 +232,10 @@ async def arax_sync_query(query: dict, request: Optional[Request] = None) -> Res
         return Response(status_code=CLIENT_CLOSED_REQUEST_CODE)
     if query_state is None:
         logger.error("Query timed out")
-        return ORJSONResponse(
-            content={"status": "TIMEOUT", "description": "Query timeout"},
-            status_code=QUERY_TIMEOUT_CODE,
-        )
+        return _error_response(QUERY_TIMEOUT_CODE, "Query timeout", status="TIMEOUT")
     response, status_code = await arax_final_response(query_state, logger, query)
     if response is None:
-        return ORJSONResponse(
-            content={"status": "ERROR", "description": "Unable to get response"},
-            status_code=QUERY_ERROR_CODE,
-        )
+        return _error_response(QUERY_ERROR_CODE, "Unable to get response")
     return ORJSONResponse(content=response, status_code=status_code)
 
 
@@ -268,7 +304,7 @@ async def _relay_progress(
                 continue
         if now > start + timeout:
             logger.error("Query timed out")
-            yield _error_line("Query timeout", status="TIMEOUT")
+            yield _error_line(query, "Query timeout", status="TIMEOUT")
             return
         if now - last_sent > STREAM_HEARTBEAT_SEC:
             last_sent = now
@@ -281,27 +317,35 @@ async def _relay_progress(
         query_id, logger, max(timeout - (time.time() - start), 1)
     )
     if query_state is None:
-        yield _error_line("Query timeout", status="TIMEOUT")
+        yield _error_line(query, "Query timeout", status="TIMEOUT")
         return
     response, _ = await arax_final_response(query_state, logger, query)
     if response is None:
-        yield _error_line("Unable to get response")
+        yield _error_line(query, "Unable to get response")
         return
     yield json.dumps(response, sort_keys=True, allow_nan=False) + "\n"
 
 
 async def arax_stream_query(query: dict) -> Response:
+    """ARAX's streaming ``/query`` (API-02).
+
+    ``parameters.timeout`` can only lengthen its wait past Shepherd's default,
+    as it does the worker's budget (``task_deadline.query_budget``): this is how
+    the ARAX UI calls, and the UI (as ARAX itself) means the time limit of each
+    KP request by it, which ARAX applies in Expand (DEC-40).
+    """
     try:
         query_id, response_id, logger = await run_query(ARATargetEnum.ARAX, query)
     except QueryIntakeError as e:
-        return ORJSONResponse(
-            content={"status": "ERROR", "description": str(e)},
-            status_code=QUERY_UNAVAILABLE_CODE,
-        )
+        return _error_response(QUERY_UNAVAILABLE_CODE, str(e))
     # ARAX streams with HTTP 200 whatever happens; the outcome is in the body
     return StreamingResponse(
         stream_query_progress(
-            query_id, response_id, logger, query_timeout(query), query
+            query_id,
+            response_id,
+            logger,
+            max(float(DEFAULT_SYNC_TIMEOUT), query_timeout(query)),
+            query,
         ),
         media_type="text/event-stream",
     )
@@ -312,25 +356,13 @@ async def sync_query(request: Request) -> Response:
     try:
         query = await parse_arax_query_body(request)
     except QueryBodyError as e:
-        return ORJSONResponse(
-            content={"status": "ERROR", "description": str(e)},
-            status_code=QUERY_BODY_ERROR_CODE,
-        )
+        return _error_response(QUERY_BODY_ERROR_CODE, str(e))
     except TRAPIRequestError as e:
-        return ORJSONResponse(
-            content={"status": "ERROR", "description": str(e)},
-            status_code=QUERY_INVALID_CODE,
-        )
+        return _error_response(QUERY_INVALID_CODE, str(e))
     except QueryBodyTooLarge as e:
-        return ORJSONResponse(
-            content={"status": "ERROR", "description": str(e)},
-            status_code=QUERY_TOO_LARGE_CODE,
-        )
+        return _error_response(QUERY_TOO_LARGE_CODE, str(e))
     except BodyReadTimeout as e:
-        return ORJSONResponse(
-            content={"status": "ERROR", "description": str(e)},
-            status_code=BODY_READ_TIMEOUT_CODE,
-        )
+        return _error_response(BODY_READ_TIMEOUT_CODE, str(e))
     if query.get("stream_progress", False):
         return await arax_stream_query(query)
     return await arax_sync_query(query, request)
@@ -416,14 +448,34 @@ def finish_stored_response(response_id: str, parameters: dict, logs: list):
     finished as a TRAPI 2.0 Response (``finalize_response``: versions, the
     query's ``parameters``, the query's logs) before ARAX validates and
     summarizes it, as it is when delivered.
+
+    A response that is gone from Redis is read from the archive finish_query
+    made, as the generic ``/response/{id}`` does. The archive has its own copy
+    of the query and the logs, because Redis has dropped those too.
     """
+    from shepherd_utils import response_archive
     from shepherd_utils.arax.ResponseCache import response_lookup
     from shepherd_utils.db import get_message_sync
 
     try:
         envelope = get_message_sync(response_id)
     except KeyError:
-        return response_lookup.not_found(response_id)
+        try:
+            archive = response_archive.load_archive_sync(response_id)
+        # BLE001 warns that catching every exception can hide bugs. Here the reason
+        # is logged and the caller gets a 404, as on the generic route
+        # (response_archive.load_archive). The store is a disk or S3 and a file in
+        # it can be damaged, so a list of exact errors would miss some and turn a
+        # dead link into a 500.
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger("shepherd.arax.response").error(
+                f"Could not read the archive of {response_id}: {e}"
+            )
+            archive = None
+        if archive is None:
+            return response_lookup.not_found(response_id)
+        envelope = orjson.loads(archive.response)
+        parameters, logs = dict(query_parameters(archive.query)), archive.logs
     if not isinstance(envelope, dict) or "message" not in envelope:
         return response_lookup.not_found(response_id)
     finalize_response(envelope, {"parameters": parameters}, logs)
@@ -440,6 +492,21 @@ async def _load_stored_response(response_id: str):
     return await _run_in_pool(finish_stored_response, response_id, parameters, logs)
 
 
+async def _is_ars_message(message_id: str) -> bool:
+    """``get_response``'s ``is_ars_id``: Shepherd's ARS keeps its payloads in
+    the same store as Shepherd's responses, under the ARS PK (a UUID, like
+    Shepherd's response ids), so its registry tells which one an id is."""
+    import uuid
+
+    from shepherd_utils.ars import db as ars_db
+
+    try:
+        uuid.UUID(message_id)
+    except ValueError:
+        return False
+    return await ars_db.get_message_row(message_id) is not None
+
+
 @ARAX.get("/response/{response_id}")
 async def get_response(response_id: str) -> Response:
     """A stored response: Shepherd's, or an ARS message from Shepherd's ARS (API-07)."""
@@ -452,6 +519,7 @@ async def get_response(response_id: str) -> Response:
         ars_host=ars_host(),
         run=_run_in_pool,
         load_local=_load_stored_response,
+        is_ars_id=_is_ars_message,
     )
     return _arax_json(result)
 
@@ -545,17 +613,40 @@ def _normalizer_results(entities):
     return NodeSynonymizer().get_normalizer_results(entities)
 
 
+# ARAX's answer to an /entity request with nothing to look up (entity_api_impl)
+def _entity_bad_request(detail: str) -> Response:
+    return JSONResponse(
+        status_code=400,
+        media_type="application/problem+json",
+        content={
+            "type": "about:blank",
+            "title": "Bad Request",
+            "status": 400,
+            "detail": detail,
+        },
+    )
+
+
 @ARAX.get("/entity")
 async def get_entity(request: Request) -> Response:
     """ARAX's entity_controller.get_entity: q may be repeated."""
     q = request.query_params.getlist("q")
+    if not q:
+        return _entity_bad_request("Required query parameter q is missing")
     return _arax_json(await asyncio.to_thread(_normalizer_results, q))
 
 
 @ARAX.post("/entity")
 async def post_entity(request: Request) -> Response:
     """ARAX's entity_controller.post_entity: the body goes to the synonymizer as is."""
-    body = await request.json()
+    try:
+        body = await request.json()
+    except ValueError:  # no body at all, or not JSON
+        body = None
+    if body is None:
+        return _entity_bad_request(
+            "A request body with the terms to look up is required"
+        )
     return _arax_json(await asyncio.to_thread(_normalizer_results, body))
 
 
@@ -624,7 +715,7 @@ def _nodes_like(word, limit, callback) -> str:
             # which the startup download would then take for the real thing
             if not os.path.exists(rtxcomplete.RTXConfig.autocomplete_path):
                 raise FileNotFoundError(rtxcomplete.RTXConfig.autocomplete_path)
-            os.makedirs(settings.arax_dbs_dir, exist_ok=True)
+            os.makedirs(arax_cache_path(), exist_ok=True)
             rtxcomplete.load()
             _autocomplete_loaded = True
         result = rtxcomplete.get_nodes_like(word, limit)
@@ -673,9 +764,12 @@ async def arax_background_tasks() -> None:
         log.error(f"Could not fetch the ARAX autocomplete database: {e}")
     while True:
         try:
-            await asyncio.to_thread(_refresh_meta_kg)
+            if not await asyncio.to_thread(_refresh_meta_kg):
+                # refresh_meta_kg printed why: Retriever gave no meta-KG and there
+                # is no backup, or it hit an error of its own
+                log.error("ARAX meta-KG refresh failed")
         except Exception as e:
-            log.error(f"ARAX meta-KG refresh failed: {e}")
+            log.error(f"ARAX meta-KG refresh failed: {e}", exc_info=True)
         await asyncio.sleep(META_KG_REFRESH_SEC)
 
 
@@ -695,4 +789,15 @@ async def custom_swagger_ui_html(req: Request) -> HTMLResponse:
     )
 
 
-set_open_api_schema(ARAX, infores="infores:shepherd-arax", subpath="/arax")
+set_open_api_schema(
+    ARAX,
+    infores="infores:shepherd-arax",
+    subpath="/arax",
+    # As ARAX's own document says. No multi-CURIE queries: MANY and ALL are
+    # rejected (DEC-38)
+    x_trapi={
+        "multicuriequery": False,
+        "asyncquery": True,
+        "pathfinderquery": True,
+    },
+)

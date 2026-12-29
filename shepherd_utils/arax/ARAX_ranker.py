@@ -11,6 +11,8 @@
 #   - from upstream trapi2.0 (b5d02852, #2904): row_data items are never None (2.0 forbids
 #     null); _make_row_data_item maps None to "" (upstream wraps it in ResultRowDataInner;
 #     the port's Result.row_data is a plain list)
+#   - from upstream master (7efb2b457): a bound edge that a KG filter removed from the KG is skipped
+#     when the edge confidences are averaged (was a KeyError, D-20)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import math
 import os
@@ -104,6 +106,8 @@ def _process_valid_edge_ids(valid_edge_id_info: dict[str, Dict], kg_edge_id_to_e
 
         same_edge_ids: dict[str, list[float]] = {}
         for edge_binding_id in edge_info['edge_binding'].ids:
+            if edge_binding_id not in kg_edge_id_to_edge:  # a KG filter (e.g. filter_kgraph_top_n) can remove edges results still bind
+                continue
             edge_id = edge_binding_id.split(':', 2)[-1]
             if edge_id not in same_edge_ids:
                 same_edge_ids[edge_id] = []

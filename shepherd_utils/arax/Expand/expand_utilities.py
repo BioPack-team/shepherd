@@ -1,13 +1,13 @@
 # Ported from RTXteam/RTX @ 9485431, code/ARAX/ARAXQuery/Expand/expand_utilities.py.
 # Changes from upstream:
 #   - import paths / sys.path hacks only
-#   - TRAPI 2.0: get_knowledge_source_constraints reads the qedge's attribute constraints from
-#     qedge.constraints.attributes, and also maps the new qedge.constraints.sources (ALLOW -> allowlist,
-#     DENY -> denylist) onto the same allowlist/denylist (primary_only is left to Retriever);
+#   - TRAPI 2.0: get_knowledge_source_constraints reads qedge.constraints.sources (ALLOW -> allowlist,
+#     DENY -> denylist; primary_only is left to Retriever), as upstream trapi2.0;
 #     get_required_portion_of_qg reads a query graph without 'edges' (optional in 2.0) as having none
 #   - from upstream trapi2.0 (2add4986): new get_support_graph_ids; convert_qg_organized_kg_to_standard_kg
 #     no longer lets an unbound node / edge overwrite a bound one (and gives the unbound ones empty
 #     qnode_keys / qedge_keys)
+#   - get_canonical_curies_list can ask for the drug-chemical conflated ids (for xCRG)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 # This file contains utilities/helper functions for general use within the Expand module
 import copy
@@ -391,10 +391,11 @@ def get_canonical_curies_dict(curie: Union[str, list[str]], log: ARAXResponse) -
             return {}
 
 
-def get_canonical_curies_list(curie: Union[str, list[str]], log: ARAXResponse) -> list[str]:
+def get_canonical_curies_list(curie: Union[str, list[str]], log: ARAXResponse,
+                              drug_chemical_conflate: bool = False) -> list[str]:
     curies = convert_to_list(curie)
     try:
-        synonymizer = NodeSynonymizer()
+        synonymizer = NodeSynonymizer(drug_chemical_conflate=drug_chemical_conflate)
         log.debug(f"Sending NodeSynonymizer.get_canonical_curies() a list of {len(curies)} curies")
         canonical_curies_dict = synonymizer.get_canonical_curies(curies)
         log.debug("Got response back from NodeSynonymizer")
@@ -777,29 +778,12 @@ def merge_two_dicts(dict_a: dict, dict_b: dict) -> dict:
 def get_knowledge_source_constraints(edge):
     allowlist = None
     denylist = set()
-    edge_constraints = edge.constraints
-    for constraint in (edge_constraints.attributes if edge_constraints else None) or []:
-        if constraint.id == "knowledge_source" or constraint.id == "aggregator_knowledge_source":
-            if constraint.operator != "==":
-                raise Exception("Given incompatible operator in edge knowledge_source constraint")
-            knowledge_sources = set(constraint.value)
-            # used because "constraint.not" is invalid syntax
-            negated = getattr(constraint,"_not",False)
-            if negated:
-                denylist |= knowledge_sources
-            else:
-                if allowlist is None:
-                    allowlist = set()
-                allowlist |= knowledge_sources
-    # TRAPI 2.0's own knowledge-source constraint
-    sources_constraint = edge_constraints.sources if edge_constraints else None
+    sources_constraint = edge.constraints.sources if edge.constraints else None
     if sources_constraint and sources_constraint.values:
         if sources_constraint.behavior == "DENY":
-            denylist |= set(sources_constraint.values)
+            denylist = set(sources_constraint.values)
         else:
-            if allowlist is None:
-                allowlist = set()
-            allowlist |= set(sources_constraint.values)
+            allowlist = set(sources_constraint.values)
     return allowlist, denylist
 
 

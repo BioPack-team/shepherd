@@ -33,8 +33,9 @@ results, and evidence of the feature it exercises (an NGD attribute on the
 edges, xDTD's inferred edges, path bindings, a cache hit, the stream's kill
 token, ...). Cases that hit a recorded upstream ARAX defect (D-* in
 docs/ARAX_PORT_BASELINE.md, reproduced by the port on purpose) are expected to
-fail: XFAIL when they do, XPASS when they don't (D-23 only fires when the KP's
-answer includes support-graph edges, so it can XPASS on a small answer).
+fail: XFAIL when they do, XPASS when they don't. A defect the port has fixed is
+only expected with --target arax (D-23 only fires when the KP's answer includes
+support-graph edges, so it can XPASS on a small answer).
 
 A local Retriever answers hops fed by more than 300 ids with a 422 unless its
 OPENAPI__X_TRAPI__BATCH_SIZE_LIMIT is raised; the run says so when it sees one.
@@ -494,18 +495,27 @@ case(
             "e2": {"subject": "n2", "object": "n3"},
         },
     ),
-    known_defect="D-30",
     timeout=900,
-    note="a large answer leaves support-graph edges to pruned nodes in the KG, and "
-    "the template's Fisher's exact test fails on them (D-30)",
+    arax={
+        "known_defect": "D-30",
+        "note": "a large answer leaves support-graph edges to pruned nodes in the KG, "
+        "and the template's Fisher's exact test fails on them (D-30, fixed in Shepherd)",
+    },
 )
 case(
     "lookup_single_node",
     "lookup",
     trapi({"n0": {"ids": [METFORMIN]}}),
-    note="TRAPI 2.0's one-node query graph (no edges); it goes to Retriever, where "
-    "upstream sends it to rtx-kg2 (DEC-4)",
-    arax={"min_results": 1, "note": "ARAX answers it from rtx-kg2"},
+    http=501,
+    status="MissingQEdgeAndQPath",
+    note="TRAPI 2.0's one-node query graph (no edges); rejected, because Retriever "
+    "needs an edge (DEC-23)",
+    arax={
+        "http": 200,
+        "status": "Success",
+        "min_results": 1,
+        "note": "ARAX answers it from rtx-kg2",
+    },
 )
 case(
     "lookup_kp_list_forwarded",
@@ -763,8 +773,14 @@ case(
         },
         {"e0": {"subject": "n0", "object": "n1"}},
     ),
-    note="accepted and sent to the KP, as in ARAX; Retriever does not support MANY "
-    "(x-trapi multicuriesquery: false), so 0 results is its answer",
+    http=400,
+    status="UnsupportedSetInterpretation",
+    note="rejected, because neither ARAX nor Retriever does set logic (DEC-38)",
+    arax={
+        "http": 200,
+        "status": "Success",
+        "note": "a TRAPI 1.6 ARAX sends it to the KP",
+    },
 )
 case(
     "all_set_interpretation_all",
@@ -781,8 +797,14 @@ case(
         },
         {"e0": {"subject": "n0", "object": "n1"}},
     ),
-    note="forwarded to the KP with member_ids, as in ARAX, which does no set logic itself; "
-    "Retriever does not support set queries, so 0 results is its answer (D-25)",
+    http=400,
+    status="UnsupportedSetInterpretation",
+    note="rejected, because neither ARAX nor Retriever does set logic (DEC-38)",
+    arax={
+        "http": 200,
+        "status": "Success",
+        "note": "a TRAPI 1.6 ARAX sends it to the KP with member_ids",
+    },
 )
 case(
     "attribute_constraint_fda_approved",
@@ -966,7 +988,7 @@ case(
             "resultify()",
         ]
     ),
-    known_defect="D-23",
+    arax={"known_defect": "D-23"},
 )
 case(
     "dsl_filter_results",
@@ -1178,7 +1200,7 @@ case(
         ONE_HOP_NODES,
         ONE_HOP_EDGES,
     ),
-    known_defect="D-23",
+    arax={"known_defect": "D-23"},
 )
 case(
     "wf_connect_knodes",

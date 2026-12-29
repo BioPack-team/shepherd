@@ -78,10 +78,6 @@ EXPECTED_DIFFERENCES = {
         "http_status",
         "requests",
     },
-    # DEC-9: no curie-prefix conversion before the KP query, so one fewer
-    # "NodeSynonymizer did not recognize" warning for an unknown id; the KP
-    # request itself is identical
-    "trapi_set_interpretation_all": {"logs"},
 }
 # TRAPI 2.0 (H5 in trapi2_goldens.py): a subclass child bound to a qnode with
 # several ids has no NodeBinding.query_id in 2.0, so ARAX records no parent
@@ -101,7 +97,25 @@ EXPECTED_DIFFERENCES["val_no_edges_or_paths"] = {
     "envelope",
     "logs",
 }
-# DEC-25: connect(action=xcrg) runs catrax-xcrg 1.0.1.dev2, not the xCRG
+# DEC-38: MANY and ALL set queries are rejected, as in upstream master
+# (7efb2b457); upstream 9485431 sent them to the KP. See
+# test_set_queries_are_rejected
+SET_QUERIES = (
+    "trapi_set_interpretation_all",
+    "trapi_set_interpretation_many_and_is_set",
+)
+for _case in SET_QUERIES:
+    EXPECTED_DIFFERENCES[_case] = set(FIELDS)
+# Upstream master (7efb2b457): a workflow operation ARAX doesn't have keeps the
+# translator's own error code, where upstream 9485431 reported UnhandledError
+# with a traceback. See test_a_rejected_workflow_keeps_the_translators_error
+EXPECTED_DIFFERENCES["workflow_unknown_op"] = {
+    "error_code",
+    "message",
+    "envelope",
+    "logs",
+}
+# DEC-25: connect(action=xcrg) runs catrax-xcrg 1.1.0, not the xCRG
 # upstream's goldens were recorded with: it ranks the same answers with its new
 # ranker, sends its TF batches concurrently and logs differently; see
 # test_xcrg_answers_are_upstreams_reranked
@@ -145,7 +159,7 @@ for _case in OPTIONAL_GROUP_PRUNE_CRASH:
     EXPECTED_DIFFERENCES[_case] = set(FIELDS) - {"requests"}
 # Cases that cannot pass on TRAPI 2.0 yet, as strict xfails
 XFAIL = {
-    "mvp2_xcrg_route": "BioPack-team/shepherd#276: catrax-xcrg 1.0.1.dev2 fails "
+    "mvp2_xcrg_route": "BioPack-team/shepherd#276: catrax-xcrg 1.1.0 fails "
     "on the NaN p_value in the mock Retriever's answer (strict JSON parse)",
 }
 
@@ -208,8 +222,38 @@ def test_query_matches_upstream(outputs, case):
             want, got = _sort_ids(want), _sort_ids(got)
         if field == "envelope":
             want, got = _sort_aux_graph_edges(want), _sort_aux_graph_edges(got)
+            # Only the port echoes the workflow (see
+            # test_the_response_echoes_the_workflow)
+            got = {k: v for k, v in got.items() if k != "workflow"} if got else got
         diff = _first_diff(want, got, field)
         assert diff is None, f"{case}: differs from upstream ARAX at {diff}"
+
+
+def test_the_response_echoes_the_workflow(outputs):
+    """Upstream master (7efb2b457): the Response repeats the workflow it ran;
+    upstream 9485431 left it out."""
+    upstream, port = outputs
+    echoed = {
+        name: (rec["envelope"] or {}).get("workflow")
+        for name, rec in port.items()
+        if (rec["envelope"] or {}).get("workflow") is not None
+    }
+    # neither of these could be translated, so nothing was run
+    untranslatable = ("workflow_unknown_op", "wf_filter_results_top_n_not_int")
+    assert echoed == {
+        name: query["workflow"]
+        for name, query in CASES
+        if "workflow" in query and name not in untranslatable
+    }
+    assert not any("workflow" in (rec["envelope"] or {}) for rec in upstream.values())
+
+
+def test_a_rejected_workflow_keeps_the_translators_error(outputs):
+    upstream, port = outputs
+    assert upstream["workflow_unknown_op"]["error_code"] == "UnhandledError"
+    assert port["workflow_unknown_op"]["error_code"] == "NotImplementedError"
+    assert port["workflow_unknown_op"]["http_status"] == 400
+    assert "Traceback" not in port["workflow_unknown_op"]["message"]
 
 
 def test_removed_filter_command_is_unrecognized(outputs):
@@ -226,7 +270,9 @@ def test_stored_response_url_is_shepherds(outputs):
     stored = [
         n
         for n, rec in upstream.items()
-        if rec["envelope_id"] and n not in XFAIL and n != "tpl_one_node"  # DEC-23
+        if rec["envelope_id"]
+        and n not in XFAIL
+        and n not in ("tpl_one_node", *SET_QUERIES)  # DEC-23, DEC-38
     ]
     assert stored
     for name in stored:
@@ -238,26 +284,15 @@ def test_stored_response_url_is_shepherds(outputs):
         ) in [tuple(x) for x in port[name]["logs"]]
 
 
-def test_set_interpretation_differs_only_by_the_curie_conversion_warning(outputs):
-    """DEC-9: the one log line upstream writes before converting curie prefixes
-    for the KP; everything else, and the KP request, is upstream's."""
-    upstream, port = outputs
-    case = "trapi_set_interpretation_all"
-    warning = ["WARNING", "", "NodeSynonymizer did not recognize: {'uuid:set1'}"]
-    want = list(upstream[case]["logs"])
-    want.remove(warning)  # the first of upstream's two
-    got = [
-        x
-        for x in port[case]["logs"]
-        if x[2] != "loading blocklist file of overly general concept nodes"
-    ]
-    want = [
-        x
-        for x in want
-        if x[2] != "loading blocklist file of overly general concept nodes"
-    ]
-    assert got == want
-    assert port[case]["requests"] == upstream[case]["requests"]
+@pytest.mark.parametrize("case", SET_QUERIES)
+def test_set_queries_are_rejected(outputs, case):
+    """DEC-38: neither ARAX nor Retriever does set logic, so nothing is queried."""
+    _, port = outputs
+    rec = port[case]
+    assert rec["status"] == "ERROR"
+    assert rec["error_code"] == "UnsupportedSetInterpretation"
+    assert rec["http_status"] == 400
+    assert rec["requests"] == []
 
 
 def _xcrg_answers(envelope):
@@ -391,20 +426,14 @@ def test_node_only_query_graph_is_rejected(outputs, case):
 def test_filters_run_on_support_graph_edges(outputs, case):
     """D-23 is fixed (upstream trapi2.0 2add4986): upstream 9485431 crashed on
     a support-graph edge without qedge_keys; the port gets past the filters.
-    wf_filter_kgraph_numeric then stops at D-20 (the ranker's KeyError on a
-    result binding an edge the KG filters removed), as upstream trapi2.0's
-    ranker would."""
+    wf_filter_kgraph_numeric ranks results that bind edges the KG filters
+    removed (RTX 7efb2b457; its ranker raised a KeyError before, D-20)."""
     upstream, port = outputs
     assert "has no attribute 'qedge_keys'" in upstream[case]["message"]
     rec = port[case]
     assert "qedge_keys" not in (rec["message"] or "")
-    if case == "wf_filter_kgraph_numeric":
-        assert rec["status"] == "ERROR"
-        assert "ranker.aggregate_scores_dmk" in rec["message"]
-        assert "KeyError" in rec["message"]
-    else:
-        assert rec["status"] == "OK", rec["message"]
-        assert rec["envelope"]["message"]["results"]
+    assert rec["status"] == "OK", rec["message"]
+    assert rec["envelope"]["message"]["results"]
 
 
 @pytest.mark.parametrize("case", EXCLUDE_SWEEP)

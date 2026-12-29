@@ -8,6 +8,7 @@ envelope.
 
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 import translator_tom
@@ -17,6 +18,8 @@ import shepherd_utils.arax.ARAX_connect as connect_module
 from shepherd_utils.arax.ARAX_connect import ARAXConnect
 from shepherd_utils.arax.ARAX_messenger import ARAXMessenger
 from shepherd_utils.arax.ARAX_response import ARAXResponse
+from shepherd_utils.arax.Expand import expand_utilities
+from shepherd_utils.arax.NodeSynonymizer.node_synonymizer import NodeSynonymizer
 from shepherd_utils.arax.openapi_server.models.analysis import Analysis
 from shepherd_utils.arax.openapi_server.models.knowledge_graph import KnowledgeGraph
 from shepherd_utils.arax.RTXConfiguration import RTXConfiguration
@@ -26,8 +29,19 @@ RETRIEVER = "http://retriever.test/query"
 REHYDRATE = "http://retriever.test/rehydrate"
 
 
+class PreferredAlready:
+    """A Node Normalizer that knows every id, as its own preferred one."""
+
+    def __init__(self, drug_chemical_conflate=False):
+        pass
+
+    def get_canonical_curies(self, curies):
+        return {curie: {"preferred_curie": curie} for curie in curies}
+
+
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
+    monkeypatch.setattr(expand_utilities, "NodeSynonymizer", PreferredAlready)
     monkeypatch.setattr(settings, "sync_kg_retrieval_url", RETRIEVER)
     monkeypatch.setattr(settings, "kg_rehydrate_url", REHYDRATE)
     monkeypatch.delenv("ARAX_XCRG_RETRIEVER_URL", raising=False)
@@ -48,8 +62,13 @@ PATHFINDER_QG = {
 
 
 class FakeSynonymizer:
+    """Finds another preferred id only when it is asked for conflated ones."""
+
+    def __init__(self, drug_chemical_conflate=False):
+        self.suffix = ".conflated" if drug_chemical_conflate else ""
+
     def get_canonical_curies(self, curies=None, **kw):
-        return {curies: {"preferred_curie": f"{curies}.canonical"}}
+        return {curies: {"preferred_curie": f"{curies}{self.suffix}"}}
 
 
 class FakePathfinder:
@@ -93,6 +112,7 @@ class FakeHTTPResponse:
 
     def json(self):
         return {
+            "data_release_versions": {"translator_kg": "1.0.2"},
             "message": {
                 "knowledge_graph": {
                     "nodes": {
@@ -115,7 +135,7 @@ class FakeHTTPResponse:
                         }
                     },
                 }
-            }
+            },
         }
 
 
@@ -159,13 +179,15 @@ def test_connect_nodes_uses_shepherds_pathfinder_setup(pathfinder):
     # DEC-7: Shepherd's limits, whatever max_path_length / max_pathfinder_paths say
     assert call["hops_numbers"] == call["max_hops_to_explore"] == 4
     assert call["limit"] == 500
-    assert call["src_node_id"] == "CHEBI:1.canonical"
-    assert call["dst_node_id"] == "MONDO:1.canonical"
+    assert call["src_node_id"] == "CHEBI:1.conflated"
+    assert call["dst_node_id"] == "MONDO:1.conflated"
     assert call["category_constraints"] == []
     ((url, kwargs),) = pathfinder
     assert url == REHYDRATE
     assert kwargs["json"]["parameters"] == {"rehydrate": True, "tier": 0}
     assert kwargs["json"]["submitter"] == f"arax-pathfinder@{config.maturity}"
+    # RTX 9e2320ff2: the rehydrate answer's data release joins ARAX's own
+    assert response.envelope.data_release_versions["translator_kg"] == "1.0.2"
 
     message = response.envelope.message
     (result,) = message.results
@@ -241,6 +263,17 @@ def test_connect_nodes_reads_required_intermediate_categories(pathfinder):
     assert response.status == "OK", response.show()
     (call,) = FakePathfinder.instances[0].calls
     assert "biolink:Gene" in call["category_constraints"]
+
+
+def test_connect_nodes_rejects_a_second_intermediate_category(pathfinder):
+    qg = json.loads(json.dumps(PATHFINDER_QG))
+    qg["paths"]["p0"]["constraints"] = [
+        {"required_intermediate_categories": ["biolink:Gene", "biolink:Disease"]}
+    ]
+    response = _response(qg)
+    ARAXConnect().apply(response, {"action": "connect_nodes"})
+    assert response.status == "ERROR"
+    assert "Number of constraint nodes: 2" in response.show()
 
 
 def test_connect_nodes_leaves_out_aux_graphs_without_edges(pathfinder, monkeypatch):
@@ -380,6 +413,7 @@ def xcrg(monkeypatch):
         return {
             "schema_version": "2.0.0",
             "biolink_version": "4.2.5",
+            "data_release_versions": {"translator_kg": "1.0.2"},
             "message": {
                 "query_graph": query["message"]["query_graph"],
                 "knowledge_graph": {"nodes": {}, "edges": {}},
@@ -438,6 +472,24 @@ def test_xcrg_result_is_read_back_from_the_cache(xcrg, arax_kp_cache_store):
     assert second.total_results_count == 2
     assert len(second.envelope.message.results) == 2
     assert _cached_kp_curies(arax_kp_cache_store) == ["xCRG"]
+    # RTX 9e2320ff2: ARAX's data releases and the answer's, fresh and cached
+    versions = {"infores:arax": settings.arax_tier_version, "translator_kg": "1.0.2"}
+    assert first.envelope.data_release_versions == versions
+    assert second.envelope.data_release_versions == versions
+
+
+def test_xcrg_answer_without_versions_keeps_araxs(monkeypatch):
+    """RTX 9e2320ff2: TRAPI 2.0 requires a schema_version."""
+    monkeypatch.setattr(
+        connect_module.xcrg,
+        "run_query",
+        lambda query, config, reporter: {"message": query["message"]},
+    )
+    response = _response(XCRG_QG)
+    ARAXConnect().apply(response, {"action": "xcrg"})
+    assert response.status == "OK", response.show()
+    assert response.envelope.schema_version == "2.0.0"
+    assert response.envelope.biolink_version == "4.4.4"
 
 
 def test_xcrg_bypass_cache_runs_it_again(xcrg):
@@ -501,6 +553,31 @@ def test_an_empty_xcrg_answer_is_neither_stored_nor_reused(
     assert not any(
         m["message"].startswith("Found a cached result") for m in response.messages
     )
+
+
+def test_xcrg_asks_retriever_with_preferred_ids(xcrg, monkeypatch):
+    """Retriever matches preferred ids only: docetaxel's CHEBI:4672 finds nothing
+    there, its preferred id finds hundreds of genes. The Node Normalizer gives
+    that id only when it is asked for conflated ones. An id that it does not know
+    is sent as it came, and the answer repeats the user's query."""
+
+    def nodenorm(self, url, json, timeout):
+        assert json.pop("drug_chemical_conflate") is True
+        known = {"CHEBI:4672": {"id": {"identifier": "CHEBI:59809"}}}
+        answer = {curie: known.get(curie) for curie in json["curies"]}
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: answer)
+
+    monkeypatch.setattr("requests.Session.post", nodenorm)
+    monkeypatch.setattr(expand_utilities, "NodeSynonymizer", NodeSynonymizer)
+    for curie, sent in (("CHEBI:4672", "CHEBI:59809"), ("X:1", "X:1")):
+        query_graph = json.loads(json.dumps(XCRG_QG))
+        query_graph["nodes"]["gene"]["ids"] = [curie]
+        response = _response(query_graph)
+        ARAXConnect().apply(response, {"action": "xcrg"})
+        assert response.status == "OK", response.show()
+        query, _ = xcrg[-1]
+        assert query["message"]["query_graph"]["nodes"]["gene"]["ids"] == [sent]
+        assert response.envelope.message.to_dict()["query_graph"] == query_graph
 
 
 def test_xcrg_env_overrides(xcrg, monkeypatch):

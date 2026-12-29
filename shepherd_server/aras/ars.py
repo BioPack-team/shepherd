@@ -52,7 +52,12 @@ from shepherd_utils.trapi import TRAPIRequestError, query_log_level, validate_qu
 
 logger = logging.getLogger("shepherd.ars")
 
-ARS = FastAPI(title="Translator ARS on Shepherd", docs_url=None, redirect_slashes=False)
+ARS = FastAPI(
+    title="Translator ARS on Shepherd",
+    docs_url=None,
+    redirect_slashes=False,
+    telemetry={"tracing": False},
+)
 
 
 def text(body: str, status: int = 200) -> Response:

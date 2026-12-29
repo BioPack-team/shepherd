@@ -81,9 +81,8 @@ ERROR_CHARS = 400  # how much of an error message to keep
 # differ is EXPECTED (its diff is still saved in full).
 EXPECTED = {
     "any_is_set": (
-        "upstream's pydantic QNode silently drops the 1.x is_set (extra='ignore'), so "
-        "upstream's own check never sees it; the port rejects it as upstream's code "
-        "intends (DEC-24)"
+        "upstream's pydantic QNode silently drops the 1.x is_set (extra='ignore'); the "
+        "port reads is_set: true as set_interpretation COLLATE (DEC-39)"
     ),
     "val_unknown_qnode_property": (
         "upstream's pydantic models drop unknown qnode properties before its "

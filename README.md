@@ -116,7 +116,7 @@ commit to git (they're gitignored and volume-mounted from the host):
 - **`aragorn_graphenrich`** → `./graphenrich/` (`graphenrich.duckdb`)
 - **`score_paths`** → `./pathfinder_embeddings/` (a directory-style LMDB)
 - **`arax_pathfinder`** → `./arax_pathfinder_dbs/` (`curie_ngd_v1.0_<tier-version>.sqlite`, `tier0-info-for-overlay_v1.0_<tier-version>.sqlite`, `general_concepts.json`)
-- **arax** (the in-process ARAX port) → `./arax_dbs/` (`curie_to_pmids_v1.0_<tier-version>.sqlite`, `ExplainableDTD_v1.0-<tier-version>-all_with_paths.db`, `fda_approved_drugs_v1.0.pickle`, `COHDdatabase_v1.0_KG2.8.0.db`), plus the arax_pathfinder sqlite dbs in `./arax_pathfinder_dbs/`. The server's ARAX API fetches `autocomplete_v1.0_<tier-version>.sqlite` into the same `./arax_dbs/` (and keeps its meta-KG backups there). The arax worker also caches the Biolink model and ARAX's Biolink lookup map in `./arax_dbs/biolink/`, built at startup so it survives restarts (`ARAX_BIOLINK_CACHE_DIR` moves it).
+- **arax** (the in-process ARAX port) → `./arax_dbs/` (`curie_to_pmids_v1.0_<tier-version>.sqlite`, `ExplainableDTD_v1.1-<tier-version>-all_with_paths.db`, `fda_approved_drugs_v1.0.pickle`, `COHDdatabase_v1.0_KG2.8.0.db`), plus the arax_pathfinder sqlite dbs in `./arax_pathfinder_dbs/`. The server's ARAX API fetches `autocomplete_v1.0_<tier-version>.sqlite` into the same `./arax_dbs/` (and keeps its meta-KG backups and autocomplete cache there). The arax worker also caches the Biolink model and ARAX's Biolink lookup map in `./arax_dbs/biolink/`, built at startup so it survives restarts. `ARAX_CACHE_DIR` moves those runtime-written files out of `./arax_dbs/` (`ARAX_BIOLINK_CACHE_DIR` moves just the Biolink cache); see "Sharing one read-only volume between pods" below.
 
 So a new developer doesn't have to source these by hand, each worker can fetch its dataset on first
 startup. Two download mechanisms are supported, depending on where the dataset lives:
@@ -170,12 +170,13 @@ It exits 1 if any query disagreed. The timings cover the shared-count lookups on
 is warmed at startup while the LMDB is not (as each would be in service); set
 `OMNICORP_SHARED_COUNTS_WARM=false` to compare both from cold.
 
-**arax_pathfinder's sqlite databases** are served as plain files over HTTPS, no credentials needed. The
-filenames embed a Knowledge Graph version that changes periodically, so only one variable needs updating
-when a new Knowledge Graph ships:
+**arax_pathfinder's sqlite databases** are served as plain files over HTTPS from ARAX's public S3 bucket,
+no credentials needed. The filenames embed a Knowledge Graph version that changes periodically, and so
+does the release folder they are served from, so both variables change when a new Knowledge Graph ships:
 
 ```dotenv
 ARAX_PATHFINDER_TIER_VERSION=tier0-20260928
+ARAX_PATHFINDER_SQLITE_BASE_URL=https://arax-files-public.s3.amazonaws.com/current_release/tier0-20260928/artifacts
 ```
 
 The ARAX blocked-concept list (`general_concepts.json`, fetched from GitHub) lands in this same
@@ -193,8 +194,12 @@ filenames are filled from one variable, separate from pathfinder's:
 ARAX_TIER_VERSION=tier0-20260928
 ```
 
-By default each file is fetched from `ARAX_DBS_BASE_URL/<filename>`. These URLs are placeholders until
-the real files are published; a single file can be pointed elsewhere with its own override
+By default each file is fetched from `ARAX_DBS_BASE_URL/<filename>`, which points at the current ARAX
+release in ARAX's public S3 bucket (`https://arax-files-public.s3.amazonaws.com/current_release/tier0-20260928/artifacts`;
+browse it at <https://arax-files-public.s3.amazonaws.com/index.html>). `kg2webhost.rtx.ai` no longer
+gets new releases. COHD is not in that folder, so set `ARAX_COHD_URL` or put the file in place yourself.
+Without it the `arax` worker still starts, and only `overlay_clinical_info` fails.
+A single file can be pointed elsewhere with its own override
 (`ARAX_CURIE_TO_PMIDS_URL`, `ARAX_EXPLAINABLE_DTD_URL`, `ARAX_AUTOCOMPLETE_URL`,
 `ARAX_FDA_APPROVED_DRUGS_URL`, `ARAX_COHD_URL`), and each filename can be changed with its
 `ARAX_*_FILENAME` setting. COHD stays on its KG2.8.0 build and the FDA pickle has no tier version, so
@@ -307,6 +312,19 @@ Because `general_concepts.json` now shares that directory, the volume needs to b
 first startup that fetches it — or the file can be preloaded alongside the sqlite databases, after
 which the worker only ever reads it. A read-only mount with no preloaded copy fails at startup with a
 permission error rather than silently continuing.
+
+**Sharing one read-only volume between pods.** Every database is opened read-only (sqlite
+`mode=ro&immutable=1`, via `shepherd_utils/arax/util.py:connect_to_sqlite_read_only`; catrax-pathfinder's
+and xcrg's own sqlite reads are routed through it too), so the data directories can be a read-only
+PVC shared by any number of arax / arax_pathfinder pods, even with the databases in WAL mode. Preload
+every file (the startup downloads, `general_concepts.json`) so nothing is fetched, and give the few
+files ARAX writes at runtime — the Biolink cache, the meta-KG backups and the autocomplete fragment
+cache — a pod-local writable directory, since they otherwise default to `ARAX_DBS_DIR`:
+
+```dotenv
+ARAX_DBS_DIR=/data/arax_dbs
+ARAX_CACHE_DIR=/tmp/arax_cache   # or an emptyDir mount; the Biolink cache goes in its biolink/ subdirectory
+```
 
 ### Translator ARS
 

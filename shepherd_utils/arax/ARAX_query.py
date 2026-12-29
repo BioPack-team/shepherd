@@ -27,6 +27,8 @@
 #     query_tracker_reset(), limit_message() and stringify_dict() (no callers)
 #   - from upstream trapi2.0 (9782bf6a, 07195cce): a qnode's is_set / set_id are obsolete
 #     (UnknownQNodeProperty, with a migration hint); sets are set_interpretation COLLATE (DEC-24)
+#   - ARAX's UI still sends is_set, so is_set false is dropped and is_set true is read as COLLATE;
+#     upstream's API drops both without a word (DEC-39)
 #   - from upstream trapi2.0 (07195cce; DEC-26): a qedge's relation, predicate,
 #     attribute_constraints and qualifier_constraints are obsolete (UnknownQEdgeProperty, with
 #     a migration hint). A qnode's name stays accepted and resolved (D-25), unlike upstream
@@ -50,14 +52,28 @@
 #     the interpreter's max_pathfinder_paths / max_path_length) are read from the query's
 #     additional_properties. Shepherd also reads the legacy query_options, merged into
 #     envelope.additional_properties (not serialized) with additional_properties winning; the response
-#     still carries query_options (actions, query_plan), as before. parameters.timeout is not
-#     mapped to kp_timeout (DEC-29a)
+#     still carries query_options (actions, query_plan), as before
 #   - from upstream trapi2.0 (6098d6ec, #2913): the NodeSynonymizer debug line logs
 #     resolve_name_resolver_url(), not the NAME_RESOLVER_URL fallback
+#   - from upstream master (7efb2b457; DEC-38): a qnode with set_interpretation MANY or ALL is an
+#     UnsupportedSetInterpretation error, since ARAX does no set logic and Retriever has none either
+#   - from upstream master (7efb2b457): a workflow the translator rejects keeps the translator's own error
+#     code (upstream 9485431 reported UnhandledError), a null `operations` beside a workflow is an absent
+#     one, and the Response echoes the workflow. Here `operations` is always a dict or null (upstream's can
+#     be a model), and the echo is the query's own list, not a list of ResponseWorkflowInner models
+#   - from upstream master (7efb2b457): Expand's settings (kp_timeout, prune_threshold,
+#     return_minimal_metadata) are kept on response.expand_settings, because a plan without an input
+#     message starts a new envelope, which has no additional_properties
+#   - from upstream master (7efb2b457): parameters.timeout is Expand's kp_timeout, unless the query names
+#     one. Only for a stream_progress query, which is how the ARAX UI calls (DEC-40); for the others it
+#     stays TRAPI's time to wait for the whole Response
+#   - query_return_stream checks for an already finished response before it starts the query thread, so a
+#     query that finishes at once still streams its log and envelope (upstream streams nothing)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import copy
 import sys
 import os
+import math
 import json
 import re
 import time
@@ -289,9 +305,12 @@ class ARAXQuery:
 
         main_query_thread = threading.Thread(target=self.asynchronous_query, args=(query,mode,))
         self.lock = threading.Lock()
+        # Shepherd: checked before the thread starts. Upstream checks after, so a query that is done at once
+        # streams nothing, not even its envelope
+        already_done = self.response is not None and "DONE" in self.response.status
         main_query_thread.start()
 
-        if self.response is None or "DONE" not in self.response.status:
+        if not already_done:
 
             # Sleep until a response object has been created
             have_response = False
@@ -552,6 +571,18 @@ class ARAXQuery:
         if isinstance(query.get('additional_properties'), dict):
             response.envelope.additional_properties.update(query['additional_properties'])
 
+        #### Settings that Expand reads. Kept off the envelope: a plan with no input message starts a new one
+        response.expand_settings = dict(response.envelope.additional_properties)
+        #### A stream_progress query's parameters.timeout is the per-KP timeout (rounded up to whole seconds)
+        if query.get('stream_progress') and response.envelope.parameters:
+            timeout = response.envelope.parameters.get('timeout')
+            try:
+                kp_timeout = 0 if isinstance(timeout, bool) else math.ceil(float(timeout))
+            except (TypeError, ValueError, OverflowError):  # none given, not a number, NaN or infinity
+                kp_timeout = 0
+            if kp_timeout > 0:
+                response.expand_settings.setdefault('kp_timeout', kp_timeout)
+
         #### If a submitter came in, reflect that back into the response
         if "callback" in query and query['callback'] is not None and query['callback'].startswith('http://localhost:8000/ars/'):
             response.envelope.submitter = 'ARS'
@@ -606,10 +637,14 @@ class ARAXQuery:
                 try:
                     self.convert_workflow_to_ARAXi(query)
                 except Exception as error:
+                    if response.status != 'OK':
+                        return response  # the translator already reported the problem with its own error code
                     exception_type, exception_value, exception_traceback = sys.exc_info()
                     response.error(f"An unhandled error occurred: {error}: {repr(traceback.format_exception(exception_type, exception_value, exception_traceback))}", error_code="UnhandledError")
                     return response
                 query_attributes["have_operations"] = True
+                #### Echo the workflow in the Response (TRAPI)
+                response.envelope.workflow = query['workflow']
 
             # #### If we have a query_graph in the input query
             if "have_query_graph" in query_attributes and "have_operations" not in query_attributes:
@@ -694,13 +729,14 @@ class ARAXQuery:
         # When convert_workflow_to_ARAXi is called, it's wrapped in a try/except, so raise an Exception to indicate
         # that something went wrong
         if not araxi:
-            response.error("Unable to translate workflow into ARAXi", error_code="TranslationFailed")
+            if response.status == 'OK':  # keep a more specific error the translator already reported
+                response.error("Unable to translate workflow into ARAXi", error_code="TranslationFailed")
             raise Exception
 
         # If there are not already operations, create empty stubs
-        if 'operations' not in query:
+        if query.get('operations') is None:
             query['operations'] = {}
-        if 'actions' not in query['operations']:
+        if not query['operations'].get('actions'):
             query['operations']['actions'] = []
 
         # Append the new workflow-based ARAXi onto the end of the existing actions if there are any
@@ -727,6 +763,15 @@ class ARAXQuery:
                                       'qualifier_constraints': "use 'constraints.qualifiers' instead",
                                       'relation': "it was removed from the TRAPI QEdge schema" }
 
+        #### Shepherd (DEC-39): ARAX's UI puts the 1.x is_set on every node of its graph editor. False is the
+        #### default, so it is dropped; true is what 2.0 calls COLLATE. Any other is_set is an error below
+        for qnode in message['query_graph']['nodes'].values():
+            if qnode.get('is_set') is False:
+                del qnode['is_set']
+            elif qnode.get('is_set') is True and qnode.get('set_interpretation') in (None, 'COLLATE'):
+                del qnode['is_set']
+                qnode['set_interpretation'] = 'COLLATE'
+
         #### Loop through nodes checking the attributes
         for id,qnode in message['query_graph']['nodes'].items():
             for attr in qnode:
@@ -736,6 +781,12 @@ class ARAXQuery:
                 if attr not in allowed_qnode_attributes:
                     response.error(f"QueryGraph node '{id}' has an unexpected property '{attr}'. This property is not understood and therefore processing is halted, rather than answer an incompletely understood query", error_code="UnknownQNodeProperty")
                     return response
+            #### ARAX answers BATCH and COLLATE queries; it doesn't implement set queries (x-trapi multicuriequery: false)
+            if qnode.get('set_interpretation') in ('MANY', 'ALL'):
+                response.error(f"QueryGraph node '{id}' has set_interpretation '{qnode['set_interpretation']}', but ARAX "
+                               f"does not support MANY or ALL set queries. Use BATCH (the default) or COLLATE.",
+                               error_code="UnsupportedSetInterpretation")
+                return response
 
         #### Check to ensure that either edges EOR paths is present. A node-only QueryGraph is valid TRAPI 2.0,
         #### but ARAX can't answer it (Retriever needs at least one edge), so it is "Not Implemented" (501)
@@ -1035,10 +1086,9 @@ class ARAXQuery:
                         messenger.add_qpath(response,action['parameters'])
 
                     elif action['command'] == 'expand':
-                        additional_properties = getattr(response.envelope, 'additional_properties', None)
-                        self.inject_int_value_into_parameters('kp_timeout', additional_properties, action['parameters'], 'UserTimeoutNotInt')
-                        self.inject_int_value_into_parameters('prune_threshold', additional_properties, action['parameters'], 'PruneThresholdNotInt')
-                        self.inject_boolean_value_into_parameters('return_minimal_metadata', additional_properties, action['parameters'], 'InternalError')
+                        self.inject_int_value_into_parameters('kp_timeout', response.expand_settings, action['parameters'], 'UserTimeoutNotInt')
+                        self.inject_int_value_into_parameters('prune_threshold', response.expand_settings, action['parameters'], 'PruneThresholdNotInt')
+                        self.inject_boolean_value_into_parameters('return_minimal_metadata', response.expand_settings, action['parameters'], 'InternalError')
                         if response.status == 'ERROR':
                             if mode == 'asynchronous':
                                 self.send_to_callback(callback, response)

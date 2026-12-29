@@ -4,6 +4,10 @@ A module-for-module port of the ARAX reasoner (`RTXteam/RTX`, pinned to commit
 `9485431`), run in-process by Shepherd's ARAX worker (DEC-14 in
 `docs/ARAX_PORT_BASELINE.md`).
 
+It is in sync with `RTXteam/RTX` `master` @ `419df9aaa` (2026-12-15). The changes taken
+since `9485431` are listed in `docs/ARAX_TRAPI2_UPSTREAM_SYNC.md`, and each file's
+header names the ones it has.
+
 Rules for this directory:
 
 - **Upstream layout and names.** Each ported file keeps its ARAX filename
@@ -29,7 +33,7 @@ Rules for this directory:
   `ARAX_query_tracker.py`, `ResponseCache/response_cache.py` and
   `Path_Finder/utility.py`. Their headers say so.
 - **xCRG is upstream's package.** `connect(action=xcrg)` runs the PyPI
-  package `catrax-xcrg` at the version upstream ARAX `trapi2.0` pins (DEC-25;
+  package `catrax-xcrg` at the version upstream ARAX `master` pins (DEC-25;
   it replaced the vendored copy of DEC-21). Its known bugs are tracked in
   Shepherd's issues and pinned as strict xfails in `tests/unit/arax/test_xcrg.py`.
 

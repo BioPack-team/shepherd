@@ -774,17 +774,7 @@ def test_qualified_regulates_query():
                             "biolink:object_aspect_qualifier": "activity"
                         }
                     ],
-                    "attributes": [
-                        {
-                            "id": "knowledge_source",
-                            "name": "knowledge source",
-                            "value": [
-                                "infores:retriever"
-                            ],
-                            "operator": "==",
-                            "not": False
-                        }
-                    ]
+                    "sources": {"behavior": "ALLOW", "values": ["infores:retriever"]}  # upstream master (7efb2b457): was a knowledge_source attribute constraint
                 }
             }
         }
@@ -805,14 +795,14 @@ def test_1516_single_quotes_in_ids():
 
 def test_input_curie_remapping():
     actions = [
-        "add_qnode(key=n0, ids=KEGG.COMPOUND:C00022)",
+        "add_qnode(key=n0, ids=HMDB:HMDB0000243)",
         "add_qnode(key=n1, categories=biolink:Protein)",
         "add_qedge(key=e01, subject=n0, object=n1)",
         "expand(kp=infores:retriever)",
         "return(message=true, store=false)"
     ]
     nodes_by_qg_id, edges_by_qg_id = _run_query_and_do_standard_testing(actions)
-    assert "KEGG.COMPOUND:C00022" in nodes_by_qg_id["n0"]
+    assert "HMDB:HMDB0000243" in nodes_by_qg_id["n0"]
 
 
 def test_constraint_validation():
@@ -858,19 +848,7 @@ def test_edge_constraints():
                     "subject": "n01",
                     # TRAPI 2.0: was "attribute_constraints": [...]
                     "constraints": {
-                        "attributes": [
-                            {
-                                "id": "knowledge_source",
-                                "name": "knowledge source",
-                                "value": [
-                                    "infores:retriever",
-                                    "infores:arax",
-                                    "infores:drugbank"
-                                ],
-                                "operator": "==",
-                                "not": False
-                            }
-                        ]
+                        "sources": {"behavior": "ALLOW", "values": ["infores:retriever", "infores:arax", "infores:drugbank"]}  # upstream master (7efb2b457): was a knowledge_source attribute constraint
                     }
                 }
             }
@@ -1336,17 +1314,7 @@ def test_no_query_ids_issue():
                 ],
                 # TRAPI 2.0: was "attribute_constraints": [...]
                 "constraints": {
-                    "attributes": [
-                        {
-                            "id": "knowledge_source",
-                            "name": "knowledge source",
-                            "value": [
-                                "infores:connections-hypothesis"
-                            ],
-                            "operator": "==",
-                            "not": False
-                        }
-                    ]
+                    "sources": {"behavior": "ALLOW", "values": ["infores:connections-hypothesis"]}  # upstream master (7efb2b457): was a knowledge_source attribute constraint
                 }
             }
         }
@@ -1475,16 +1443,7 @@ def test_treats_patch_issue_2328_a():
                 "knowledge_type": "inferred",
                 # TRAPI 2.0: was "attribute_constraints": [...]
                 "constraints": {
-                    "attributes": [
-                        {
-                            "id": "knowledge_source",
-                            "name": "knowledge source",
-                            "value": [
-                                "infores:arax"  # upstream trapi2.0 (74768823): was infores:arax-xdtd
-                            ],
-                            "operator": "=="
-                        }
-                    ]
+                    "sources": {"behavior": "ALLOW", "values": ["infores:arax"]}  # upstream master (7efb2b457): was a knowledge_source attribute constraint
                 }
             }
         }

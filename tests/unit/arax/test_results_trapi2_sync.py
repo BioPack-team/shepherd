@@ -5,7 +5,10 @@ upstream_suite/test_ARAX_filter_kg.py and test_arax_rank.py."""
 
 from shepherd_utils.arax import ARAX_resultify
 from shepherd_utils.arax.ARAX_filter_kg import ARAXFilterKG
-from shepherd_utils.arax.ARAX_ranker import _make_row_data_item
+from shepherd_utils.arax.ARAX_ranker import (
+    _make_row_data_item,
+    _process_valid_edge_ids,
+)
 from shepherd_utils.arax.ARAX_response import ARAXResponse
 from shepherd_utils.arax.ARAX_resultify import (
     analyze_message_get_referenced_IDs,
@@ -138,7 +141,8 @@ def test_without_the_both_endpoints_rule_nested_support_graphs_are_followed():
 
 def test_prune_orphan_node_bindings():
     """Item 26: a qnode with no binding (an unmatched optional group) is
-    skipped, not a KeyError; a binding pruned to no ids is deleted."""
+    skipped, not a KeyError; a binding pruned to no ids is deleted. A bound
+    edge that a KG filter removed is ignored (RTX 7efb2b457)."""
     kg_edges = {"e1": _edge("A", "B")}
     node_bindings = {
         "n0": NodeBinding(ids=["A", "A2"]),
@@ -147,7 +151,7 @@ def test_prune_orphan_node_bindings():
     }
     _prune_orphan_node_bindings(
         node_bindings,
-        {"e0": EdgeBinding(ids=["e1"])},
+        {"e0": EdgeBinding(ids=["e1", "removed-by-a-filter"])},
         {"n0", "n1", "n2", "n3"},
         kg_edges,
     )
@@ -155,6 +159,22 @@ def test_prune_orphan_node_bindings():
         "n0": ["A"],
         "n1": ["B"],
     }
+
+
+def test_ranker_skips_a_bound_edge_that_a_kg_filter_removed():
+    """RTX 7efb2b457 (shepherd_utils' ARAX_ranker; it was a KeyError, D-20)."""
+    edge = _edge("A", "B")
+    edge.confidence = 0.5
+    ranked = _process_valid_edge_ids(
+        {
+            "e0": {
+                "edge_tuple": ("n0", "n1", "e0"),
+                "edge_binding": EdgeBinding(ids=["e1", "removed-by-a-filter"]),
+            }
+        },
+        {"e1": edge},
+    )
+    assert ranked["e0"]["scores"] == [0.5]
 
 
 def test_row_data_item_is_never_none():

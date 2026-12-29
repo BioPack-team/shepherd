@@ -10,6 +10,7 @@
 #     (connect_knodes_ngd_{s}_{t}), no COHD paired_concept_frequency step, Fisher's exact test only for
 #     qedge-connected pairs and Jaccard only when the intermediate qnode is qedge-connected to both ends,
 #     each with its own virtual relation label. The QG's edges are read with .get() (2.0 may omit them)
+#   - from upstream master (7efb2b457): a qnode with an empty `categories` list counts as one without any
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 # This will be a translation table between the Operations JSON spec (https://github.com/NCATSTranslator/OperationsAndWorkflows/) and ARAXi
 import json
@@ -81,7 +82,7 @@ class WorkflowToARAXi:
         ARAXi = []
         if len(query_graph['nodes']) >= 3:
             response.warning("This query graph has 3 or more nodes. This may take a while")
-        nodes_keys_with_categories = [key for key,node in query_graph['nodes'].items() if node.get('categories') is not None]
+        nodes_keys_with_categories = [key for key,node in query_graph['nodes'].items() if node.get('categories')]
         qnode_pairs = itertools.combinations(nodes_keys_with_categories,2)
         # Each virtual relation label becomes one virtual qedge, so every qnode pair gets its own label
         for source, target in itertools.combinations(query_graph['nodes'].keys(), 2):

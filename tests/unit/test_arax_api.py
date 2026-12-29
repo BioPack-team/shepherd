@@ -5,16 +5,19 @@ The streaming tests connect the real arax worker -- running ARAX's own
 relay through an in-memory stand-in for the Redis progress list.
 """
 
+import asyncio
 import json
 import logging
 import time
 
 import pytest
+import zstandard
 from translator_tom import Response
 
 import shepherd_server.aras.arax as api
 import workers.arax.worker as worker
 from shepherd_utils.arax_progress import DONE_MARKER
+from shepherd_utils.ars import payload_store
 from shepherd_utils.trapi import ENVELOPE_MEMBERS
 
 logger = logging.getLogger(__name__)
@@ -106,7 +109,7 @@ class FakeShepherd:
         return self.state
 
     async def _aget(self, key, logger):
-        return self._get(key) if key in self.messages else None
+        return self._get(key)  # a missing one is a KeyError, as in the real store
 
     async def _logs(self, key, logger):
         return json.loads(json.dumps(self.logs))
@@ -179,8 +182,6 @@ async def test_stream_of_a_failed_query_ends_with_arax_error_envelope(mocker):
     lines = [
         json.loads(line) for line in await _collect(await api.arax_stream_query(query))
     ]
-    # ARAX's stream yields nothing when its query thread finishes before the
-    # stream loop starts (as an input error does), so only the response comes
     final = lines[-1]
     assert final["tool_version"].startswith("ARAX ")
     assert any(
@@ -192,6 +193,7 @@ async def test_stream_of_a_failed_query_ends_with_arax_error_envelope(mocker):
 @pytest.mark.asyncio
 async def test_stream_without_worker_progress_ends_when_the_query_does(mocker):
     """A pathfinder query goes to arax.pathfinder, which relays nothing."""
+    mocker.patch.object(api.settings, "server_url", "https://shepherd.example.org")
     shepherd = FakeShepherd(mocker, {})
     shepherd.messages["rid"] = {"message": {"results": []}}
     shepherd.state = _row()
@@ -199,27 +201,72 @@ async def test_stream_without_worker_progress_ends_when_the_query_does(mocker):
     assert [json.loads(line) for line in lines] == [
         {
             "biolink_version": api.finalize_response({})["biolink_version"],
+            # what ARAX's own envelope says; its UI takes any status but these
+            # two ("OK", "Success") for an error
+            "description": "Normal completion",
+            "id": "https://shepherd.example.org/arax/response/rid",
             "logs": [SHEPHERD_LOG_ENTRY],
             "message": {"results": []},
             "schema_version": "2.0.0",
+            "status": "Success",
         }
     ]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("timeout, wait", [(30, 360), (600, 600), (-1, 360)])
+async def test_a_streamed_querys_timeout_only_lengthens_the_wait(mocker, timeout, wait):
+    """DEC-40: it is ARAX's per-KP limit, 30 seconds from the ARAX UI."""
+    FakeShepherd(mocker, {})
+    stream = mocker.patch.object(api, "stream_query_progress")
+    await api.arax_stream_query(
+        {"stream_progress": True, "parameters": {"timeout": timeout}}
+    )
+    assert stream.call_args.args[3] == wait
+
+
+@pytest.mark.asyncio
+async def test_a_failed_pathfinder_query_is_not_a_success(mocker):
+    shepherd = FakeShepherd(mocker, {})
+    shepherd.messages["rid"] = {"message": {"results": []}, "status": "Error"}
+    shepherd.state = _row(status="ERROR")
+    response = await api.arax_sync_query({})
+    body = json.loads(bytes(response.body))
+    assert response.status_code == 500
+    assert body["status"] == "Error"
+    assert body.get("description") != "Normal completion"
+
+
+def _assert_the_ui_shows(line, status, reason):
+    """ARAX's UI takes the line with ``logs`` as the answer; without one it
+    shows only a SyntaxError."""
+    final = json.loads(line)
+    assert (final["status"], final["description"]) == (status, reason)
+    assert [(x["level"], x["message"]) for x in final["logs"]] == [("ERROR", reason)]
+    Response.from_dict(final)
+
+
+@pytest.mark.asyncio
 async def test_stream_times_out(mocker):
     FakeShepherd(mocker, {})
+    mocker.patch.object(api, "DEFAULT_SYNC_TIMEOUT", 0)
     lines = await _collect(
         await api.arax_stream_query(
-            # TRAPI 2.0: a timeout of 0 means "don't wait" (a negative one
-            # asks for the server's default; see base_routes.sync_timeout)
             {"stream_progress": True, "parameters": {"timeout": 0}}
         )
     )
-    assert json.loads(lines[-1]) == {
-        "status": "TIMEOUT",
-        "description": "Query timeout",
-    }
+    _assert_the_ui_shows(lines[-1], "TIMEOUT", "Query timeout")
+
+
+@pytest.mark.asyncio
+async def test_a_lost_response_is_reported(mocker):
+    shepherd = FakeShepherd(mocker, {})
+    shepherd.state = _row()
+    lines = await _collect(await api.arax_stream_query({"stream_progress": True}))
+    _assert_the_ui_shows(lines[-1], "ERROR", "Unable to get response")
+    response = await api.arax_sync_query({})
+    assert response.status_code == 500
+    assert json.loads(response.body)["description"] == "Unable to get response"
 
 
 @pytest.mark.asyncio
@@ -359,6 +406,43 @@ async def test_get_response_ignores_the_uis_x_prefix_on_a_shepherd_id(
     assert response.json()["validation_result"]["status"] == "PASS"
 
 
+@pytest.mark.parametrize("prefix", ["", "X"])
+@pytest.mark.parametrize("known_to_ars", [False, True])
+@pytest.mark.asyncio
+async def test_get_response_asks_the_ars_registry_about_a_uuid(
+    arax_client, mocker, prefix, known_to_ars
+):
+    """Issue 256: Shepherd's response ids are UUIDs, as long as ARS PKs. Only
+    an id its ARS knows is read from the ARS; it used to be every long id."""
+    response_id = "3f0c1f5e-8a55-4f0e-9a53-6f1f0f0f2b11"
+    stored = {"message": {"knowledge_graph": {"nodes": {}, "edges": {}}}}
+    mocker.patch(
+        "shepherd_utils.arax.ResponseCache.response_lookup.component_cache_get",
+        return_value=None,
+    )
+    load = mocker.patch("shepherd_utils.db.get_message_sync", return_value=stored)
+    fetch_ars = mocker.patch.object(
+        api, "_fetch_ars", new_callable=mocker.AsyncMock, return_value=(404, b"")
+    )
+    registry = mocker.patch(
+        "shepherd_utils.ars.db.get_message_row",
+        new_callable=mocker.AsyncMock,
+        return_value={"id": response_id} if known_to_ars else None,
+    )
+    async with arax_client as client:
+        response = await client.get(f"/response/{prefix}{response_id}")
+    registry.assert_awaited_once_with(response_id)
+    if known_to_ars:
+        assert response.status_code == 404
+        assert "Cannot fetch from ARS" in response.json()["detail"]
+        fetch_ars.assert_awaited_once()
+        load.assert_not_called()
+    else:
+        assert response.status_code == 200
+        load.assert_called_once_with(response_id)
+        fetch_ars.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_get_response_not_found_is_arax_404(arax_client, mocker):
     mocker.patch("shepherd_utils.db.get_message_sync", side_effect=KeyError)
@@ -405,6 +489,64 @@ async def test_get_response_is_a_trapi_2_response(arax_client, mocker):
     assert body["logs"] == [SHEPHERD_LOG_ENTRY]
     assert body["validation_result"]["status"] == "PASS"
     Response.from_dict(body)
+
+
+ARCHIVED_ID = "0b9a6a5e-3c1f-4a55-9d0e-5f3c1a2b4d6e"
+
+
+@pytest.fixture
+def expired_response(mocker, tmp_path):
+    """A finished query that is gone from Redis and is not an ARS message."""
+    from shepherd_utils.arax.ResponseCache import response_lookup
+
+    mocker.patch.object(response_lookup, "component_cache_get", return_value=None)
+    mocker.patch.object(api.settings, "ars_payload_dir", str(tmp_path))
+    mocker.patch.object(api.settings, "payload_s3_bucket", "")
+    mocker.patch("shepherd_utils.db.get_message_sync", side_effect=KeyError)
+    mocker.patch.object(api, "_is_ars_message", return_value=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["", "X"])
+async def test_get_response_outlives_redis_in_the_archive(
+    arax_client, expired_response, prefix
+):
+    # what finish_query archives: the response, its query, then its status and
+    # logs (shepherd_utils/response_archive.py)
+    parts = [
+        {
+            "message": {"knowledge_graph": {"nodes": {}, "edges": {}}, "results": []},
+            "status": "Success",
+        },
+        {"message": {}, "parameters": {"log_level": "DEBUG"}},
+        {"status": "OK", "description": None, "logs": [SHEPHERD_LOG_ENTRY]},
+    ]
+    payload_store.write(
+        ARCHIVED_ID,
+        b"".join(zstandard.compress(json.dumps(part).encode()) for part in parts),
+        payload_store.ARA,
+    )
+    async with arax_client as client:
+        response = await client.get(f"/response/{prefix}{ARCHIVED_ID}")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "Success"
+    assert body["parameters"] == {"log_level": "DEBUG"}
+    assert body["logs"] == [SHEPHERD_LOG_ENTRY]
+    assert body["validation_result"]["status"] == "PASS"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archived", [None, b"not an archive"])
+async def test_get_response_without_a_readable_archive_is_404(
+    arax_client, expired_response, archived
+):
+    if archived is not None:
+        payload_store.write(ARCHIVED_ID, archived, payload_store.ARA)
+    async with arax_client as client:
+        response = await client.get(f"/response/{ARCHIVED_ID}")
+    assert response.status_code == 404
+    assert response.json()["title"] == "Response not found"
 
 
 class _FakeCursor:
@@ -458,6 +600,37 @@ async def test_query_parameters_for_response_reads_the_query(mocker):
     get.return_value = None
     mocker.patch.object(api.arax_status.db, "pool", pool)
     assert await api.arax_status.query_parameters_for_response("r1") == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "in_brain, archived, expected",
+    [(True, True, {"message": {"a": 1}}), (True, False, None), (False, False, None)],
+)
+async def test_status_id_outlives_redis_in_the_archive(
+    arax_client, mocker, tmp_path, in_brain, archived, expected
+):
+    import fakeredis
+
+    response_id = "0b9a6a5e-3c1f-4a55-9d0e-5f3c1a2b4d6e"
+    row = ("q1", None, None, None, None, None, None, response_id, None, "COMPLETED")
+    mocker.patch("shepherd_utils.db.pool", _FakePool(row if in_brain else None))
+    mocker.patch("shepherd_utils.db.data_db_client", fakeredis.aioredis.FakeRedis())
+    mocker.patch.object(api.settings, "ars_payload_dir", str(tmp_path))
+    mocker.patch.object(api.settings, "payload_s3_bucket", "")
+    if archived:
+        # what finish_query archives: the response, its query, then how it ended
+        # (shepherd_utils/response_archive.py)
+        parts = [{"message": {}}, {"message": {"a": 1}}, {"status": "OK", "logs": []}]
+        payload_store.write(
+            response_id,
+            b"".join(zstandard.compress(json.dumps(part).encode()) for part in parts),
+            payload_store.ARA,
+        )
+    async with arax_client as client:
+        response = await client.get("/status", params={"id": "q1"})
+    assert response.status_code == 200
+    assert response.json() == expected
 
 
 @pytest.mark.asyncio
@@ -783,6 +956,21 @@ async def test_entity_get_and_post_go_to_the_synonymizer(status_client, mocker):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method,body",
+    [("GET", None), ("POST", b""), ("POST", b"null"), ("POST", b"{not json")],
+)
+async def test_entity_without_terms_is_a_bad_request(status_client, method, body):
+    async with status_client as client:
+        response = await client.request(method, "/entity", content=body)
+    assert response.status_code == 400
+    assert response.headers["content-type"] == "application/problem+json"
+    problem = response.json()
+    assert problem.pop("detail")
+    assert problem == {"type": "about:blank", "title": "Bad Request", "status": 400}
+
+
+@pytest.mark.asyncio
 async def test_meta_knowledge_graph_formats(status_client, mocker):
     import shepherd_utils.arax.KnowledgeSources.knowledge_source_metadata as ksm
 
@@ -1026,8 +1214,7 @@ async def test_arax_rejects_a_workflow_operation_it_does_not_know(mocker):
     response = await api.arax_sync_query(query)
     body = json.loads(bytes(response.body))
     assert response.status_code == 400
-    assert body["status"] == "UnhandledError"
-    assert any(entry.get("code") == "NotImplementedError" for entry in body["logs"])
+    assert body["status"] == "NotImplementedError"
 
 
 # ---------------------------------------------------------------------------
@@ -1139,6 +1326,40 @@ async def test_query_accepts_arax_bodies(query_client, body):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refused_by,error,status_code",
+    [
+        ("parse_arax_query_body", api.TRAPIRequestError("why"), 400),
+        ("parse_arax_query_body", api.QueryBodyError("why"), 422),
+        ("parse_arax_query_body", api.QueryBodyTooLarge("why"), 413),
+        ("parse_arax_query_body", api.BodyReadTimeout("why"), 408),
+        ("run_query", api.QueryIntakeError("why"), 503),
+    ],
+)
+async def test_a_refused_query_tells_the_ui_why(mocker, refused_by, error, status_code):
+    """ARAX's UI cuts an answer at every "}" that ends a line, and shows the
+    ``detail`` of an error. Without either it shows only a SyntaxError."""
+    import httpx
+
+    mocker.patch.object(
+        api, "parse_arax_query_body", return_value={"stream_progress": True}
+    )
+    mocker.patch.object(api, refused_by, side_effect=error)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=api.ARAX), base_url="http://testserver"
+    ) as client:
+        response = await client.post("/query", json={})
+    assert response.status_code == status_code
+    assert response.headers["content-type"] == "application/json"
+    assert response.text.endswith("}\n")
+    assert response.json() == {
+        "status": "ERROR",
+        "description": "why",
+        "detail": "why",
+    }
+
+
+@pytest.mark.asyncio
 async def test_streamed_query_body_is_validated_then_streamed(query_client):
     client, sync, stream = query_client
     async with client:
@@ -1155,3 +1376,22 @@ def test_heartbeat_timestamp_carries_an_offset():
 
     line = json.loads(api._heartbeat_line())
     assert datetime.fromisoformat(line["timestamp"]).utcoffset() is not None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_meta_kg_refresh_is_an_error_in_the_log(mocker, caplog):
+    """RTXteam/RTX#2908. refresh_meta_kg returns False for most failures."""
+    mocker.patch("shepherd_utils.data_download.ensure_arax_dbs")
+    mocker.patch.object(
+        api, "_refresh_meta_kg", side_effect=[False, RuntimeError("no disk"), True]
+    )
+    mocker.patch.object(
+        api.asyncio, "sleep", side_effect=[None, None, asyncio.CancelledError]
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await api.arax_background_tasks()
+    records = [r for r in caplog.records if r.name == "shepherd.arax.background"]
+    assert [(r.levelname, r.message, bool(r.exc_info)) for r in records] == [
+        ("ERROR", "ARAX meta-KG refresh failed", False),
+        ("ERROR", "ARAX meta-KG refresh failed: no disk", True),
+    ]

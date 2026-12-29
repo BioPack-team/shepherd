@@ -255,10 +255,17 @@ class Settings(BaseSettings):
     # parameters.arax_node_normalization overrides it; see
     # shepherd_utils/arax_normalization.py.
     arax_node_normalization: str = "on"
+    # Where the ARAX port writes the files it creates at runtime: the Biolink
+    # cache (unless arax_biolink_cache_dir is set), the meta-KG JSON backups and
+    # the autocomplete fragment cache. Must be writable by the worker. Empty
+    # means arax_dbs_dir, so a compose volume keeps them across restarts; set it
+    # to a pod-local path (e.g. an emptyDir) when arax_dbs_dir is a read-only
+    # volume shared between pods. See arax_cache_path().
+    arax_cache_dir: str = ""
     # Where the ARAX port's BiolinkHelper caches the Biolink model and its
     # lookup map (must be writable; upstream writes next to its own source
-    # file). Empty means {arax_dbs_dir}/biolink, on the mounted data volume, so
-    # the cache survives restarts; see arax_biolink_cache_path().
+    # file). Empty means {arax_cache_path()}/biolink; see
+    # arax_biolink_cache_path().
     arax_biolink_cache_dir: str = ""
     # ARAX's KP response cache (DEC-18): Expand's KP queries and Connect's results,
     # kept in the data store and shared by every arax worker and the server. An
@@ -280,7 +287,13 @@ class Settings(BaseSettings):
     arax_pathfinder_tier0_overlay_sqlite_filename: str = (
         "tier0-info-for-overlay_v1.0_{version}.sqlite"
     )
-    arax_pathfinder_sqlite_base_url: str = "https://kg2webhost.rtx.ai/tier0-20260928"
+    # ARAX publishes its release files to the public arax-files-public S3
+    # bucket (kg2webhost.rtx.ai no longer gets new releases). The current
+    # release is under current_release/<tier>/artifacts/; older ones move to
+    # archive/tier0/<tier>/artifacts/.
+    arax_pathfinder_sqlite_base_url: str = (
+        "https://arax-files-public.s3.amazonaws.com/current_release/tier0-20260928/artifacts"
+    )
 
     # Data files for the ARAX port's other workers (Overlay, Infer, Expand, the
     # UI-facing API), set up the same way as the pathfinder DBs above: one
@@ -290,17 +303,21 @@ class Settings(BaseSettings):
     # here -- use arax_pathfinder_sqlite_paths() for those.
     # {version} in a filename template is filled from arax_tier_version.
     # Each *_url, when set, replaces the default {arax_dbs_base_url}/{filename}
-    # for that one file (the defaults are placeholders until the real files are
-    # published).
+    # for that one file. COHD is not in the ARAX release folder, so its default
+    # URL does not resolve: set arax_cohd_url or put the file there yourself.
     arax_dbs_dir: str = "arax_dbs"
     # tier0-20260928 (DEC-30): curie_to_pmids is int32 PMID blobs, and the
     # ExplainableDTD mapping tables use the extra_attributes schema
     arax_tier_version: str = "tier0-20260928"
-    arax_dbs_base_url: str = "https://kg2webhost.rtx.ai/tier0-20260928"
+    arax_dbs_base_url: str = (
+        "https://arax-files-public.s3.amazonaws.com/current_release/tier0-20260928/artifacts"
+    )
     arax_curie_to_pmids_sqlite_filename: str = "curie_to_pmids_v1.0_{version}.sqlite"
     arax_curie_to_pmids_url: str = ""
+    # v1.1 (RTXteam/RTX#2967): the same schema as v1.0, rebuilt so that nodes
+    # no longer come back named the literal string "None"
     arax_explainable_dtd_db_filename: str = (
-        "ExplainableDTD_v1.0-{version}-all_with_paths.db"
+        "ExplainableDTD_v1.1-{version}-all_with_paths.db"
     )
     arax_explainable_dtd_url: str = ""
     arax_autocomplete_sqlite_filename: str = "autocomplete_v1.0_{version}.sqlite"

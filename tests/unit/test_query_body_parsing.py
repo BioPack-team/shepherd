@@ -293,6 +293,19 @@ def test_openapi_every_ref_resolves(app):
         _resolve(document, ref)
 
 
+@pytest.mark.parametrize("app", ALL_APPS)
+def test_only_arax_says_which_kinds_of_query_it_takes(app):
+    """ARAX's flags are not in the config that all ARAs share: nobody checked
+    them for the other ARAs."""
+    x_trapi = app.openapi()["info"]["x-trapi"]
+    flags = {key: value for key, value in x_trapi.items() if key.endswith("query")}
+    assert flags == (
+        {"multicuriequery": False, "asyncquery": True, "pathfinderquery": True}
+        if app is ARAX
+        else {}
+    )
+
+
 def test_server_openapi_is_trapi_2():
     """The top-level app's document declares TRAPI 2.0, and the TRAPI
     component schemas it carries resolve."""

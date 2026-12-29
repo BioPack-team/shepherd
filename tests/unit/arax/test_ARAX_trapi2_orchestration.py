@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import threading
+import types
 
 import pytest
 
@@ -96,14 +97,9 @@ def _stream(araxq, query):
 def test_an_uncaught_error_outside_the_action_loop_ends_the_stream(monkeypatch, target):
     """upstream trapi2.0 (775b97a1): asynchronous_query records the exception
     and still sets DONE, so query_return_stream ends."""
-    import time
-
     from shepherd_utils.arax.ARAX_query import ARAXQuery
 
     def boom(*args, **kwargs):
-        # Not at once: query_return_stream (upstream's) yields nothing at all
-        # when the query thread is already DONE at its first status check
-        time.sleep(0.5)
         raise RuntimeError("boom")
 
     monkeypatch.setattr(target, boom)
@@ -115,6 +111,27 @@ def test_an_uncaught_error_outside_the_action_loop_ends_the_stream(monkeypatch, 
     assert araxq.response.error_code == "UncaughtError"
     assert "boom" in araxq.response.message
     assert "message" in lines[-1]  # the envelope is the last line
+
+
+def test_a_query_that_is_done_at_once_still_streams_its_envelope(monkeypatch):
+    """The query thread can finish before query_return_stream first looks at
+    its status (a short query on a busy machine). Here it always does."""
+    from shepherd_utils.arax import ARAX_query
+
+    class FinishedAtStart(threading.Thread):
+        def start(self):
+            super().start()
+            self.join()
+
+    monkeypatch.setattr(
+        ARAX_query,
+        "threading",
+        types.SimpleNamespace(Thread=FinishedAtStart, Lock=threading.Lock),
+    )
+    lines = _stream(ARAX_query.ARAXQuery(), _query())
+    assert any(line.get("message") == "in asynchronous_query" for line in lines)
+    assert lines[-1]["status"] == "Success"
+    assert set(lines[-1]["message"]["query_graph"]["nodes"]) == {"n0", "n1"}
 
 
 def test_asynchronous_query_sets_done_after_an_uncaught_error(monkeypatch):
@@ -368,6 +385,41 @@ def test_connect_knodes_translation():
     ]
 
 
+def test_connect_knodes_counts_an_empty_category_list_as_none():
+    """Upstream master (7efb2b457): no Fisher's exact test for such a qnode."""
+    from shepherd_utils.arax.ARAX_response import ARAXResponse
+    from shepherd_utils.arax.operation_to_ARAXi import WorkflowToARAXi
+
+    query_graph = {
+        "nodes": {
+            "a": {"ids": ["CHEBI:1"], "categories": []},
+            "b": {"categories": ["biolink:Gene"]},
+        },
+        "edges": {"e0": {"subject": "a", "object": "b"}},
+    }
+    araxi = WorkflowToARAXi().translate(
+        [{"id": "overlay_connect_knodes"}], query_graph, ARAXResponse()
+    )
+    assert [step for step in araxi if "fisher" in step] == []
+
+
+def test_a_null_operations_beside_a_workflow_is_an_absent_one(monkeypatch):
+    from shepherd_utils.arax.ARAX_query import ARAXQuery
+
+    planned = []
+
+    def execute_processing_plan(self, query, mode="ARAX"):
+        planned.extend(query["operations"]["actions"])
+        return self.response
+
+    monkeypatch.setattr(ARAXQuery, "execute_processing_plan", execute_processing_plan)
+    query = _query(workflow=[{"id": "score"}])
+    query["operations"] = None
+    response = _run(query)
+    assert response.status == "OK", response.show()
+    assert planned == ["rank_results()"]
+
+
 # --- item 8 ----------------------------------------------------------------
 
 
@@ -402,6 +454,72 @@ def test_expand_options_come_from_additional_properties_and_query_options(
     envelope = response.envelope.to_dict()
     assert envelope["query_options"]["prune_threshold"] == 10
     assert "additional_properties" not in envelope
+
+
+@pytest.mark.parametrize(
+    "extra, kp_timeout",
+    [
+        ({"stream_progress": True, "parameters": {"timeout": 29.2}}, 30),
+        # what the query says for Expand itself wins
+        (
+            {
+                "stream_progress": True,
+                "parameters": {"timeout": 30},
+                "additional_properties": {"kp_timeout": 7},
+            },
+            7,
+        ),
+        ({"stream_progress": True, "parameters": {"timeout": "30"}}, 30),
+        ({"stream_progress": True, "parameters": {"timeout": "soon"}}, None),
+        ({"stream_progress": True, "parameters": {"timeout": True}}, None),
+        ({"stream_progress": True, "parameters": {"timeout": float("inf")}}, None),
+        ({"stream_progress": True, "parameters": {"timeout": None}}, None),
+        ({"stream_progress": True, "parameters": {"timeout": 0}}, None),
+        ({"stream_progress": True, "parameters": {"timeout": -1}}, None),
+        # not streamed: TRAPI's time to wait for the whole Response
+        ({"parameters": {"timeout": 30}}, None),
+    ],
+)
+def test_timeout_is_the_kp_timeout_of_a_streamed_query(monkeypatch, extra, kp_timeout):
+    """DEC-40: the ARAX UI, which streams, sends its per-KP limit there."""
+    from shepherd_utils.arax import ARAX_query
+
+    seen = []
+
+    def apply(self, response, parameters, mode=None):
+        seen.append(dict(parameters))
+        return response
+
+    monkeypatch.setattr(ARAX_query.ARAXExpander, "apply", apply)
+    response = _run(_query(actions=["expand()", "return(store=false)"], **extra))
+    assert response.status == "OK", response.show()
+    (parameters,) = seen
+    assert parameters.get("kp_timeout") == kp_timeout
+
+
+def test_expand_options_reach_a_plan_without_a_message(monkeypatch):
+    """Such a plan starts a new envelope, which used to lose them."""
+    from shepherd_utils.arax import ARAX_query
+
+    seen = []
+
+    def apply(self, response, parameters, mode=None):
+        seen.append(dict(parameters))
+        return response
+
+    monkeypatch.setattr(ARAX_query.ARAXExpander, "apply", apply)
+    response = _run(
+        {
+            "operations": {"actions": ["expand()", "return(store=false)"]},
+            "additional_properties": {"kp_timeout": 7, "prune_threshold": 20},
+            "return_minimal_metadata": True,
+        }
+    )
+    assert response.status == "OK", response.show()
+    (parameters,) = seen
+    assert parameters["kp_timeout"] == 7
+    assert parameters["prune_threshold"] == 20
+    assert parameters["return_minimal_metadata"] is True
 
 
 @pytest.mark.parametrize(
