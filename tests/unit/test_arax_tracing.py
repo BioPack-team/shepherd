@@ -2,6 +2,8 @@
 queries produce, recorded with an in-memory exporter."""
 
 import asyncio
+import json
+import threading
 
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
@@ -218,3 +220,17 @@ def test_expand_kp_span_reports_the_kps_answer(spans):
     assert span.attributes["arax.kp.nodes"] == 3
     assert span.attributes["arax.kp.status"] == "Timed out"
     assert span.status.status_code is StatusCode.ERROR
+
+
+def test_a_query_done_before_the_stream_is_read_is_still_streamed(spans, monkeypatch):
+    start = threading.Thread.start
+
+    def start_and_finish(thread):
+        start(thread)
+        thread.join(30)
+
+    query = ARAXQuery(response_id="r3")
+    monkeypatch.setattr(threading.Thread, "start", start_and_finish)
+    lines = list(query.query_return_stream(dict(PLAN)))
+    assert len(lines) > 1
+    assert "message" in json.loads(lines[-1])
