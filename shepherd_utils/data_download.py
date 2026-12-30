@@ -339,6 +339,24 @@ def ensure_pathfinder_search_graph(logger: Optional[logging.Logger] = None) -> N
     )
 
 
+def ensure_arax_xcrg_search_graph(logger: Optional[logging.Logger] = None) -> None:
+    """Ensure the search graph connect(action=xcrg) narrows its queries with is
+    present.
+
+    Every qualified ``affects`` edge of the knowledge graph, scored as xCRG
+    scores it, as memory-mapped arrays written by
+    ``scripts/build_arax_xcrg_graph.py``. Without it the queries go out as the
+    package sends them (``shepherd_utils/arax_xcrg_graph.py``).
+    """
+    ensure_lmdb_dataset(
+        name="arax_xcrg",
+        target_dir=settings.arax_xcrg_search_graph_dir,
+        required_files=["meta.json", "offsets.npy", "targets.npy", "scores.npy"],
+        url=settings.arax_xcrg_search_graph_url,
+        logger=logger,
+    )
+
+
 def ensure_graphenrich_duckdb(logger: Optional[logging.Logger] = None) -> None:
     """Ensure aragorn.graphenrich's DuckDB graph is present, fetching and
     extracting the ``.tar.gz`` at ``graphenrich_duckdb_url`` when missing.

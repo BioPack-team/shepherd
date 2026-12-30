@@ -9,6 +9,7 @@ pathfinder_embeddings/
 pathfinder_search_graph/
 arax_pathfinder_dbs/
 arax_dbs/
+arax_xcrg_search_graph/
 
 # Project specific
 # scripts/ holds local output; the ARS parity tooling in it is tracked, and

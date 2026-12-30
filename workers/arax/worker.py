@@ -45,7 +45,12 @@ import httpx
 from opentelemetry.propagate import extract, inject
 from opentelemetry.trace import Status, StatusCode, get_current_span
 
-from shepherd_utils import arax_normalization, arax_xcrg_patches, process_usage
+from shepherd_utils import (
+    arax_normalization,
+    arax_xcrg_candidates,
+    arax_xcrg_patches,
+    process_usage,
+)
 from shepherd_utils.arax_progress import finish_progress, push_progress
 from shepherd_utils.arax_tracing import instrument_arax
 from shepherd_utils.config import settings
@@ -58,6 +63,7 @@ from shepherd_utils.data_download import (
     arax_biolink_cache_path,
     ensure_arax_dbs,
     ensure_arax_pathfinder_dbs,
+    ensure_arax_xcrg_search_graph,
 )
 from shepherd_utils.db import (
     _get_sync_data_db,
@@ -585,6 +591,7 @@ def arax_query_task(
         _set_query_attributes(span, query)
         response = None
         arax_xcrg_patches.reset()
+        arax_xcrg_candidates.reset()
         usage = process_usage.snapshot()
         try:
             # A pool child runs one query at a time, so it can go without the
@@ -615,8 +622,9 @@ def arax_query_task(
             del response
             if in_pool_child:
                 span.set_attribute("arax.gc.deferred_collect_ms", collect_garbage())
-            for key, value in arax_xcrg_patches.stats().items():
-                span.set_attribute(key, value)
+            for stats in (arax_xcrg_patches.stats(), arax_xcrg_candidates.stats()):
+                for key, value in stats.items():
+                    span.set_attribute(key, value)
             # Computing or waiting: this process's CPU time against the wall
             # time, and what its container was kept waiting for
             for key, value in process_usage.since(usage).items():
@@ -883,6 +891,35 @@ def warm_biolink_cache(logger: logging.Logger) -> None:
     )
 
 
+def warm_xcrg_search_graph(logger: logging.Logger) -> None:
+    """Read the xCRG search graph once, so the page cache holds it before the
+    first query that narrows its two-hop queries with it. The pool's children
+    all read the same copy (shepherd_utils/arax_xcrg_graph.py). Nothing to do
+    when there is no search graph: the queries then go out as the package
+    sends them."""
+    from shepherd_utils import arax_xcrg_graph
+
+    started = time.monotonic()
+    try:
+        graph = arax_xcrg_graph.open_graph(settings.arax_xcrg_search_graph_dir)
+        if graph is None:
+            return
+        read = graph.read_through()
+    except Exception as e:
+        logger.warning(
+            f"Could not read the xCRG search graph in "
+            f"{settings.arax_xcrg_search_graph_dir} ({type(e).__name__}: {e}); "
+            "xCRG's queries will not be narrowed"
+        )
+        return
+    logger.info(
+        f"xCRG search graph ready in {settings.arax_xcrg_search_graph_dir} "
+        f"({graph.meta['qualified_edges']:,} qualified edges of the "
+        f"{graph.release or 'unnamed'} release, {read / 1e6:.0f} MB, "
+        f"{time.monotonic() - started:.1f}s)"
+    )
+
+
 # One KP-cache refresh pass runs at a time across every arax worker replica
 KP_CACHE_REFRESH_LOCK_KEY = "arax_kp_cache:refresh_lock"
 # A pass stops starting queries after 60 s (REFRESH_TIME_LIMIT_SECONDS), and each
@@ -938,6 +975,7 @@ async def poll_for_tasks():
     ensure_arax_pathfinder_dbs(LOGGER)
     if settings.arax_internal_default:
         ensure_arax_dbs(ARAX_WORKER_DBS, LOGGER)
+        ensure_arax_xcrg_search_graph(LOGGER)
     else:
         LOGGER.info(
             "ARAX_INTERNAL_DEFAULT is false; skipping the in-process ARAX data "
@@ -945,6 +983,7 @@ async def poll_for_tasks():
         )
     loop = asyncio.get_running_loop()
     await loop.run_in_executor(None, warm_biolink_cache, LOGGER)
+    await loop.run_in_executor(None, warm_xcrg_search_graph, LOGGER)
     # held so the task isn't garbage-collected
     BACKGROUND_TASKS.add(asyncio.create_task(kp_cache_refresh_loop(loop, LOGGER)))
     # ARAX's plan is CPU-heavy (Resultify, the ranker, overlays) and starts its

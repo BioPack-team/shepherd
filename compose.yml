@@ -698,6 +698,11 @@ services:
       # drugs and COHD into arax_dbs.
       - ./arax_pathfinder_dbs:/app/arax_pathfinder_dbs
       - ./arax_dbs:/app/arax_dbs
+      # connect(action=xcrg) narrows its two-hop queries with the search graph
+      # here, when scripts/build_arax_xcrg_graph.py has written one (README
+      # "Worker data (LMDB / sqlite) downloads"); without it the queries go out
+      # as the package sends them.
+      - ./arax_xcrg_search_graph:/app/arax_xcrg_search_graph
   arax_pathfinder:
     container_name: arax_pathfinder
     init: true

@@ -304,6 +304,18 @@ class Settings(BaseSettings):
     # COHD stays on its KG2.8.0 build, as in ARAX (DEC-6).
     arax_cohd_db_filename: str = "COHDdatabase_v1.0_KG2.8.0.db"
     arax_cohd_url: str = ""
+
+    # connect(action=xcrg): the search graph that says which chemicals (or
+    # genes) xCRG's two-hop queries need to ask Retriever about, built from the
+    # same knowledge graph by scripts/build_arax_xcrg_graph.py. Without it the
+    # queries go out as the package sends them, and the answer is the same
+    # either way (shepherd_utils/arax_xcrg_graph.py).
+    arax_xcrg_search_graph_dir: str = "/app/arax_xcrg_search_graph"
+    arax_xcrg_search_graph_url: str = ""
+    # How many candidates a query keeps by rank, before the margin that makes
+    # the narrowing safe. A query returns 500 results, so fewer than 500 is
+    # raised to 500; the margin usually keeps more than this anyway.
+    arax_xcrg_candidate_limit: int = 2000
     # End of ARAX configs
 
     pathfinder_redis_host: str = "host.docker.internal"

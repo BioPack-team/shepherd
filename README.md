@@ -116,7 +116,7 @@ commit to git (they're gitignored and volume-mounted from the host):
 - **`aragorn_graphenrich`** → `./graphenrich/` (`graphenrich.duckdb`)
 - **`score_paths`** → `./pathfinder_embeddings/` (a directory-style LMDB)
 - **`arax_pathfinder`** → `./arax_pathfinder_dbs/` (`curie_ngd_v1.0_<tier-version>.sqlite`, `tier0-info-for-overlay_v1.0_<tier-version>.sqlite`, `general_concepts.json`)
-- **arax** (the in-process ARAX port) → `./arax_dbs/` (`curie_to_pmids_v1.0_<tier-version>.sqlite`, `ExplainableDTD_v1.0-<tier-version>-all_with_paths.db`, `fda_approved_drugs_v1.0.pickle`, `COHDdatabase_v1.0_KG2.8.0.db`), plus the arax_pathfinder sqlite dbs in `./arax_pathfinder_dbs/`. The server's ARAX API fetches `autocomplete_v1.0_<tier-version>.sqlite` into the same `./arax_dbs/` (and keeps its meta-KG backups there). The arax worker also caches the Biolink model and ARAX's Biolink lookup map in `./arax_dbs/biolink/`, built at startup so it survives restarts (`ARAX_BIOLINK_CACHE_DIR` moves it).
+- **arax** (the in-process ARAX port) → `./arax_xcrg_search_graph/` (the xCRG search graph, below) and `./arax_dbs/` (`curie_to_pmids_v1.0_<tier-version>.sqlite`, `ExplainableDTD_v1.0-<tier-version>-all_with_paths.db`, `fda_approved_drugs_v1.0.pickle`, `COHDdatabase_v1.0_KG2.8.0.db`), plus the arax_pathfinder sqlite dbs in `./arax_pathfinder_dbs/`. The server's ARAX API fetches `autocomplete_v1.0_<tier-version>.sqlite` into the same `./arax_dbs/` (and keeps its meta-KG backups there). The arax worker also caches the Biolink model and ARAX's Biolink lookup map in `./arax_dbs/biolink/`, built at startup so it survives restarts (`ARAX_BIOLINK_CACHE_DIR` moves it).
 
 So a new developer doesn't have to source these by hand, each worker can fetch its dataset on first
 startup. Two download mechanisms are supported, depending on where the dataset lives:
@@ -207,6 +207,27 @@ they're missing and a URL is configured, it fetches them into that directory —
 host, so the data persists across restarts and is only downloaded once. If the files are already
 present, or no source is configured, the download is skipped (production mounts this data out of
 band, so it's unaffected).
+
+**The xCRG search graph** (`ARAX_XCRG_SEARCH_GRAPH_DIR`, default `/app/arax_xcrg_search_graph`) is
+optional. `connect(action=xcrg)` answers an inferred MVP2 query by asking Retriever for every chemical
+that reaches the pinned gene through one of 487 transcription factors, and then scores tens of thousands
+of them to keep 500. Each edge's term in that score depends only on that edge, so the search graph
+scores every qualified `affects` edge of the knowledge graph once per release, and the worker pins only
+the candidates that can reach the top 500 — Retriever then answers a query with every end pinned, and
+the package parses, merges and ranks a fraction of what it does now. The answer is the same one either
+way; `shepherd_utils/arax_xcrg_graph.py` says what makes that so. Build it from the same gandalf graph
+Retriever serves (needs `gandalf-csr` and `catrax-xcrg` installed):
+
+```sh
+python scripts/build_arax_xcrg_graph.py --graph gandalf_mmap --out arax_xcrg_search_graph
+```
+
+Without the directory (or with `ARAX_XCRG_SEARCH_GRAPH_DIR` pointing nowhere) the queries go out as the
+package sends them. It has to be rebuilt when the knowledge graph changes or `catrax-xcrg` is upgraded:
+the worker compares both and says so in the log rather than narrowing with stale scores.
+`ARAX_XCRG_SEARCH_GRAPH_URL` fetches a prebuilt one as a `.tar.gz`, like the LMDB datasets above, and
+`ARAX_XCRG_CANDIDATE_LIMIT` (default 2000) is how many candidates a query keeps by rank before the
+margin that makes the narrowing safe.
 
 Downloads are bounded by `DATASET_DOWNLOAD_TIMEOUT_SEC` (default 60), which applies per socket
 operation rather than to the whole transfer — a large file downloads for as long as it needs, but a

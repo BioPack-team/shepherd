@@ -15,6 +15,7 @@ are DEC-35 to DEC-37 in `docs/ARAX_PORT_BASELINE.md`.
 | xCRG merges Retriever's graphs by reference (DEC-37) | 0.9-14.8 s per MVP2 query | Identical |
 | xCRG builds its final graph with shallow copies (DEC-37) | 0.2-6.1 s per MVP2 query; with the two above, 18-39% less peak memory | Identical |
 | xCRG reads one NGD row per pair of nodes (DEC-37) | 6.0-21.4 s per MVP2 query, most of it waiting on the disk | Identical in all 12 MVP2 queries, and on any query with the current NGD database: see below |
+| xCRG asks Retriever only about the candidates that can reach the top 500 | 2.5-4x the wall and CPU time of an MVP2 query, where a search graph is built | Identical: see below |
 
 The xCRG rows are the time the query spent inside the replaced functions
 before, less the time after. Those timers ran with the garbage collector on,
@@ -71,6 +72,70 @@ the package finds, and it costs nothing unless the pinned node's row is
 empty. A score missing from a row that has other entries would not be found
 (`test_a_score_missing_from_a_row_with_other_entries_is_not_found`); neither
 file has one.
+
+### Narrowing xCRG's two-hop queries
+
+An inferred MVP2 query ("which chemicals increase this gene's activity?")
+asks Retriever for every chemical with a direct `affects` edge to the pinned
+gene, and for every chemical that reaches it through one of 487
+transcription factors. The second part is the expensive one: six Retriever
+queries whose answers hold tens of thousands of chemicals, every one of which
+is parsed, merged and scored, before `filter_results` keeps 500.
+
+A candidate's score is a sum over the edges that support it
+(`ranking.Custom_Ranker`), and each edge's term depends only on that edge:
+its publication, study and evidence counts, its knowledge level, agent type
+and confidence score. None of it depends on the query. So
+`scripts/build_arax_xcrg_graph.py` scores every qualified `affects` edge of
+the knowledge graph once per release, into the memory-mapped search graph
+`shepherd_utils/arax_xcrg_graph.py` reads, and the worker pins the
+candidates that can reach the top 500 in the queries it sends
+(`shepherd_utils/arax_xcrg_candidates.py`). Retriever then answers a query
+with every end pinned, and xCRG parses, merges and ranks a fraction of what
+it does now. Without a search graph the queries go out as the package sends
+them.
+
+**The answer is the same one.** What makes that so:
+
+- the kept set is far larger than the 500 results a query returns (2000 by
+  rank, `ARAX_XCRG_CANDIDATE_LIMIT`), and every candidate dropped scores
+  below every candidate kept, by xCRG's own formula;
+- a candidate's score carries one term the search graph does not know, the
+  NGD of the pair, which adds at most `ngd_score_factor` (10,000). The kept
+  set is extended by that much again, so a dropped candidate cannot reach
+  the top 500 however its NGD turns out -- without reading the NGD database
+  at all. Ties fall out of the same rule;
+- the direct query is not narrowed, so every chemical with a direct edge is
+  in the answer whatever the search graph says, and the halving xCRG applies
+  to a candidate without direct edges is applied here to every candidate,
+  which can only understate the ones that have them;
+- Retriever expands a pinned node by one subclass hop, which would fold a
+  candidate's subclass children into the candidate and give it support edges
+  it does not have today, so the queries carry gandalf's `subclass_qnodes`,
+  which holds the expansion to the nodes the package pins itself. The
+  pinned node's own children and the factors' are followed by the search
+  graph, with the score of the composite edge Retriever binds for them;
+- a search graph built from another knowledge graph release, or by another
+  version of `catrax-xcrg`, scores the wrong edges. The worker compares both
+  (the release against what Retriever says it answered from) and leaves the
+  queries alone rather than narrowing with stale scores.
+
+`tests/unit/test_arax_xcrg_graph.py` builds a gandalf graph of the shape an
+MVP2 query walks -- subclass children at both ends, chemicals that are
+subclasses of other chemicals, edges whose qualifiers or predicates a query
+does not match -- and compares the whole answer, result for result and score
+for score, with and without the narrowing, for a pinned gene in both
+directions and for a pinned chemical. It also checks each edge's stored
+score against the package's own `get_qualified_stmt`, and that nothing the
+package's own queries find is missing from the candidates.
+
+What it does not cover: a subclass chain deeper than one hop, and an
+attribute a future `catrax-xcrg` scores and the builder does not (hence the
+version check). An edge whose knowledge level or agent type the package's
+enums do not hold -- `not_provided`, which is what gandalf stores for an
+edge that carries neither -- makes the package raise today, so a query that
+meets one fails; the builder counts those and scores them without the term
+it cannot read.
 
 ## All together
 
@@ -135,6 +200,22 @@ where each query's time goes, step by step. `benchmarks/arax/xcrg_bench.py`
 still runs xCRG both ways on a synthetic query (43.0 s as released, 11.2 s
 with the replacements, the same answer).
 
+The narrowing was measured separately, on a gandalf graph the size of a real
+query's neighbourhood (487 transcription factors, 9,000 chemicals, 73,000
+qualified edges carrying what real tier-0 edges carry) with gandalf answering
+in process, each run with the replacements above already in place:
+
+| | Wall (s) | CPU (s) | Results from Retriever | Answer |
+|---|---|---|---|---|
+| As released | 21.0 | 20.0 | 51,507 in 108 MB | |
+| Narrowed, 2,000 candidates | 8.3 | 7.7 | 22,955 in 49 MB | identical |
+| Narrowed, 500 candidates | 3.9 | 3.4 | 9,633 in 21 MB | identical |
+
+The search graph was 2 MB for that graph, and finding the candidates took
+60-220 ms of the query. The limit trades the margin's safety net against the
+work: 500 is as exact as 2,000 by the rule above, and 2,000 leaves room for a
+modelling difference the tests have not caught.
+
 ## What a query records
 
 On its `arax.query` span:
@@ -143,6 +224,7 @@ On its `arax.query` span:
 |---|---|
 | `arax.gc.deferred_collect_ms` | The one garbage collection after the query |
 | `arax.xcrg.<function>.calls`, `.ms` | Calls of, and time in, each xCRG function the port replaces: `filter`, `merge`, `copy_edge`, `edge_bindings`, `ngd_score` |
+| `arax.xcrg.candidates.*` | The narrowing: how many candidates the search graph `considered` and `kept`, how many came from the direct query (`direct`), how many were `pinned` in the two-hop queries, the `ms` it took, whether it `narrowed` anything and the `reason` when it did not |
 | `arax.process.wall_ms`, `cpu_ms`, `cpu_share` | The process's CPU time against the wall time: computing or waiting |
 | `arax.process.max_rss_mb` | Peak memory of the process so far |
 | `arax.process.involuntary_switches`, `voluntary_switches` | Times the kernel took the CPU away, and times the process gave it up |
