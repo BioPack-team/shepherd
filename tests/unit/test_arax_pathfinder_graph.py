@@ -581,6 +581,7 @@ def test_a_search_graph_lets_queries_share_a_cpu(
     if has_graph:
         graph.read_through.return_value = 1
     mocker.patch.object(worker.arax_pathfinder_graph, "open_graph", return_value=graph)
+    mocker.patch.object(worker, "load_biolink")
     pool = mocker.patch.object(worker, "ProcessPoolManager")
     loop = mocker.patch.object(worker, "run_poll_loop")
     asyncio.run(worker.poll_for_tasks())
