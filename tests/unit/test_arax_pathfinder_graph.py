@@ -3,6 +3,7 @@
 gives what catrax-pathfinder gives when it asks gandalf and scores per query."""
 
 import argparse
+import asyncio
 import json
 import logging
 import random
@@ -563,3 +564,25 @@ def test_a_search_graph_of_another_release_is_reported(
         )
     assert len(result["analyses"]) == 500
     assert ("release v1, and Retriever is serving v2" in caplog.text) == warns
+
+
+@pytest.mark.parametrize("has_graph, slots", [(True, 6), (False, 2)])
+def test_a_search_graph_lets_queries_share_a_cpu(
+    worker, monkeypatch, mocker, has_graph, slots
+):
+    monkeypatch.delenv("POOL_MAX_WORKERS", raising=False)
+    monkeypatch.setattr("shepherd_utils.cpu.available_cpu_count", lambda: 2)
+    for name in dir(worker):
+        if name.startswith("ensure_arax"):
+            mocker.patch.object(worker, name)
+    if hasattr(worker, "arax_pathfinder_patches"):
+        mocker.patch.object(worker, "arax_pathfinder_patches")
+    graph = mocker.MagicMock(release="1") if has_graph else None
+    if has_graph:
+        graph.read_through.return_value = 1
+    mocker.patch.object(worker.arax_pathfinder_graph, "open_graph", return_value=graph)
+    pool = mocker.patch.object(worker, "ProcessPoolManager")
+    loop = mocker.patch.object(worker, "run_poll_loop")
+    asyncio.run(worker.poll_for_tasks())
+    assert pool.call_args.args[0] == slots
+    assert loop.call_args.args[3] == slots

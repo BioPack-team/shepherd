@@ -725,8 +725,11 @@ services:
     init: true
     environment:
       <<: *postgres_budget
-    cpus: 6
-    mem_limit: 22g
+    # For searching a search graph (see the volumes below): 6 queries at a time
+    # use about 2 CPUs and 1.5 GB. Without one, a query takes far more of both:
+    # raise these to 6 and 22g.
+    cpus: 2
+    mem_limit: 5g
     build:
       context: .
       dockerfile: workers/arax_pathfinder/Dockerfile
