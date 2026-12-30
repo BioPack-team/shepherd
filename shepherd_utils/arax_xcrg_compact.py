@@ -541,8 +541,14 @@ def _build(ctx: Run_Context, responses: list[dict], clock) -> dict:
     started = time.perf_counter()
     ranked = _rank(ctx, answers, edges)
     clock("rank", started)
+    return _finish(ctx, ranked, nodes, edges, aux, responses[0], clock)
 
+
+def _finish(ctx, ranked, nodes, edges, aux, first: dict, clock) -> dict:
+    """The second half of ``build_trapi_clean_response``: the ranked answers as
+    a TRAPI response, with only what they reference."""
     started = time.perf_counter()
+    subject, obj = ctx.subject_qid, ctx.object_qid
     final = _Final(nodes, edges, aux)
     pmids = _SharedPmids(ctx)
     template = _inferred_edge_template(ctx)
@@ -611,7 +617,6 @@ def _build(ctx: Run_Context, responses: list[dict], clock) -> dict:
     if final.aux:
         message["auxiliary_graphs"] = final.aux
     clock("finalize", started)
-    first = responses[0]
     return {
         "schema_version": first.get("schema_version") or ctx.trapi_schema_version,
         "biolink_version": first.get("biolink_version") or ctx.config.biolink_version,

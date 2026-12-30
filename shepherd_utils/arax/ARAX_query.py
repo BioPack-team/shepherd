@@ -70,6 +70,7 @@ import contextlib
 import functools
 import yaml
 
+from shepherd_utils import arax_experiments
 from shepherd_utils.arax.ARAX_response import ARAXResponse
 from shepherd_utils.arax.actions_parser import ActionsParser
 from shepherd_utils.arax.ARAX_query_graph_interpreter import ARAXQueryGraphInterpreter
@@ -267,6 +268,11 @@ class response_locking(ARAXResponse):
     def __add_message(self, message, level, code=None):
         with self.lock:
             super()._add_message(message, level, code)
+
+if arax_experiments.on("lite_models"):
+    from shepherd_utils import arax_lite_models
+    arax_lite_models.install(arax_experiments.on("lazy_attributes"))
+
 
 class ARAXQuery:
 

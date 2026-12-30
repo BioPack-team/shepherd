@@ -267,6 +267,7 @@ def main() -> None:
         NodeSynonymizer._resolved_node_normalizer_url = os.environ[
             "SAVINGS_NODENORM_URL"
         ]
+    worker.warm_query_checks()  # a child's prewarm, or its first query
     setup_seconds = time.perf_counter() - setup_started
 
     with open(args.query) as f:

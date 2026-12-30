@@ -47,9 +47,11 @@ import aiohttp
 import requests
 from typing import cast, Any, Collection
 
+import orjson
 import redis
 import zstandard
 
+from shepherd_utils import arax_experiments
 from shepherd_utils.config import settings
 from shepherd_utils.db import _get_sync_data_db
 
@@ -90,6 +92,11 @@ def response_key(query_hash: str) -> str:
 
 
 def _encode(obj: Any) -> bytes:
+    if arax_experiments.on("fast_save"):
+        try:
+            return zstandard.compress(orjson.dumps(obj))
+        except TypeError:
+            pass  # json's own rules decide
     return zstandard.compress(json.dumps(obj).encode())
 
 
