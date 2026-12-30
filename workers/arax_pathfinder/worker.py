@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import resource
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -114,13 +115,30 @@ def get_blocked_list(logger: logging.Logger):
     return _blocked_list_cache
 
 
+def load_biolink() -> BiolinkHelper:
+    """The Biolink model, from the files cached in ``BIOLINK_CACHE_DIR``.
+
+    ``BiolinkHelper`` writes those files in place when they are missing, so
+    pool children starting together read each other's half-written ones. Here
+    they are built in a directory of their own and moved in once whole.
+    """
+    cache = Path(BIOLINK_CACHE_DIR)
+    if any(cache.glob(f"biolink_lookup_map_{BIOLINK_VERSION}_*.pickle")):
+        return BiolinkHelper(BIOLINK_VERSION, BIOLINK_CACHE_DIR)
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache) as own:
+        helper = BiolinkHelper(BIOLINK_VERSION, own)
+        for path in Path(own).iterdir():
+            path.replace(cache / path.name)
+    return helper
+
+
 def get_descendants(category: str):
     """Biolink descendants of ``category``, memoized per pool child."""
     global _biolink_helper
     if category not in _descendants_cache:
         if _biolink_helper is None:
-            Path(BIOLINK_CACHE_DIR).mkdir(parents=True, exist_ok=True)
-            _biolink_helper = BiolinkHelper(BIOLINK_VERSION, BIOLINK_CACHE_DIR)
+            _biolink_helper = load_biolink()
         _descendants_cache[category] = set(_biolink_helper.get_descendants(category))
     return _descendants_cache[category]
 
@@ -586,6 +604,18 @@ async def poll_for_tasks():
             f"knowledge graph release {graph.release or 'unknown'}: {len(graph):,} "
             f"nodes, {len(graph.neighbors):,} scored neighbours; read {size / 1e9:.1f} "
             f"GB in {time.perf_counter() - started:.1f} s"
+        )
+    # Fetch the blocked-concept list once here rather than per task, so the pool
+    # children only ever read it. It lives on the same volume as the sqlite dbs,
+    # so this is a no-op after the first run.
+    ensure_arax_blocked_list(LOGGER)
+    # The same for the Biolink model, which every query needs.
+    try:
+        load_biolink()
+    except Exception as e:
+        LOGGER.warning(
+            f"Could not load the Biolink model ({type(e).__name__}: {e}); "
+            "the first queries will try again"
         )
     loop = asyncio.get_running_loop()
     # Size the pool by the pod's actual CPU allocation (cgroup limit), not
