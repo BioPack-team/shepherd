@@ -19,13 +19,21 @@ from shepherd_utils import arax_xcrg_patches
 
 GENE = "NCBIGene:999999"
 # What stats() counts
-LABELS = ("filter", "merge", "copy_edge", "edge_bindings", "ngd_score")
+LABELS = (
+    "filter",
+    "merge",
+    "copy_edge",
+    "edge_bindings",
+    "ngd_score",
+    "ngd_publications",
+)
 
 
 @pytest.fixture(autouse=True)
 def installed():
     assert arax_xcrg_patches.install()
     arax_xcrg_patches.reset()
+    arax_xcrg_patches._pmids.clear()
 
 
 @contextlib.contextmanager
@@ -396,6 +404,55 @@ def test_ngd_score_of_a_missing_or_repeated_node_is_none(databases):
     assert ngd.get_ngd_score(ctx, GENE, None) is None
     assert ngd.get_ngd_score(ctx, "", GENE) is None
     assert ngd.get_ngd_score(ctx, GENE, GENE) is None
+
+
+def test_shared_publications_are_the_packages(databases):
+    """The same PMIDs in the same order as the package's sets of strings give,
+    whatever a row holds."""
+    rng = random.Random(3)
+    numbers = {
+        "sorted": sorted(rng.sample(range(1, 5000), 2000)),
+        "unsorted": rng.sample(range(1, 5000), 1500),
+        "repeated": [rng.randrange(1, 300) for _ in range(900)],
+        "few": [7, 4999, 12, 2**32 - 1],
+        "largest": [2**32 - 1, 2**31, 9, 10, 100],
+        "none": [],
+    }
+    rows = {name: struct.pack(f"<{len(n)}I", *n) for name, n in numbers.items()}
+    rows["cut short"] = rows["sorted"][:-1]
+    rows["text"] = "[1, 2, 3, 4]"
+    rows["null"] = None
+    con = sqlite3.connect(databases[1])
+    con.executemany("INSERT INTO curie_to_pmids VALUES (?, ?)", rows.items())
+    con.commit()
+    con.close()
+    ctx = _context(databases)
+    curies = [*rows, "no such row", "", None]
+    pairs = [(a, b) for a in curies for b in curies]
+
+    pmid._PMID_CACHE.clear()
+    with the_package_as_released():
+        expected = [ngd.get_ngd_publications(ctx, *pair) for pair in pairs]
+    pmid._PMID_CACHE.clear()
+
+    assert [ngd.get_ngd_publications(ctx, *pair) for pair in pairs] == expected
+    assert not pmid._PMID_CACHE  # none of it went through the package's sets
+    assert max(len(found or ()) for found in expected) == 30
+    assert ["PMID:4294967295"] in expected
+
+
+def test_without_the_pmid_database_there_are_no_publications(databases, tmp_path):
+    ctx = _context((databases[0], tmp_path / "missing.sqlite"))
+    assert ngd.get_ngd_publications(ctx, GENE, "CHEBI:3") is None
+
+
+def test_the_pmid_lists_kept_are_bounded(databases, mocker):
+    mocker.patch.object(pmid, "_PMID_CACHE_MAX_ROWS", 3)
+    ctx = _context(databases)
+    for c in range(10):
+        ngd.get_ngd_publications(ctx, GENE, f"CHEBI:{c}")
+    kept = [curie for _file, curie in arax_xcrg_patches._pmids]
+    assert kept == ["CHEBI:8", GENE, "CHEBI:9"]
 
 
 def test_another_release_of_the_package_is_left_alone(mocker):

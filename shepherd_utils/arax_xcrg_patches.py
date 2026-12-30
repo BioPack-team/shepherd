@@ -30,6 +30,11 @@ answer:
   (853,733 of them) is missing from such an empty row. So on that database
   the scores are the package's. On another, a score that a row with other
   entries lacks, and only the other node's row holds, would not be found.
+- ``ngd.get_ngd_publications``: for each of the 500 results the package lists
+  up to 30 PMIDs its two nodes share. To find them it decodes each node's
+  whole PMID list one integer at a time into a set of strings, which for a
+  gene's best-known chemicals is millions of strings, and it keeps 512 such
+  sets. Here the lists stay the arrays of integers they are stored as.
 
 The replacements wrap the package's own functions where they can (running
 them with ``copy.copy`` in place of ``deepcopy``), so the package's logic
@@ -44,7 +49,10 @@ process.
 import copy
 import logging
 import time
+from collections import OrderedDict
 from importlib import metadata
+
+import numpy as np
 
 PACKAGE = "catrax-xcrg"
 PATCHED_VERSION = "1.0.1.dev2"
@@ -54,6 +62,8 @@ logger = logging.getLogger(__name__)
 _installed = False
 # (module, name, the package's function) of everything replaced
 _replaced: list[tuple[object, str, object]] = []
+# (database file, curie) -> its PMIDs, sorted; as many as the package keeps
+_pmids: OrderedDict = OrderedDict()
 # This query's calls and seconds per replaced function
 _stats: dict[str, list] = {}
 # How many of this query's scored pairs each CURIE has been in
@@ -91,6 +101,7 @@ def install() -> bool:
     name = "get_edge_bindings"
     _replace(trapi, name, "edge_bindings", _shallow(trapi, name))
     _replace(ngd, "get_ngd_score", "ngd_score", _one_row_per_pair(ngd))
+    _replace(ngd, "get_ngd_publications", "ngd_publications", _publications(ngd))
     # ranking imported it by name
     _replaced.append((ranking, "get_ngd_score", ranking.get_ngd_score))
     ranking.get_ngd_score = ngd.get_ngd_score
@@ -197,3 +208,51 @@ def _one_row_per_pair(ngd):
         return (neighbors or {}).get(curie_b)
 
     return get_ngd_score
+
+
+def _publications(ngd):
+    from xcrg import pmid
+
+    def pmids_of(ctx, curie):
+        """A node's PMIDs as a sorted array without repeats: empty when it has
+        no row or one that can't be read, None when there is no database."""
+        if not curie:
+            return None
+        key = (ctx.curie_to_pmids_db_file, curie)
+        if key in _pmids:
+            _pmids.move_to_end(key)
+            return _pmids[key]
+        connection = pmid.get_pmid_connection(ctx.curie_to_pmids_db_file, ctx.reporter)
+        if connection is None:
+            return None
+        found = np.empty(0, dtype="<u4")
+        try:
+            row = connection.execute(
+                "SELECT pmids FROM curie_to_pmids WHERE curie = ?", (curie,)
+            ).fetchone()
+            if row:
+                found = np.frombuffer(row[0], dtype="<u4")
+                if len(found) and not (found[1:] > found[:-1]).all():
+                    found = np.unique(found)
+        except Exception as e:
+            ctx.reporter.warning("An error occurred while selecting PMIDs: %s", e)
+        _pmids[key] = found
+        while len(_pmids) > pmid._PMID_CACHE_MAX_ROWS:
+            _pmids.popitem(last=False)
+        return found
+
+    def get_ngd_publications(ctx, curie_a, curie_b):
+        """The first PMIDs, in number order, that both nodes have."""
+        few, many = pmids_of(ctx, curie_a), pmids_of(ctx, curie_b)
+        if few is None or many is None:
+            return None
+        if len(few) > len(many):
+            few, many = many, few
+        if not len(few):
+            return []
+        at = np.searchsorted(many, few)
+        at[at == len(many)] = 0
+        shared = few[many[at] == few][: ngd.MAX_NGD_PUBLICATIONS]
+        return [f"PMID:{number}" for number in shared.tolist()]
+
+    return get_ngd_publications
