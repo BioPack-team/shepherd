@@ -49,6 +49,10 @@ PER_STREAM_MIN_IDLE_SEC: Dict[str, int] = {
     "aragorn.score": 240,
     "bte.lookup": 240,
     "example.lookup": 240,
+    # A query's pool child is held no longer than the query's deadline (the
+    # default budget is query_timeout_sec, 300s), and the legacy path waits on
+    # ARAX up to the same 300s, so the floor sits just above.
+    "arax.lookup": 360,
     # Pathfinding runs in a process pool bounded by pool_task_timeout_sec
     # (300s), so no legitimate task can outlive that; the floor sits just above.
     "arax.pathfinder": 360,

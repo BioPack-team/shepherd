@@ -33,9 +33,9 @@
 # superuser-reserved) for migrations, psql and slack.
 #
 # FLEET_SHARES is the sum of every DB-connecting process's shares with the
-# `ars` profile on: 25 workers and the monitor at 1, the two lookup workers at
-# 3, and the server's 4 uvicorn processes (WEB_CONCURRENCY) at 1 each -- 36,
-# so 10 connections a share. Without the profile the fleet is 31 shares and
+# `ars` profile on: 26 workers and the monitor at 1, the two lookup workers at
+# 3, and the server's 4 uvicorn processes (WEB_CONCURRENCY) at 1 each -- 37,
+# so 9 connections a share. Without the profile the fleet is 32 shares and
 # the pools are simply sized conservatively. Adding a DB-connecting service or
 # changing a share means changing this total;
 # tests/unit/test_connection_budget.py checks it against this file. In a
@@ -43,7 +43,7 @@
 # shrinks every pool instead of overrunning max_connections.
 x-postgres-budget: &postgres_budget
   POSTGRES_CONNECTION_BUDGET: 360
-  POSTGRES_FLEET_SHARES: 36
+  POSTGRES_FLEET_SHARES: 37
 
 services:
   # The shared base image (shepherd_base/Dockerfile) every Shepherd image is
@@ -664,6 +664,28 @@ services:
   arax:
     container_name: arax
     init: true
+    environment:
+      <<: *postgres_budget
+    cpus: 1
+    mem_limit: 1g
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: workers/arax/Dockerfile
+      additional_contexts:
+        shepherd_base: service:shepherd_base
+    restart: unless-stopped
+    depends_on:
+      shepherd_db:
+        condition: service_healthy
+      shepherd_broker:
+        condition: service_healthy
+    volumes:
+      - ./logs:/app/logs
+      - ./.env:/app/.env
+  arax_lookup:
+    container_name: arax_lookup
+    init: true
     # Runs ARAX's whole plan in-process (DEC-14): one pool child per query, so
     # cpus is how many queries run at once. A large multi-hop answer's KG and
     # results live in one child, hence about 3 GB per child.
@@ -679,7 +701,7 @@ services:
     platform: linux/amd64
     build:
       context: .
-      dockerfile: workers/arax/Dockerfile
+      dockerfile: workers/arax_lookup/Dockerfile
       additional_contexts:
         shepherd_base: service:shepherd_base
     restart: unless-stopped

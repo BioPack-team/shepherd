@@ -18,7 +18,7 @@ Rules for this directory:
   header.
 - **Not reformatted.** The directory is excluded from Black (`pyproject.toml`)
   to keep the upstream diff small. Shepherd-specific glue lives in
-  `workers/arax/`, which is formatted as usual.
+  `workers/arax_lookup/`, which is formatted as usual.
 - **TRAPI 2.0 (DEC-20).** The port speaks TRAPI 2.0 throughout: its TRAPI
   models are ARAX's own generated classes, vendored in `openapi_server/` and
   regenerated in the 2.0 shape (see its README), and every module reads and
