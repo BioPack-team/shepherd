@@ -159,10 +159,15 @@ def handler_for(tape: Tape):
     return Handler
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # Four processes with seven lookups each connect in the same instant; the
+    # default of 5 waiting connections refuses some of them
+    request_queue_size = 256
+
+
 def serve(tape: Tape, port: int = 0) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler_for(tape))
-    server.daemon_threads = True
-    return server
+    return Server(("127.0.0.1", port), handler_for(tape))
 
 
 if __name__ == "__main__":

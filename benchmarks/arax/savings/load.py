@@ -75,9 +75,20 @@ def _query(job) -> dict:
         "name": name,
         "status": status,
         "results": results,
+        "error": "" if results else _errors(response),
         "wall": time.perf_counter() - started,
         "cpu": _cpu() - cpu,
     }
+
+
+def _errors(response: dict) -> str:
+    """What a query that found nothing said went wrong."""
+    logs = [
+        str(entry.get("message"))
+        for entry in response.get("logs") or []
+        if entry.get("level") == "ERROR"
+    ]
+    return " | ".join([str(response.get("description")), *logs])[:2000]
 
 
 def _memory(pids) -> float:
@@ -153,6 +164,8 @@ def main() -> None:
         "peak_memory_mb": round(peak[0]),
     }
     print(json.dumps(summary))
+    for error in sorted({r["error"] for r in runs if r["error"]}):
+        print("FAILED", error)
     if args.out:
         with open(args.out, "a") as f:
             f.write(json.dumps({**summary, "runs": runs}) + "\n")
