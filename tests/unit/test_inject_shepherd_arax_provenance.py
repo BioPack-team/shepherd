@@ -4,7 +4,7 @@ The shepherd-arax injector tags every kgraph edge with an aggregator
 ``infores:shepherd-arax`` source so downstream consumers can attribute
 provenance back through the Shepherd layer.
 
-Note: ``workers/arax/worker.py`` uses a bare relative import
+Note: ``workers/arax_lookup/worker.py`` uses a bare relative import
 (``from inject_shepherd_arax_provenance import ...``) which is not valid
 under the project's package layout. We import the helper module directly
 through its package path here.

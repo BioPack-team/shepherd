@@ -53,6 +53,8 @@ SEED_STREAMS = [
     "aragorn.omnicorp",
     "aragorn.score",
     "arax",
+    "arax.lookup",
+    "arax.pathfinder",
     "arax.rank",
     "bte",
     "bte.lookup",

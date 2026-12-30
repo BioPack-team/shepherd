@@ -13,7 +13,7 @@ import pytest
 from translator_tom import Response
 
 import shepherd_server.aras.arax as api
-import workers.arax.worker as worker
+import workers.arax_lookup.worker as worker
 from shepherd_utils.arax_progress import DONE_MARKER
 from shepherd_utils.trapi import ENVELOPE_MEMBERS
 

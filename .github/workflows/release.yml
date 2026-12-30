@@ -91,6 +91,7 @@ jobs:
           - aragorn_pathfinder
           - aragorn_score
           - arax
+          - arax_lookup
           - arax_pathfinder
           - arax_rank
           - ars_fanout

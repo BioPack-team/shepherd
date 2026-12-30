@@ -9,7 +9,7 @@ query (487 TFs in 6 batches; about 950 direct results and 37,000 two-hop
 results; 500 answers over about 17,000 edges). The NGD and PMID databases are
 synthetic too.
 
-It runs xCRG as the arax worker does, with the replacements of
+It runs xCRG as the arax_lookup worker does, with the replacements of
 ``shepherd_utils/arax_xcrg_patches.py``; ``--unpatched`` runs the package as
 released. The answer's digest (``sha=``) is the same either way.
 """

@@ -1,7 +1,7 @@
 """Run every query through every variant, one at a time, and keep what each
 run measured. ``report.py`` turns the result into the tables.
 
-    python run.py queries.json --out results/                 # in the arax worker's container
+    python run.py queries.json --out results/                 # in the arax_lookup container
     python run.py --offline --out /tmp/savings                # synthetic data, no network
     python report.py results/ > report.md
 

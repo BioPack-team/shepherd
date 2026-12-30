@@ -410,7 +410,7 @@ def test_another_release_of_the_package_is_left_alone(mocker):
 def test_the_patches_are_for_the_pinned_release():
     pins = [
         line.strip()
-        for name in ("workers/arax/requirements.txt", "test-requirements.txt")
+        for name in ("workers/arax_lookup/requirements.txt", "test-requirements.txt")
         for line in open(name)
         if line.startswith("catrax-xcrg")
     ]

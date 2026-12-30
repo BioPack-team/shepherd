@@ -240,7 +240,7 @@ class Settings(BaseSettings):
     # The server's ARAX API: fetch the autocomplete database at startup and
     # refresh the meta-KG hourly (off in tests)
     arax_background_tasks: bool = True
-    # The remote ARAX service the arax worker sends queries to on the legacy
+    # The remote ARAX service the arax_lookup worker sends queries to on the legacy
     # path. The other path runs ARAX in-process (DEC-14).
     arax_url: str = "https://arax.ncats.io/beta/api/arax/v2.0/query"
     # Which path an ARAX query takes when it doesn't set
@@ -261,8 +261,8 @@ class Settings(BaseSettings):
     # the cache survives restarts; see arax_biolink_cache_path().
     arax_biolink_cache_dir: str = ""
     # ARAX's KP response cache (DEC-18): Expand's KP queries and Connect's results,
-    # kept in the data store and shared by every arax worker and the server. An
-    # entry lives this long after its last request; the arax worker re-queries
+    # kept in the data store and shared by every arax_lookup worker and the server. An
+    # entry lives this long after its last request; arax_lookup re-queries
     # entries older than 6 h in the background, as ARAX does.
     arax_kp_cache_enabled: bool = True
     arax_kp_cache_ttl_sec: int = 259200  # 3 days
