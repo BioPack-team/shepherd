@@ -1,4 +1,4 @@
-"""Tests for ``workers.arax.worker``: the legacy path, which sends a query to
+"""Tests for ``workers.arax_lookup.worker``: the legacy path, which sends a query to
 the remote ARAX service, and the internal one, which runs ARAX in-process
 (DEC-14). ``parameters.arax_internal`` picks one, or else
 ``settings.arax_internal_default``.
@@ -16,8 +16,8 @@ import pytest
 from translator_tom import Response
 
 from tests.helpers.trapi import check_undelivered_response
-import workers.arax.worker as worker
-from workers.arax.worker import INTERNAL_ERROR, ARAXServiceError, arax
+import workers.arax_lookup.worker as worker
+from workers.arax_lookup.worker import INTERNAL_ERROR, ARAXServiceError, arax_lookup
 from shepherd_utils.config import Settings
 from shepherd_utils.db import encode_message
 from shepherd_utils.logger import attach_query_handler, get_query_handler
@@ -28,15 +28,6 @@ from shepherd_utils.trapi import (
 )
 
 logger = logging.getLogger(__name__)
-
-PATHFINDER_QUERY = {
-    "message": {
-        "query_graph": {
-            "nodes": {"a": {"ids": ["MONDO:0005148"]}, "b": {"ids": ["CHEBI:15365"]}},
-            "paths": {"p0": {"subject": "a", "object": "b"}},
-        }
-    }
-}
 
 # An ARAXi plan that needs no KP (or NodeNorm, which add_qnode(ids=...) calls):
 # build a query graph and return it
@@ -58,7 +49,7 @@ def _task():
         {
             "query_id": "query_id",
             "response_id": "response_id",
-            "workflow": json.dumps([{"id": "arax"}]),
+            "workflow": json.dumps([{"id": "arax.lookup"}]),
             "log_level": "20",
             "otel": json.dumps({}),
             "metadata": json.dumps({}),
@@ -99,12 +90,12 @@ def db(mocker):
                 },
             }
         mocker.patch(
-            "workers.arax.worker.get_message",
+            "workers.arax_lookup.worker.get_message",
             new_callable=mocker.AsyncMock,
             return_value=message,
         )
         mocker.patch(
-            "workers.arax.worker.get_message_sync",
+            "workers.arax_lookup.worker.get_message_sync",
             side_effect=lambda query_id: json.loads(json.dumps(message)),
         )
         mocker.patch(
@@ -119,14 +110,16 @@ def db(mocker):
                 json.dumps(prepare_stored_response(response))
             )
 
-        mocker.patch("workers.arax.worker.save_response", side_effect=save_response)
+        mocker.patch(
+            "workers.arax_lookup.worker.save_response", side_effect=save_response
+        )
 
         async def save_logs(response_id, task_logger):
             store.setdefault("logs", {}).setdefault(response_id, []).extend(
                 get_query_handler(task_logger).drain()
             )
 
-        mocker.patch("workers.arax.worker.save_logs", side_effect=save_logs)
+        mocker.patch("workers.arax_lookup.worker.save_logs", side_effect=save_logs)
         return store
 
     return _setup
@@ -135,7 +128,7 @@ def db(mocker):
 @pytest.fixture
 def span(mocker):
     span = mocker.MagicMock()
-    mocker.patch("workers.arax.worker.get_current_span", return_value=span)
+    mocker.patch("workers.arax_lookup.worker.get_current_span", return_value=span)
     return span
 
 
@@ -147,7 +140,7 @@ async def test_query_runs_in_process_and_saves_arax_response(
     store = db(OPERATIONS_QUERY)
     task = _task()
 
-    await arax(task, query_logger)
+    await arax_lookup(task, query_logger)
 
     saved = store["response_id"]
     assert saved["status"] == "Success"
@@ -166,7 +159,7 @@ async def test_query_runs_in_process_and_saves_arax_response(
     )
     assert all(None not in entry.values() for entry in arax_logs)
     span.set_attribute.assert_any_call("arax.status_code", 200)
-    assert json.loads(task[1]["workflow"]) == [{"id": "arax"}]
+    assert json.loads(task[1]["workflow"]) == [{"id": "arax.lookup"}]
 
 
 @pytest.mark.asyncio
@@ -177,7 +170,7 @@ async def test_stored_arax_response_is_valid_trapi_2(db, span, query_logger):
     query["parameters"] = {"log_level": "DEBUG", "timeout": 60}
     store = db(query)
 
-    await arax(_task(), query_logger)
+    await arax_lookup(_task(), query_logger)
 
     saved = store["response_id"]
     check_undelivered_response(saved)
@@ -201,7 +194,7 @@ async def test_arax_error_saves_arax_response_and_raises_its_status(db, span):
     store = db({"submitter": "tester"})  # no message and no operations
 
     with pytest.raises(ARAXServiceError) as excinfo:
-        await arax(_task(), logger)
+        await arax_lookup(_task(), logger)
 
     assert excinfo.value.status_code == 400
     assert "NoQueryMessageOrOperations" in str(excinfo.value)
@@ -219,7 +212,7 @@ async def test_arax_error_saves_arax_response_and_raises_its_status(db, span):
 async def test_successful_response_gets_shepherd_provenance(db, span, mocker):
     store = db({"message": {}})
     mocker.patch(
-        "workers.arax.worker.run_arax",
+        "workers.arax_lookup.worker.run_arax",
         return_value=(
             {
                 "status": "Success",
@@ -250,7 +243,7 @@ async def test_successful_response_gets_shepherd_provenance(db, span, mocker):
         ),
     )
 
-    await arax(_task(), logger)
+    await arax_lookup(_task(), logger)
 
     sources = store["response_id"]["message"]["knowledge_graph"]["edges"]["e0"][
         "sources"
@@ -268,12 +261,12 @@ async def test_unserializable_response_is_an_internal_error(db, span, mocker):
     query = {"message": {"query_graph": query_graph}}
     store = db(query)
     mocker.patch(
-        "workers.arax.worker.run_arax",
+        "workers.arax_lookup.worker.run_arax",
         return_value=({"status": "Success", "x": float("nan")}, 200),
     )
 
     with pytest.raises(ARAXServiceError) as excinfo:
-        await arax(_task(), logger)
+        await arax_lookup(_task(), logger)
 
     assert excinfo.value.status_code == INTERNAL_ERROR
     saved = store["response_id"]
@@ -292,14 +285,14 @@ async def test_numpy_values_are_saved_as_json_numbers(db, span, mocker):
 
     store = db({"message": {}})
     mocker.patch(
-        "workers.arax.worker.run_arax",
+        "workers.arax_lookup.worker.run_arax",
         return_value=(
             {"status": "Success", "message": {"results": [], "score": np.float64(0.5)}},
             200,
         ),
     )
 
-    await arax(_task(), logger)
+    await arax_lookup(_task(), logger)
 
     saved = store["response_id"]
     assert type(saved["message"]["score"]) is float
@@ -311,12 +304,12 @@ async def test_numpy_values_are_saved_as_json_numbers(db, span, mocker):
 async def test_non_json_value_is_an_internal_error(db, span, mocker):
     store = db({"message": {}})
     mocker.patch(
-        "workers.arax.worker.run_arax",
+        "workers.arax_lookup.worker.run_arax",
         return_value=({"status": "Success", "x": object()}, 200),
     )
 
     with pytest.raises(ARAXServiceError) as excinfo:
-        await arax(_task(), logger)
+        await arax_lookup(_task(), logger)
 
     assert excinfo.value.status_code == INTERNAL_ERROR
     assert store["response_id"]["status"] == "Error"
@@ -333,7 +326,7 @@ async def test_query_runs_in_the_pool_when_given_one(db, span, mocker):
     # bounded by the query's budget (#245)
     pool.run_within_budget = mocker.AsyncMock(side_effect=run)
     task = _task()
-    await arax(task, logger, pool=pool)
+    await arax_lookup(task, logger, pool=pool)
 
     loop, task_fields, step, fn = pool.run_within_budget.await_args.args[:4]
     assert task_fields is task[1]
@@ -346,19 +339,6 @@ async def test_query_runs_in_the_pool_when_given_one(db, span, mocker):
     assert isinstance(carrier, dict)
     assert isinstance(submitted_at, float)
     assert store["response_id"]["status"] == "Success"
-
-
-@pytest.mark.asyncio
-async def test_pathfinder_query_is_routed_without_running_arax(db, mocker):
-    store = db(dict(PATHFINDER_QUERY))
-    run = mocker.patch("workers.arax.worker.run_arax")
-    task = _task()
-
-    await arax(task, logger)
-
-    assert not run.called
-    assert store == {}
-    assert json.loads(task[1]["workflow"]) == [{"id": "arax.pathfinder"}]
 
 
 @pytest.mark.parametrize("default", [False, True])
@@ -385,12 +365,12 @@ async def test_the_default_setting_picks_the_path(db, span, mocker, default):
     mocker.patch.object(worker.settings, "arax_internal_default", default)
     db({"message": {}}, internal=None)
     run_internal = mocker.patch(
-        "workers.arax.worker.run_arax",
+        "workers.arax_lookup.worker.run_arax",
         return_value=({"status": "Success", "message": {}}, 200),
     )
-    run_legacy = mocker.patch("workers.arax.worker.run_legacy_arax")
+    run_legacy = mocker.patch("workers.arax_lookup.worker.run_legacy_arax")
 
-    await arax(_task(), logger)
+    await arax_lookup(_task(), logger)
 
     assert run_internal.called is default
     assert run_legacy.called is not default
@@ -446,7 +426,7 @@ def remote_arax(mocker):
         transport = httpx.MockTransport(_handle)
         real_client = httpx.AsyncClient
         mocker.patch(
-            "workers.arax.worker.httpx.AsyncClient",
+            "workers.arax_lookup.worker.httpx.AsyncClient",
             side_effect=lambda **kwargs: real_client(transport=transport, **kwargs),
         )
         mocker.patch.object(worker.settings, "arax_url", "http://arax.test/query")
@@ -464,11 +444,11 @@ async def test_legacy_query_is_sent_to_the_remote_arax_service(
     query = {"message": {}, "stream_progress": True}
     store = db(query, internal=False)
     sent = remote_arax(lambda request: httpx.Response(200, json=LEGACY_RESPONSE))
-    run = mocker.patch("workers.arax.worker.run_arax")
-    finish = mocker.patch("workers.arax.worker.finish_progress")
+    run = mocker.patch("workers.arax_lookup.worker.run_arax")
+    finish = mocker.patch("workers.arax_lookup.worker.finish_progress")
     task = _task()
 
-    await arax(task, query_logger)
+    await arax_lookup(task, query_logger)
 
     assert not run.called
     # sent non-streaming, with Shepherd's submitter
@@ -485,7 +465,7 @@ async def test_legacy_query_is_sent_to_the_remote_arax_service(
     finish.assert_called_once_with("response_id")
     span.set_attribute.assert_any_call("arax.path", "legacy")
     span.set_attribute.assert_any_call("arax.status_code", 200)
-    assert json.loads(task[1]["workflow"]) == [{"id": "arax"}]
+    assert json.loads(task[1]["workflow"]) == [{"id": "arax.lookup"}]
 
 
 @pytest.mark.asyncio
@@ -497,7 +477,7 @@ async def test_legacy_arax_error_saves_an_error_response_and_raises_its_status(
     remote_arax(lambda request: httpx.Response(503, text="down for maintenance"))
 
     with pytest.raises(ARAXServiceError) as excinfo:
-        await arax(_task(), logger)
+        await arax_lookup(_task(), logger)
 
     assert excinfo.value.status_code == 503
     assert "down for maintenance" in str(excinfo.value)
@@ -517,23 +497,10 @@ async def test_unreachable_remote_arax_is_a_bad_gateway(db, span, remote_arax):
     remote_arax(refuse)
 
     with pytest.raises(ARAXServiceError) as excinfo:
-        await arax(_task(), logger)
+        await arax_lookup(_task(), logger)
 
     assert excinfo.value.status_code == worker.BAD_GATEWAY
     assert store["response_id"]["status"] == "Error"
-
-
-@pytest.mark.asyncio
-async def test_legacy_pathfinder_query_is_still_routed(db, mocker, remote_arax):
-    store = db(dict(PATHFINDER_QUERY), internal=False)
-    sent = remote_arax(lambda request: httpx.Response(200, json=LEGACY_RESPONSE))
-    task = _task()
-
-    await arax(task, logger)
-
-    assert sent == []
-    assert store == {}
-    assert json.loads(task[1]["workflow"]) == [{"id": "arax.pathfinder"}]
 
 
 def test_warm_biolink_cache_builds_the_lookup_map(tmp_path, mocker, caplog):
@@ -680,10 +647,11 @@ def child_spans(monkeypatch, mocker):
     monkeypatch.setattr(worker, "_child_startup", {})
     monkeypatch.setattr(worker, "_child_tasks", 0)
     mocker.patch(
-        "workers.arax.worker.multiprocessing.parent_process", return_value=object()
+        "workers.arax_lookup.worker.multiprocessing.parent_process",
+        return_value=object(),
     )
-    mocker.patch("workers.arax.worker.setup_pool_child_tracer")
-    mocker.patch("workers.arax.worker.instrument_arax")
+    mocker.patch("workers.arax_lookup.worker.setup_pool_child_tracer")
+    mocker.patch("workers.arax_lookup.worker.instrument_arax")
     exporter.tracer = provider.get_tracer("test")
     return exporter
 
@@ -746,7 +714,7 @@ async def test_arax_log_entries_honour_the_query_log_level(mocker, query_logger)
     async def save_logs(response_id, task_logger):
         saved.extend(get_query_handler(task_logger).drain())
 
-    mocker.patch("workers.arax.worker.save_logs", side_effect=save_logs)
+    mocker.patch("workers.arax_lookup.worker.save_logs", side_effect=save_logs)
     query_logger.setLevel(logging.WARNING)
     try:
         await worker.save_arax_logs(
@@ -776,7 +744,7 @@ def test_a_query_runs_in_its_node_normalization_mode(db, child_spans, mocker):
         arax_normalization.count("Overlay/compute_ngd.py:x", ["A:1", "B:2"])
         return {"status": "Success", "message": {}, "logs": []}, 200
 
-    mocker.patch("workers.arax.worker.run_arax", side_effect=run_arax)
+    mocker.patch("workers.arax_lookup.worker.run_arax", side_effect=run_arax)
     db({**OPERATIONS_QUERY, "parameters": {"arax_node_normalization": "off"}})
     summary = worker.arax_query_task("query_id", "r1")
 

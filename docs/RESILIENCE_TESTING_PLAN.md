@@ -186,7 +186,7 @@ H5. **Self-loop** — an edge whose subject == object. Degenerate; confirm it's 
 H6. **Broad pathfinder** — a query graph carrying `paths` (not `edges`) between two
     very general pinned nodes (MONDO root ↔ human taxon). The ARS routes `paths`
     queries to the pathfinder workers; broad endpoints make the connecting-path search
-    huge. Watch `arax_pathfinder` / `aragorn_pathfinder` RSS (22g / 5g limits) and
+    huge. Watch `arax_pathfinder` / `aragorn_pathfinder` RSS (5g limits) and
     their timeouts.
 
 **Likely finding:** multi-hop depth and node degree look unbounded at intake — the

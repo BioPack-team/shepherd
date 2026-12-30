@@ -11,6 +11,7 @@ import copy
 import logging
 import sys
 import types
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -371,7 +372,38 @@ def test_rehydrate_failure_propagates(mocker):
     save.assert_not_called()
 
 
-def test_descendants_are_memoized_per_child(mocker):
+def test_biolink_files_are_only_ever_seen_whole(tmp_path, mocker):
+    """Pool children that start together build them at the same time."""
+    names = ["biolink_model_4.4.4.yaml", "biolink_lookup_map_4.4.4_v5.pickle"]
+    mocker.patch.object(pf_worker, "BIOLINK_VERSION", "4.4.4")
+    mocker.patch.object(pf_worker, "BIOLINK_CACHE_DIR", str(tmp_path))
+    built_in = []
+
+    def build(version, directory):
+        built_in.append(directory)
+        for name in names:
+            path = Path(directory) / name
+            if not path.exists():
+                path.write_text("half")
+                assert not (tmp_path / name).exists()
+                path.write_text("whole")
+            assert path.read_text() == "whole"
+
+    mocker.patch.object(pf_worker, "BiolinkHelper", side_effect=build)
+    # Left by a build that was killed: not taken for a finished one
+    leftover = tmp_path / "tmp_killed"
+    leftover.mkdir()
+    (leftover / names[1]).write_text("half")
+
+    pf_worker.load_biolink()
+    pf_worker.load_biolink()
+
+    assert built_in[0] != str(tmp_path) and not Path(built_in[0]).exists()
+    assert built_in[1] == str(tmp_path)
+    assert [(tmp_path / name).read_text() for name in names] == ["whole", "whole"]
+
+
+def test_descendants_are_memoized_per_child(tmp_path, mocker):
     """The Biolink model is built once per pool child, not once per task.
 
     ``BiolinkHelper`` construction parses the model, and the old code did it
@@ -379,6 +411,7 @@ def test_descendants_are_memoized_per_child(mocker):
     """
     mocker.patch.object(pf_worker, "_biolink_helper", None)
     mocker.patch.object(pf_worker, "_descendants_cache", {})
+    mocker.patch.object(pf_worker, "BIOLINK_CACHE_DIR", str(tmp_path))
     helper = MagicMock()
     helper.get_descendants.return_value = ["biolink:Gene", "biolink:Protein"]
     helper_cls = mocker.patch(

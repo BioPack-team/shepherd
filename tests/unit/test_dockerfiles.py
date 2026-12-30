@@ -167,7 +167,7 @@ def test_every_compose_worker_runs_under_an_init():
 def test_the_arax_worker_has_a_fixed_hash_seed():
     """ARAX orders tied results by set order, so a fixed seed makes its answers
     reproducible across processes and restarts."""
-    instructions = _instructions(REPO / "workers" / "arax" / "Dockerfile")
+    instructions = _instructions(REPO / "workers" / "arax_lookup" / "Dockerfile")
     assert "ENV PYTHONHASHSEED=0" in instructions
 
 

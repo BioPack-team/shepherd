@@ -1,11 +1,11 @@
-"""Relay of ARAX's streamed query progress from the arax worker to the server.
+"""Relay of ARAX's streamed query progress from the arax_lookup worker to the server.
 
 ARAX's ``/query`` with ``stream_progress: true`` streams NDJSON: its log
 entries as they happen, a ``{pid, authorization}`` token, ``query_plan``
 updates, heartbeats, and finally the response envelope (API-02). The ARAX UI
 draws its progress display from that stream.
 
-In Shepherd the query runs in the arax worker, so the worker pushes each line
+In Shepherd the query runs in the arax_lookup worker, so the worker pushes each line
 ARAX's own ``query_return_stream`` yields (all but the final envelope, which is
 saved as the query's response) onto a Redis list keyed by the response id, and
 then a done marker. The server's streaming endpoint reads the list as it grows

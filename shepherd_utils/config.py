@@ -240,7 +240,7 @@ class Settings(BaseSettings):
     # The server's ARAX API: fetch the autocomplete database at startup and
     # refresh the meta-KG hourly (off in tests)
     arax_background_tasks: bool = True
-    # The remote ARAX service the arax worker sends queries to on the legacy
+    # The remote ARAX service the arax_lookup worker sends queries to on the legacy
     # path. The other path runs ARAX in-process (DEC-14).
     arax_url: str = "https://arax.ncats.io/beta/api/arax/v2.0/query"
     # Which path an ARAX query takes when it doesn't set
@@ -261,8 +261,8 @@ class Settings(BaseSettings):
     # the cache survives restarts; see arax_biolink_cache_path().
     arax_biolink_cache_dir: str = ""
     # ARAX's KP response cache (DEC-18): Expand's KP queries and Connect's results,
-    # kept in the data store and shared by every arax worker and the server. An
-    # entry lives this long after its last request; the arax worker re-queries
+    # kept in the data store and shared by every arax_lookup worker and the server. An
+    # entry lives this long after its last request; arax_lookup re-queries
     # entries older than 6 h in the background, as ARAX does.
     arax_kp_cache_enabled: bool = True
     arax_kp_cache_ttl_sec: int = 259200  # 3 days
@@ -281,6 +281,12 @@ class Settings(BaseSettings):
         "tier0-info-for-overlay_v1.0_{version}.sqlite"
     )
     arax_pathfinder_sqlite_base_url: str = "https://kg2webhost.rtx.ai/tier0-20260928"
+    # The graph with every edge scored beforehand, which
+    # scripts/build_arax_pathfinder_graph.py writes. With it a query needs
+    # neither database above. Without it the package scores each query's edges
+    # as it runs. The url, when set, is a .tar.gz of its files.
+    arax_pathfinder_search_graph_dir: str = "/app/arax_pathfinder_search_graph"
+    arax_pathfinder_search_graph_url: str = ""
 
     # Data files for the ARAX port's other workers (Overlay, Infer, Expand, the
     # UI-facing API), set up the same way as the pathfinder DBs above: one

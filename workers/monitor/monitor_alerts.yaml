@@ -55,7 +55,7 @@ rules:
   - name: arax_backlog
     type: threshold
     metric: xlen
-    stream: arax
+    stream: arax.lookup
     threshold: 500
     duration: 60s
     severity: warning
@@ -94,6 +94,12 @@ rules:
   - name: arax_down
     type: heartbeat_lost
     worker: arax
+    duration: 30s
+    severity: critical
+
+  - name: arax_lookup_down
+    type: heartbeat_lost
+    worker: arax.lookup
     duration: 30s
     severity: critical
 
