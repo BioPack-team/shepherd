@@ -88,6 +88,9 @@ class SearchGraph:
             blob = b"" if empty else np.memmap(path, dtype=np.uint8, mode="r")
             setattr(self, name, blob)
         self.category_names = self.meta["categories"]
+        # The release of the knowledge graph it was built from, None if that
+        # graph did not say
+        self.release = (self.meta.get("graph_metadata") or {}).get("version")
 
     def __len__(self) -> int:
         return len(self.offsets) - 1
@@ -307,6 +310,16 @@ def edge_lookup(paths, submitter: str, timeout) -> dict:
         },
         "submitter": submitter,
     }
+
+
+def other_release(graph: SearchGraph, response: dict) -> str | None:
+    """The release of the knowledge graph a Retriever response came from,
+    when it is not the one the search graph was built from. None when they
+    are the same, or when either does not say."""
+    served = (response.get("data_release_versions") or {}).get("translator_kg")
+    if served and graph.release and served != graph.release:
+        return served
+    return None
 
 
 def package_result(paths, pinned_keys, knowledge_graph):

@@ -531,3 +531,36 @@ def test_a_rename_waits_for_another_program_to_let_go(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="is complete"):
         builder.move(target, written, patience=0)
     assert target.is_dir()
+
+
+@pytest.mark.parametrize(
+    "built, served, warns",
+    [
+        ("v1", {"translator_kg": "v2"}, True),
+        ("v1", {"translator_kg": "v1"}, False),
+        ("v1", None, False),
+        (None, {"translator_kg": "v2"}, False),
+    ],
+)
+def test_a_search_graph_of_another_release_is_reported(
+    world, worker, monkeypatch, caplog, built, served, warns
+):
+    graph = search_graph.SearchGraph(str(world.args.out))
+    assert graph.release is None  # the made-up graph has no metadata
+    monkeypatch.setattr(graph, "release", built)
+    post = worker.httpx.Client.post
+
+    def with_release(self, *args, **kwargs):
+        response = post(self, *args, **kwargs)
+        body = response.json() | {"data_release_versions": served}
+        response.content = worker.orjson.dumps(body)
+        return response
+
+    monkeypatch.setattr(worker.httpx.Client, "post", with_release)
+    ends = (world.ids[0], world.ids[1]), ("a", "b")
+    with caplog.at_level(logging.WARNING, logger="test"):
+        result, *_ = worker.search_scored_graph(
+            graph, *ends, ["biolink:NamedThing"], 30, logging.getLogger("test")
+        )
+    assert len(result["analyses"]) == 500
+    assert ("release v1, and Retriever is serving v2" in caplog.text) == warns

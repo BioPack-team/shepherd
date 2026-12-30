@@ -197,8 +197,12 @@ python scripts/build_arax_pathfinder_graph.py --graph gandalf_mmap \
 ```
 
 Build it again whenever gandalf's graph, either database, or `catrax-pathfinder` changes: the scores are
-those of the files it was built from (`meta.json` names them). `ARAX_PATHFINDER_SEARCH_GRAPH_URL` can
-point at a `.tar.gz` of its files instead. Remove the directory's contents to go back to scoring per query.
+those of the files it was built from (`meta.json` names them). While it is out of date, paths whose edges
+are gone are dropped and paths through new ones are not found. The worker logs a warning on each query for
+which Retriever reports another graph release than the search graph's.
+
+`ARAX_PATHFINDER_SEARCH_GRAPH_URL` can point at a `.tar.gz` of its files instead. Remove the directory's
+contents to go back to scoring per query.
 
 **The ARAX port's data files** work the same way as the pathfinder databases: plain files over HTTPS,
 one volume-mounted directory (`ARAX_DBS_DIR`, default `arax_dbs`), fetched on first startup. Each

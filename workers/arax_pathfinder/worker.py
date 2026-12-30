@@ -202,7 +202,7 @@ def parse_query_graph(qgraph):
     return pinned_node_keys, pinned_node_ids, intermediate_categories
 
 
-def lookup_edges(paths, timeout, logger) -> dict:
+def lookup_edges(graph, paths, timeout, logger) -> dict:
     """The knowledge graph of every edge between the paths' neighbouring
     nodes, whole, from one Retriever query."""
     query = arax_pathfinder_graph.edge_lookup(
@@ -216,7 +216,15 @@ def lookup_edges(paths, timeout, logger) -> dict:
             headers={"Content-Type": "application/json"},
         )
     response.raise_for_status()
-    message = orjson.loads(response.content)["message"]
+    body = orjson.loads(response.content)
+    served = arax_pathfinder_graph.other_release(graph, body)
+    if served:
+        logger.warning(
+            f"The search graph was built from knowledge graph release {graph.release}, "
+            f"and Retriever is serving {served}: paths through anything new in it are "
+            "missing. Build the search graph again."
+        )
+    message = body["message"]
     return message.get("knowledge_graph") or {"nodes": {}, "edges": {}}
 
 
@@ -249,7 +257,9 @@ def search_scored_graph(
     knowledge_graph = {"nodes": {}, "edges": {}}
     if paths:
         with tracer.start_as_current_span("arax_pathfinder.lookup"):
-            knowledge_graph = lookup_edges([p for p, _ in paths], timeout, logger)
+            knowledge_graph = lookup_edges(
+                graph, [p for p, _ in paths], timeout, logger
+            )
     result, aux_graphs, knowledge_graph, dropped = arax_pathfinder_graph.package_result(
         paths, list(zip(pinned_node_keys, pinned_node_ids)), knowledge_graph
     )
@@ -568,7 +578,8 @@ async def poll_for_tasks():
         started = time.perf_counter()
         size = graph.read_through()
         LOGGER.info(
-            f"Searching {settings.arax_pathfinder_search_graph_dir}: {len(graph):,} "
+            f"Searching {settings.arax_pathfinder_search_graph_dir}, built from "
+            f"knowledge graph release {graph.release or 'unknown'}: {len(graph):,} "
             f"nodes, {len(graph.neighbors):,} scored neighbours; read {size / 1e9:.1f} "
             f"GB in {time.perf_counter() - started:.1f} s"
         )
