@@ -53,6 +53,10 @@ STREAM = "arax.pathfinder"
 GROUP = "consumer"
 CONSUMER = str(uuid.uuid4())[:8]
 TASK_LIMIT = 10
+# With a search graph, a query holds its pool child mostly to wait for Retriever
+# (about 0.4 s, for 0.1-0.2 s of CPU), so one child per CPU would leave the CPUs
+# idle. Without one, a query keeps more than a CPU busy.
+SEARCHES_PER_CPU = 3
 tracer = setup_tracer(STREAM)
 LOGGER = get_worker_logger(STREAM)
 
@@ -587,7 +591,9 @@ async def poll_for_tasks():
     # Size the pool by the pod's actual CPU allocation (cgroup limit), not
     # os.cpu_count() -- see aragorn_score.poll_for_tasks. Each child loads a full
     # message, so this also bounds peak memory. POOL_MAX_WORKERS overrides.
-    max_workers = resolve_pool_workers(TASK_LIMIT, LOGGER)
+    max_workers = resolve_pool_workers(
+        TASK_LIMIT, LOGGER, per_cpu=1 if graph is None else SEARCHES_PER_CPU
+    )
     LOGGER.info(f"{STREAM}: process pool sized to {max_workers} worker(s).")
     pool = ProcessPoolManager(
         max_workers,

@@ -202,7 +202,9 @@ are gone are dropped and paths through new ones are not found. The worker logs a
 which Retriever reports another graph release than the search graph's.
 
 `ARAX_PATHFINDER_SEARCH_GRAPH_URL` can point at a `.tar.gz` of its files instead. Remove the directory's
-contents to go back to scoring per query.
+contents to go back to scoring per query, and raise the `arax_pathfinder` container's limits to 6 CPUs and
+22 GB: compose's 2 CPUs and 5 GB are for searching a search graph. With one, the worker runs three queries
+per CPU, since they mostly wait for Retriever; without one, one per CPU. `POOL_MAX_WORKERS` overrides both.
 
 **The ARAX port's data files** work the same way as the pathfinder databases: plain files over HTTPS,
 one volume-mounted directory (`ARAX_DBS_DIR`, default `arax_dbs`), fetched on first startup. Each

@@ -939,7 +939,7 @@ def build_probes(cfg: RunConfig) -> list[Probe]:
             signal=(
                 "routes to the pathfinder workers; broad endpoints = a huge "
                 "connecting-path search. Watch arax_pathfinder / aragorn_pathfinder "
-                "RSS (22g/5g limits) and timeouts."
+                "RSS (5g limits) and timeouts."
             ),
             heavy=True,
             json_body=_pathfinder_broad_query(),

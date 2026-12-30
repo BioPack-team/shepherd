@@ -64,12 +64,13 @@ def available_cpu_count() -> int:
 
 
 def resolve_pool_workers(
-    task_limit: int, logger: Optional[logging.Logger] = None
+    task_limit: int, logger: Optional[logging.Logger] = None, per_cpu: int = 1
 ) -> int:
     """Resolve a process-pool size for a CPU-bound worker.
 
     Uses the ``POOL_MAX_WORKERS`` env override when set, otherwise the
-    cgroup-aware CPU count. The result is clamped to ``[1, task_limit]`` -- more
+    cgroup-aware CPU count, times ``per_cpu`` for tasks that spend most of
+    their time waiting. The result is clamped to ``[1, task_limit]`` -- more
     pool workers than in-flight tasks would just sit idle.
     """
     raw = os.environ.get(POOL_WORKERS_ENV)
@@ -85,4 +86,4 @@ def resolve_pool_workers(
                     f"Ignoring invalid {POOL_WORKERS_ENV}={raw!r}; "
                     "falling back to detected CPU count."
                 )
-    return max(1, min(available_cpu_count(), task_limit))
+    return max(1, min(available_cpu_count() * per_cpu, task_limit))
