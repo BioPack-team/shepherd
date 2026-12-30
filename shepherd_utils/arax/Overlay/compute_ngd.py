@@ -7,7 +7,10 @@
 #     curie_ngd_path (DEC-6 downloads) instead of RTX/code/ARAX/KnowledgeSources/NormalizedGoogleDistance/
 #   - upstream trapi2.0's changes, taken whole (DEC-30): NGD is read from the precomputed
 #     curie_ngd first ([neighbor, ngd, shared PMIDs] entries; a pair has no PMIDs) and computed
-#     from curie_to_pmids only when absent; curie_to_pmids rows may be int32 blobs
+#     from curie_to_pmids only when absent (the port reads the row of whichever of the pair's
+#     two curies it has already read, or has seen in more pairs -- the query's pinned node,
+#     after the first pair -- rather than always the subject's: the same value from one row per
+#     query instead of one per answer node, DEC-37); curie_to_pmids rows may be int32 blobs
 #     (tier0-20260928) or JSON lists; pmid_count tolerates numpy arrays; one defined_datetime
 #     per overlay run; KL/AT as Edge members (statistical_association / automated_agent)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
@@ -20,7 +23,7 @@ import sys
 import os
 import traceback
 import numpy as np
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import datetime
 import itertools
 import copy
@@ -72,6 +75,7 @@ class ComputeNGD:
         self.curie_ngd_db_name = RTXConfig.curie_ngd_path.split('/')[-1]
         self.curie_ngd_connection, self.curie_ngd_cursor = self._setup_curie_ngd_database()
         self.precomputed_ngd_cache = {}
+        self.ngd_endpoint_counts = Counter()  # curie -> pairs it is an endpoint of; see _lookup_precomputed_ngd
 
     def compute_ngd(self):
         """
@@ -535,7 +539,22 @@ class ComputeNGD:
         if self.curie_ngd_cursor is None:
             return None, None
 
-        for source, target in [(subject_curie, object_curie), (object_curie, subject_curie)]:
+        # Which of the two rows is read matters: an overlay scores many pairs that share one
+        # curie (every pair holds the query's pinned node), so reading that curie's row answers
+        # the pair and every pair after it, while reading the other curie's row costs a read and
+        # a parse per answer node and leaves every one of those rows in the cache. So a row
+        # already in the cache comes first, then whichever curie has been an endpoint of more
+        # pairs -- after the first pair, the shared one. The value is the same whichever row
+        # answers it: where both rows hold a pair they hold the same NGD, in the published
+        # database and in a symmetrised one (docs/ARAX_PERFORMANCE.md).
+        self.ngd_endpoint_counts[subject_curie] += 1
+        self.ngd_endpoint_counts[object_curie] += 1
+        sources = [(subject_curie, object_curie), (object_curie, subject_curie)]
+        sources.sort(key=lambda pair: (pair[0] in self.precomputed_ngd_cache,
+                                       self.ngd_endpoint_counts[pair[0]]),
+                     reverse=True)
+
+        for source, target in sources:
             if source in self.precomputed_ngd_cache:
                 neighbor_map = self.precomputed_ngd_cache[source]
             else:

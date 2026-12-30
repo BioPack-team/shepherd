@@ -66,6 +66,16 @@ second lookup, which is where the 6-21 s per query went, has nothing left to
 find. The better fix is in the database's build, so that the published file
 is symmetric; the script is for the files already built.
 
+ARAX's own NGD overlay reads the same database, and it had the same problem
+the other way round: `_lookup_precomputed_ngd` tried the pair's subject first,
+which in a creative-mode query is the *answer* node, so a query read and
+parsed one row per answer (each with its shared-PMID lists, and each kept in
+the overlay's cache) when one row -- the pinned node's -- answers every pair.
+It now reads whichever of the pair's two curies it has already read, or failing
+that has seen in more pairs, which after the first pair is the shared one. The
+value is the same whichever row answers, for the same reason as above: where
+both rows hold a pair, they hold the same NGD.
+
 Until the published file is symmetric, the port also reads the other node's
 row when the first row is empty. On the published file that finds every score
 the package finds, and it costs nothing unless the pinned node's row is
@@ -238,3 +248,17 @@ on Retriever and most of the rest is still inside xCRG, chiefly building its
 final response. In the large lookup and MVP1 queries, about 8 s is waiting
 on Retriever, 3-4 s is turning Retriever's answer into ARAX's objects, and
 about 3 s is the NGD overlay.
+
+One large MVP1 query, from its trace (23.9 s wall, 11.2 s of CPU in the pool
+child, 500 results over 5,261 nodes):
+
+| | Wall (s) | |
+|---|---|---|
+| Retriever | 9.9 | 6.3 s inside its `tier0_execute` after gandalf answered in 1.3 s, and 2.3 s serving the response |
+| xDTD's drug_treatment_graph_expansion | 1.2 | the candidate drugs and their paths, from the ExplainableDTD database |
+| Turning Retriever's answer into ARAX objects | 3.5 | the self time of `arax.expand.kp` and `arax.kp.request` |
+| The NGD overlay | 5.1 | 4.3 s of its own and a 0.8 s resultify to find the pairs |
+| Resultify, rank, filter_kg, the rest | 3.0 | |
+
+So about 10 s of it is Retriever's and 14 s is the port's, and the port's half
+is dominated by two things: the NGD overlay and parsing Retriever's answer.
