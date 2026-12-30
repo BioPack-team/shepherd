@@ -218,6 +218,9 @@ def main() -> None:
 
     # Spans are kept in this process, not exported
     os.environ["OTEL_ENABLED"] = "false"
+    if args.variant.get("xcrg_search_graph") == "off":
+        # Read when the settings are first imported, so before anything is
+        os.environ["ARAX_XCRG_SEARCH_GRAPH_DIR"] = os.path.join(HERE, "no-such-graph")
     sys.path.insert(0, REPO)
     if os.environ.get("SAVINGS_OFFLINE"):
         # The synthetic data and mock services of benchmarks/arax (no network)
@@ -235,7 +238,12 @@ def main() -> None:
 
     from opentelemetry import trace
 
-    from shepherd_utils import arax_normalization, arax_xcrg_patches, process_usage
+    from shepherd_utils import (
+        arax_normalization,
+        arax_xcrg_candidates,
+        arax_xcrg_patches,
+        process_usage,
+    )
     from shepherd_utils.process_pool import gc_paused
     from shepherd_utils.arax_tracing import instrument_arax
     from workers.arax import worker
@@ -268,6 +276,7 @@ def main() -> None:
     error = None
     with tracer.start_as_current_span("arax.query") as span:
         arax_xcrg_patches.reset()
+        arax_xcrg_candidates.reset()
         usage = process_usage.snapshot()
         response = prepared = None
         try:
@@ -289,8 +298,9 @@ def main() -> None:
         finally:
             del response, prepared
             span.set_attribute("arax.gc.deferred_collect_ms", worker.collect_garbage())
-            for key, value in arax_xcrg_patches.stats().items():
-                span.set_attribute(key, value)
+            for stats in (arax_xcrg_patches.stats(), arax_xcrg_candidates.stats()):
+                for key, value in stats.items():
+                    span.set_attribute(key, value)
             used = process_usage.since(usage)
 
     answer = json.loads(serialized) if serialized else {}

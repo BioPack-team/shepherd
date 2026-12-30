@@ -19,8 +19,8 @@ For each query:
    in what they change. A run that had to ask Retriever something new (its
    variant changed the requests) is run again once that is on the tape.
 
-Variants: the baseline (the worker as it is, the Node Normalizer on) and each
-other Node Normalizer mode. A run that is already in ``--out`` is not
+Variants: the baseline (the worker as it is, the Node Normalizer on), each
+other Node Normalizer mode, and xCRG without its search graph. A run that is already in ``--out`` is not
 repeated, so an interrupted benchmark picks up where it stopped.
 """
 
@@ -54,11 +54,15 @@ QUERY_TYPES = (
 
 def variants() -> dict[str, dict]:
     """name -> what the run changes: its Node Normalizer mode
-    (``parameters.arax_node_normalization``). The baseline is the worker's
-    default."""
+    (``parameters.arax_node_normalization``), or whether xCRG has its search
+    graph. The baseline is the worker's default."""
     out = {BASELINE: {"node_normalization": "on"}}
     for mode in ("query_nodes", "off"):
         out[f"node_normalization={mode}"] = {"node_normalization": mode}
+    out["xcrg_search_graph=off"] = {
+        "node_normalization": "on",
+        "xcrg_search_graph": "off",
+    }
     return out
 
 
@@ -195,6 +199,27 @@ def run_once(
     return read_run(path)
 
 
+def narrowing(run: dict) -> str:
+    """What xCRG's search graph did in this run; nothing for a query that is
+    not xCRG's."""
+    root = next((s for s in run["spans"] if s["name"] == "arax.query"), {})
+    attributes = root.get("attributes") or {}
+    if not any(key.startswith("arax.xcrg.") for key in attributes):
+        return ""
+    prefix = "arax.xcrg.candidates."
+    if not attributes.get(prefix + "narrowed"):
+        reason = attributes.get(prefix + "reason") or "no search graph in use"
+        return f"  (xCRG not narrowed: {reason})"
+    text = (
+        f"  (xCRG asked about {attributes[prefix + 'pinned']:,} of "
+        f"{attributes[prefix + 'considered']:,} candidates"
+    )
+    unexpanded = attributes.get(prefix + "unexpanded_children")
+    if unexpanded:
+        text += f"; Retriever ignored subclass_qnodes, {unexpanded:,} may be folded"
+    return text + ")"
+
+
 def describe(run: dict) -> str:
     usage, answer, tape = run["usage"], run["answer"], run.get("tape") or {}
     text = (
@@ -202,6 +227,7 @@ def describe(run: dict) -> str:
         f"rss {usage['max_rss_mb']:5.0f}MB  {answer['status']}  "
         f"{len(answer['results'])} results"
     )
+    text += narrowing(run)
     if tape and not (tape.get("hits") or tape.get("misses") or tape.get("errors")):
         text += "  (NO Retriever requests: answered from a cache?)"
     if tape.get("misses"):

@@ -81,7 +81,10 @@ and queries or variants can be added to an existing result later.
   write (`child.py`).
 - **Variants.** `baseline` is the worker as it is, the Node Normalizer on
   (`parameters.arax_node_normalization`). Then each other Node Normalizer
-  mode: `query_nodes` and `off`.
+  mode: `query_nodes` and `off`. `xcrg_search_graph=off` is the worker without
+  xCRG's search graph (`arax_xcrg_search_graph/`), so MVP2's two-hop queries
+  are not narrowed; the baseline uses the graph when there is one, and each
+  MVP2 run prints how many candidates it asked about.
 - **Retriever on tape.** A recording proxy (`tape_proxy.py`) stands in front
   of Retriever. The first run of a query (a discarded warm-up, which also
   loads the databases' pages) records each answer and how long it took; every

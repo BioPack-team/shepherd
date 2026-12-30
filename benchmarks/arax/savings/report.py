@@ -473,7 +473,8 @@ def render(meta: dict, runs: dict) -> str:
         "- **Baseline**: the ARAX port in Shepherd as the worker runs it, the "
         "Node Normalizer on. It is not a measurement of the ARAX service "
         "itself.",
-        "- Every other variant changes one thing: the Node Normalizer mode.",
+        "- Every other variant changes one thing: the Node Normalizer mode, or "
+        "xCRG running without its search graph.",
     ]
     if meta["retriever_answers"] == "taped":
         out.append(
