@@ -37,15 +37,22 @@ import logging
 import multiprocessing
 import os
 import random
+import re
 import time
 import uuid
 from datetime import datetime
 
 import httpx
+import orjson
 from opentelemetry.propagate import extract, inject
 from opentelemetry.trace import Status, StatusCode, get_current_span
 
-from shepherd_utils import arax_normalization, arax_xcrg_patches, process_usage
+from shepherd_utils import (
+    arax_experiments,
+    arax_normalization,
+    arax_xcrg_patches,
+    process_usage,
+)
 from shepherd_utils.arax_progress import finish_progress, push_progress
 from shepherd_utils.arax_tracing import instrument_arax
 from shepherd_utils.config import settings
@@ -61,6 +68,8 @@ from shepherd_utils.data_download import (
 )
 from shepherd_utils.db import (
     _get_sync_data_db,
+    _set_unless_sealed_sync,
+    compress_blob,
     get_message,
     get_message_sync,
     save_logs,
@@ -75,7 +84,11 @@ from shepherd_utils.otel import setup_pool_child_tracer, setup_tracer
 from shepherd_utils.process_pool import ProcessPoolManager, gc_paused
 from shepherd_utils.shared import run_task_lifecycle, run_poll_loop
 from shepherd_utils.task_deadline import get_deadline
-from shepherd_utils.trapi import normalize_query_graph, query_parameters
+from shepherd_utils.trapi import (
+    normalize_query_graph,
+    prepare_stored_response,
+    query_parameters,
+)
 
 # Queue name
 STREAM = "arax"
@@ -732,9 +745,55 @@ def _save_arax_response(
         return summary
 
 
+# A null in serialized JSON that is not (or might not be) inside a string
+_JSON_NULL = re.compile(rb"[:,\[]null")
+
+
+def encode_fast(response: dict, http_status: int):
+    """EXPERIMENT ``fast_save``: (the response's stored blob, its size before
+    compression, ARAX's log entries) from one pass of orjson, or None when
+    ARAX's own serialization has to decide.
+
+    orjson writes numpy numbers as json does, and NaN as null. TRAPI 2.0 has
+    no nulls, so a response without one had no NaN.
+    """
+    logs = arax_log_entries(response)
+    if 200 <= http_status < 300:
+        response = add_shepherd_arax_to_edge_sources(response)
+    prepare_stored_response(response)
+    try:
+        data = orjson.dumps(
+            response, option=orjson.OPT_SERIALIZE_NUMPY | orjson.OPT_NON_STR_KEYS
+        )
+    except TypeError:
+        data = None
+    if data is None or _JSON_NULL.search(data):
+        response["logs"] = logs
+        return None
+    return compress_blob(data), len(data), logs
+
+
 def _save_and_summarize(
     query: dict, response_id: str, response: dict, http_status: int
 ) -> dict:
+    if arax_experiments.on("fast_save"):
+        status, description = response.get("status"), response.get("description")
+        encoded = encode_fast(response, http_status)
+        if encoded is not None:
+            blob, size, logs = encoded
+            _set_unless_sealed_sync(response_id, blob)
+            message = response.get("message") or {}
+            graph = message.get("knowledge_graph") or {}
+            return {
+                "http_status": http_status,
+                "status": status,
+                "description": description,
+                "n_results": len(message.get("results") or []),
+                "n_kg_nodes": len(graph.get("nodes") or {}),
+                "n_kg_edges": len(graph.get("edges") or {}),
+                "response_bytes": size,
+                "logs": logs,
+            }
     try:
         # ARAX serializes with the stdlib json and allow_nan=False, and fails
         # the request on NaN. Saving what that produces also turns the numpy

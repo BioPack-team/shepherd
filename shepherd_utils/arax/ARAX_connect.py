@@ -43,7 +43,7 @@ from datetime import timedelta
 
 import requests
 import xcrg
-from shepherd_utils import arax_xcrg_patches
+from shepherd_utils import arax_experiments, arax_raw_message, arax_xcrg_compact, arax_xcrg_patches
 from shepherd_utils.config import settings
 from shepherd_utils.arax.RTXConfiguration import RTXConfiguration
 from pathfinder.Pathfinder import Pathfinder
@@ -592,11 +592,19 @@ class ARAXConnect:
         arax_xcrg_patches.install()
         start = time.time()
         try:
-            xcrg_response = xcrg.run_query(
-                query=query,
-                config=config,
-                reporter=ARAX_XCRG_Reporter(self.response),
-            )
+            if arax_experiments.on("xcrg_compact") and arax_xcrg_compact.supports(query):
+                xcrg_response = arax_xcrg_compact.run_query(
+                    query,
+                    config,
+                    ARAX_XCRG_Reporter(self.response),
+                    "all" if arax_experiments.on("xcrg_parallel") else "package",
+                )
+            else:
+                xcrg_response = xcrg.run_query(
+                    query=query,
+                    config=config,
+                    reporter=ARAX_XCRG_Reporter(self.response),
+                )
         except Exception as e:
             elapsed = round(time.time() - start)
             self.response.update_query_plan(
@@ -608,7 +616,10 @@ class ARAXConnect:
             self.response.error(f"xCRG failed to generate a response. Error message is: {e}", http_status=500)
             return self.response
 
-        self.response.envelope.message = ARAXMessenger().from_dict(xcrg_response["message"])
+        if arax_experiments.on("raw_message"):
+            self.response.envelope.message = arax_raw_message.message_from(xcrg_response["message"])
+        else:
+            self.response.envelope.message = ARAXMessenger().from_dict(xcrg_response["message"])
         self.response.envelope.schema_version = xcrg_response.get("schema_version")
         self.response.envelope.biolink_version = xcrg_response.get("biolink_version")
         self.response.total_results_count = len(xcrg_response["message"].get("results") or [])

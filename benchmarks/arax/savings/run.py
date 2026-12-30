@@ -298,6 +298,19 @@ def main() -> None:
         "query (function-level; written to profiles/)",
     )
     parser.add_argument(
+        "--experiments",
+        nargs="*",
+        default=[],
+        metavar="A,B",
+        help="a variant per argument, with these ARAX_EXPERIMENTS on "
+        "(shepherd_utils/arax_experiments.py)",
+    )
+    parser.add_argument(
+        "--node-normalization",
+        default="on",
+        help="the Node Normalizer mode of the baseline and the experiments",
+    )
+    parser.add_argument(
         "--keep-answers", action="store_true", help="keep each run's whole response"
     )
     args = parser.parse_args()
@@ -305,6 +318,12 @@ def main() -> None:
         parser.error("give a queries.json, or --offline")
 
     plan = variants()
+    plan[BASELINE]["node_normalization"] = args.node_normalization
+    if args.experiments:
+        # Experiments are compared with the baseline alone
+        plan = {BASELINE: plan[BASELINE]}
+        for names in args.experiments:
+            plan[names] = {**plan[BASELINE], "experiments": names}
     if args.variants:
         plan = {
             name: variant

@@ -246,7 +246,9 @@ def finalize_trapi2_envelope(envelope, parameters=None):
             if analysis.edge_bindings or analysis.path_bindings:
                 analyses.append(analysis)
         result.analyses = analyses or None
-    if message.knowledge_graph is not None and message.knowledge_graph.edges:
+    # (a raw graph's edges are dicts: Shepherd's save prunes them the same way)
+    if (message.knowledge_graph is not None and message.knowledge_graph.edges
+            and not getattr(message.knowledge_graph, "raw", False)):
         for edge in message.knowledge_graph.edges.values():
             if edge.qualifiers is not None and not edge.qualifiers:
                 edge.qualifiers = None

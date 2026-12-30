@@ -358,6 +358,11 @@ def main():
         action="store_true",
         help="run the package as released, without the worker's replacements",
     )
+    ap.add_argument(
+        "--compact",
+        choices=("package", "all"),
+        help="run shepherd_utils.arax_xcrg_compact, with this concurrency",
+    )
     ap.add_argument("--digest")
     ap.add_argument("--dump", help="write the whole answer here")
     ap.add_argument("--repeat", type=int, default=1)
@@ -422,11 +427,15 @@ def main():
                 gc.disable()
             cpu0, wall0 = time.process_time(), time.perf_counter()
             arax_xcrg_patches.reset()
-            answer = xcrg.run_query(
-                query=json.loads(json.dumps(QUERY)),
-                config=config,
-                reporter=Reporter(),
-            )
+            query = json.loads(json.dumps(QUERY))
+            if a.compact:
+                from shepherd_utils import arax_xcrg_compact
+
+                answer = arax_xcrg_compact.run_query(
+                    query, config, Reporter(), a.compact
+                )
+            else:
+                answer = xcrg.run_query(query=query, config=config, reporter=Reporter())
             cpu, wall = time.process_time() - cpu0, time.perf_counter() - wall0
             gc.enable()
             if profiler:
@@ -458,6 +467,13 @@ def main():
                     for k, v in arax_xcrg_patches.stats().items()
                 )
             )
+            if a.compact:
+                print(
+                    "  "
+                    + "  ".join(
+                        f"{k}={v:.2f}s" for k, v in arax_xcrg_compact.timings.items()
+                    )
+                )
             if a.dump:
                 with open(a.dump, "w") as f:
                     json.dump(answer, f, sort_keys=True)

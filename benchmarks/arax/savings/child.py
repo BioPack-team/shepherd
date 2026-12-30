@@ -229,13 +229,22 @@ def main() -> None:
     if retriever:  # the recording proxy
         os.environ["SYNC_KG_RETRIEVAL_URL"] = retriever
         os.environ["ARAX_XCRG_RETRIEVER_URL"] = retriever
+    if args.variant.get("experiments"):
+        os.environ["ARAX_EXPERIMENTS"] = args.variant["experiments"]
     spans, span_cpu = capture_spans()
 
     import time
 
     from opentelemetry import trace
 
-    from shepherd_utils import arax_normalization, arax_xcrg_patches, process_usage
+    from shepherd_utils import (
+        arax_experiments,
+        arax_normalization,
+        arax_xcrg_patches,
+        process_usage,
+    )
+    from shepherd_utils.db import decompress_frame, encode_message
+    from shepherd_utils.trapi import prepare_stored_response
     from shepherd_utils.process_pool import gc_paused
     from shepherd_utils.arax_tracing import instrument_arax
     from workers.arax import worker
@@ -250,6 +259,14 @@ def main() -> None:
         pass
     if os.environ.get("SAVINGS_OFFLINE"):
         harness.patch_all()
+    if os.environ.get("SAVINGS_NODENORM_URL"):  # a stand-in Node Normalizer
+        from shepherd_utils.arax.NodeSynonymizer.node_synonymizer import (
+            NodeSynonymizer,
+        )
+
+        NodeSynonymizer._resolved_node_normalizer_url = os.environ[
+            "SAVINGS_NODENORM_URL"
+        ]
     setup_seconds = time.perf_counter() - setup_started
 
     with open(args.query) as f:
@@ -264,7 +281,7 @@ def main() -> None:
 
     tape_stats(reset=True)
     tracer = trace.get_tracer("arax.savings")
-    serialized = None
+    blob = None
     error = None
     with tracer.start_as_current_span("arax.query") as span:
         arax_xcrg_patches.reset()
@@ -280,10 +297,17 @@ def main() -> None:
                     )
                 # The worker's save, less the database write
                 with tracer.start_as_current_span("arax.save_response"):
-                    serialized = json.dumps(response, allow_nan=False)
-                    prepared = json.loads(serialized)
-                    worker.arax_log_entries(prepared)
-                    prepared = worker.add_shepherd_arax_to_edge_sources(prepared)
+                    if arax_experiments.on("fast_save"):
+                        encoded = worker.encode_fast(response, 200)
+                        assert encoded, "a null in the response"
+                        blob = encoded[0]
+                    else:
+                        serialized = json.dumps(response, allow_nan=False)
+                        prepared = json.loads(serialized)
+                        del serialized
+                        worker.arax_log_entries(prepared)
+                        prepared = worker.add_shepherd_arax_to_edge_sources(prepared)
+                        blob = encode_message(prepare_stored_response(prepared))
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
         finally:
@@ -293,7 +317,13 @@ def main() -> None:
                 span.set_attribute(key, value)
             used = process_usage.since(usage)
 
+    # The stored response, compared as it would be read back
+    serialized = decompress_frame(blob).decode() if blob else ""
     answer = json.loads(serialized) if serialized else {}
+    if arax_experiments.on("xcrg_compact"):
+        from shepherd_utils.arax_xcrg_compact import timings
+    else:
+        timings = {}
     run = {
         "variant": args.variant,
         "error": error,
@@ -304,7 +334,8 @@ def main() -> None:
         "retriever_host": urllib.parse.urlsplit(retriever or "").netloc,
         "spans": span_records(spans, span_cpu),
         "answer": answer_summary(answer),
-        "answer_bytes": len(serialized or ""),
+        "answer_bytes": len(serialized),
+        "compact_timings": dict(timings),
     }
     with gzip.open(args.out, "wt") as f:
         json.dump(run, f)
