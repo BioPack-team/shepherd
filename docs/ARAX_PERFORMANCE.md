@@ -15,7 +15,8 @@ are DEC-35 to DEC-37 in `docs/ARAX_PORT_BASELINE.md`.
 | xCRG merges Retriever's graphs by reference (DEC-37) | 0.9-14.8 s per MVP2 query | Identical |
 | xCRG builds its final graph with shallow copies (DEC-37) | 0.2-6.1 s per MVP2 query; with the two above, 18-39% less peak memory | Identical |
 | xCRG reads one NGD row per pair of nodes (DEC-37) | 6.0-21.4 s per MVP2 query, most of it waiting on the disk | Identical in all 12 MVP2 queries, and on any query with the current NGD database: see below |
-| xCRG asks Retriever only about the candidates that can reach the top 500 | 2.5-4x the wall and CPU time of an MVP2 query, where a search graph is built | Identical: see below |
+| xCRG asks Retriever only about the candidates that can reach the top 500 | About 6% of the wall time and 8% of the CPU time of a gene-pinned MVP2 query, where a search graph is built; nothing measurable of a chemical-pinned one | Identical in all 12 MVP2 queries: see below |
+| xCRG finds the PMIDs two nodes share in arrays, not sets of strings | 1.3-6.3 s of each MVP2 query under the profiler; not yet measured without it | Identical: see below |
 
 The xCRG rows are the time the query spent inside the replaced functions
 before, less the time after. Those timers ran with the garbage collector on,
@@ -73,8 +74,9 @@ parsed one row per answer (each with its shared-PMID lists, and each kept in
 the overlay's cache) when one row -- the pinned node's -- answers every pair.
 It now reads whichever of the pair's two curies it has already read, or failing
 that has seen in more pairs, which after the first pair is the shared one. The
-value is the same whichever row answers, for the same reason as above: where
-both rows hold a pair, they hold the same NGD.
+NGD is the same whichever row answers, for the same reason as above: where both
+rows hold a pair, they hold the same NGD. The PMIDs stored with it, which become
+the edge's publications, have not been compared between the two rows.
 
 Until the published file is symmetric, the port also reads the other node's
 row when the first row is empty. On the published file that finds every score
@@ -210,21 +212,29 @@ where each query's time goes, step by step. `benchmarks/arax/xcrg_bench.py`
 still runs xCRG both ways on a synthetic query (43.0 s as released, 11.2 s
 with the replacements, the same answer).
 
-The narrowing was measured separately, on a gandalf graph the size of a real
-query's neighbourhood (487 transcription factors, 9,000 chemicals, 73,000
-qualified edges carrying what real tier-0 edges carry) with gandalf answering
-in process, each run with the replacements above already in place:
+The narrowing was measured on the same 12 MVP2 queries (2026-12-30, medians of
+3, Retriever's answers replayed). Every answer was identical.
 
-| | Wall (s) | CPU (s) | Results from Retriever | Answer |
-|---|---|---|---|---|
-| As released | 21.0 | 20.0 | 51,507 in 108 MB | |
-| Narrowed, 2,000 candidates | 8.3 | 7.7 | 22,955 in 49 MB | identical |
-| Narrowed, 500 candidates | 3.9 | 3.4 | 9,633 in 21 MB | identical |
+| Query | Candidates | Asked about | Wall without (s) | Wall with (s) | CPU without (s) | CPU with (s) | Memory without (MB) | Memory with (MB) |
+|---|---|---|---|---|---|---|---|---|
+| Gene, increased, small | 8,185 | 3,302 | 9.5 | 9.2 | 6.5 | 6.3 | 1,292 | 1,267 |
+| Gene, increased, medium | 14,025 | 2,412 | 14.1 | 13.5 | 10.2 | 8.8 | 1,881 | 1,614 |
+| Gene, increased, large | 10,704 | 2,356 | 10.9 | 10.1 | 8.3 | 7.5 | 1,595 | 1,444 |
+| Gene, decreased, small | 6,044 | 3,907 | 7.7 | 7.8 | 5.5 | 5.5 | 1,103 | 1,135 |
+| Gene, decreased, medium | 13,437 | 4,634 | 13.4 | 12.2 | 10.1 | 9.2 | 1,768 | 1,580 |
+| Gene, decreased, large | 7,562 | 2,708 | 10.7 | 9.8 | 8.1 | 7.6 | 1,432 | 1,380 |
 
-The search graph was 2 MB for that graph, and finding the candidates took
-60-220 ms of the query. The limit trades the margin's safety net against the
-work: 500 is as exact as 2,000 by the rule above, and 2,000 leaves room for a
-modelling difference the tests have not caught.
+The six chemical-pinned queries took as long with it as without. A synthetic
+benchmark had promised 2.5-4x. It counted gandalf's own work as the query's,
+and its nodes had next to no PMIDs. In a real query the work the narrowing
+removes is small once the replacements above are in place, and most of the
+rest is spent on the 500 results that are kept whatever is asked.
+
+The largest part of that rest was the list of up to 30 shared PMIDs each
+result carries. xCRG decoded every PMID of all 500 answers, one integer at a
+time, into sets of strings. On 501 made-up nodes with 7.5 million PMIDs
+between them, that took 3.9 s and 782 MB; as arrays it takes 0.1 s and 31 MB,
+for the same lists.
 
 ## What a query records
 
@@ -233,7 +243,7 @@ On its `arax.query` span:
 | Attribute | |
 |---|---|
 | `arax.gc.deferred_collect_ms` | The one garbage collection after the query |
-| `arax.xcrg.<function>.calls`, `.ms` | Calls of, and time in, each xCRG function the port replaces: `filter`, `merge`, `copy_edge`, `edge_bindings`, `ngd_score` |
+| `arax.xcrg.<function>.calls`, `.ms` | Calls of, and time in, each xCRG function the port replaces: `filter`, `merge`, `copy_edge`, `edge_bindings`, `ngd_score`, `ngd_publications` |
 | `arax.xcrg.candidates.*` | The narrowing: how many candidates the search graph `considered` and `kept`, how many came from the direct query (`direct`), how many were `pinned` in the two-hop queries, the `ms` it took, whether it `narrowed` anything and the `reason` when it did not |
 | `arax.process.wall_ms`, `cpu_ms`, `cpu_share` | The process's CPU time against the wall time: computing or waiting |
 | `arax.process.max_rss_mb` | Peak memory of the process so far |

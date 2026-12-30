@@ -20,12 +20,33 @@ import run as savings_run  # noqa: E402
 import tape_proxy  # noqa: E402
 
 
-def test_the_variants_are_the_node_normalizer_modes():
+def test_the_variants():
     assert savings_run.variants() == {
         "baseline": {"node_normalization": "on"},
         "node_normalization=query_nodes": {"node_normalization": "query_nodes"},
         "node_normalization=off": {"node_normalization": "off"},
+        "xcrg_search_graph=off": {
+            "node_normalization": "on",
+            "xcrg_search_graph": "off",
+        },
     }
+
+
+def test_a_run_says_what_the_search_graph_did():
+    def run(**attributes):
+        attributes = {f"arax.xcrg.{k}": v for k, v in attributes.items()}
+        return {"spans": [{"name": "arax.query", "attributes": attributes}]}
+
+    def candidates(**values):
+        return run(**{f"candidates.{key}": value for key, value in values.items()})
+
+    narrowed = candidates(narrowed=True, pinned=2412, considered=14025)
+    assert "asked about 2,412 of 14,025" in savings_run.narrowing(narrowed)
+    left_alone = candidates(narrowed=False, reason="another release")
+    assert "not narrowed: another release" in savings_run.narrowing(left_alone)
+    without = run(**{"filter.calls": 7})
+    assert "no search graph in use" in savings_run.narrowing(without)
+    assert savings_run.narrowing(run()) == ""  # not an xCRG query
 
 
 def test_queries_are_built_from_a_curie_or_given_whole(tmp_path):
