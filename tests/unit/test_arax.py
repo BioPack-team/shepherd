@@ -12,6 +12,7 @@ import json
 import logging
 
 import httpx
+import orjson
 import pytest
 from translator_tom import Response
 
@@ -80,7 +81,7 @@ def query_logger():
 def db(mocker):
     """Stub the worker's db calls; returns the dict of saved messages.
 
-    The response is captured where ``save_response_sync`` stores it, so what
+    The response is captured where the worker's saves store it, so what
     the tests see is the stored form. The query's log store is
     ``store["logs"]``.
     """
@@ -106,12 +107,13 @@ def db(mocker):
             "workers.arax.worker.get_message_sync",
             side_effect=lambda query_id: json.loads(json.dumps(message)),
         )
-        mocker.patch(
-            "shepherd_utils.db.save_message_sync",
-            side_effect=lambda response_id, msg: store.__setitem__(
-                response_id, json.loads(json.dumps(msg))
-            ),
-        )
+        for place in ("shepherd_utils.db", "workers.arax.worker"):
+            mocker.patch(
+                f"{place}.save_message_sync",
+                side_effect=lambda response_id, msg: store.__setitem__(
+                    response_id, orjson.loads(orjson.dumps(msg))
+                ),
+            )
 
         async def save_response(response_id, response, task_logger):
             store[response_id] = json.loads(

@@ -269,7 +269,7 @@ def main() -> None:
     with tracer.start_as_current_span("arax.query") as span:
         arax_xcrg_patches.reset()
         usage = process_usage.snapshot()
-        response = prepared = None
+        response = None
         try:
             with Profile(args.profile), gc_paused():
                 with arax_normalization.query_mode(query) as mode:
@@ -280,14 +280,11 @@ def main() -> None:
                     )
                 # The worker's save, less the database write
                 with tracer.start_as_current_span("arax.save_response"):
-                    serialized = json.dumps(response, allow_nan=False)
-                    prepared = json.loads(serialized)
-                    worker.arax_log_entries(prepared)
-                    prepared = worker.add_shepherd_arax_to_edge_sources(prepared)
+                    serialized, _ = worker.serialize_once(response, 200)
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
         finally:
-            del response, prepared
+            del response
             span.set_attribute("arax.gc.deferred_collect_ms", worker.collect_garbage())
             for key, value in arax_xcrg_patches.stats().items():
                 span.set_attribute(key, value)
@@ -304,12 +301,12 @@ def main() -> None:
         "retriever_host": urllib.parse.urlsplit(retriever or "").netloc,
         "spans": span_records(spans, span_cpu),
         "answer": answer_summary(answer),
-        "answer_bytes": len(serialized or ""),
+        "answer_bytes": len(serialized or b""),
     }
     with gzip.open(args.out, "wt") as f:
         json.dump(run, f)
     if args.answer and serialized:
-        with gzip.open(args.answer, "wt") as f:
+        with gzip.open(args.answer, "wb") as f:
             f.write(serialized)
 
 

@@ -9,6 +9,7 @@ import json
 import logging
 import time
 
+import orjson
 import pytest
 from translator_tom import Response
 
@@ -58,8 +59,9 @@ class FakeShepherd:
         self.logs = [SHEPHERD_LOG_ENTRY]
         # worker side
         mocker.patch.object(worker, "get_message_sync", side_effect=self._get)
-        # where save_response_sync stores, so the stored form is what is kept
+        # where the worker's saves store, so the stored form is what is kept
         mocker.patch("shepherd_utils.db.save_message_sync", side_effect=self._save)
+        mocker.patch.object(worker, "save_message_sync", side_effect=self._save)
         mocker.patch.object(worker, "push_progress", side_effect=self._push)
         mocker.patch.object(
             worker,
@@ -93,7 +95,7 @@ class FakeShepherd:
         return json.loads(json.dumps(self.messages[key]))
 
     def _save(self, key, message):
-        self.messages[key] = json.loads(json.dumps(message))
+        self.messages[key] = orjson.loads(orjson.dumps(message))
 
     def _push(self, rid, line):
         assert rid == "rid"

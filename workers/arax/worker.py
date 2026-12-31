@@ -42,6 +42,7 @@ import uuid
 from datetime import datetime
 
 import httpx
+import orjson
 from opentelemetry.propagate import extract, inject
 from opentelemetry.trace import Status, StatusCode, get_current_span
 
@@ -65,6 +66,7 @@ from shepherd_utils.db import (
     get_message_sync,
     save_logs,
     save_response,
+    save_message_sync,
     save_response_sync,
 )
 from shepherd_utils.inject_shepherd_arax_provenance import (
@@ -75,7 +77,11 @@ from shepherd_utils.otel import setup_pool_child_tracer, setup_tracer
 from shepherd_utils.process_pool import ProcessPoolManager, gc_paused
 from shepherd_utils.shared import run_task_lifecycle, run_poll_loop
 from shepherd_utils.task_deadline import get_deadline
-from shepherd_utils.trapi import normalize_query_graph, query_parameters
+from shepherd_utils.trapi import (
+    normalize_query_graph,
+    prepare_stored_response,
+    query_parameters,
+)
 
 # Queue name
 STREAM = "arax"
@@ -732,9 +738,68 @@ def _save_arax_response(
         return summary
 
 
+# How a null in serialized JSON starts (a string may hold one of these too)
+_JSON_NULLS = (b":null", b",null", b"[null")
+
+
+def serialize_once(response: dict, http_status: int):
+    """(The response as it is stored, serialized; ARAX's log entries) from one
+    pass of orjson (DEC-44), or None when ARAX's own serialization has to
+    decide.
+
+    orjson writes numpy numbers as json does, and NaN as null. TRAPI 2.0 has
+    no nulls, so a response without one had no NaN. ``query_options`` isn't
+    TRAPI: its query plan has nulls, so json checks that (small) part for NaN,
+    and only the nulls it has are allowed.
+    """
+    allowed = 0
+    if response.get("query_options") is not None:
+        try:
+            options = json.dumps(
+                response["query_options"], allow_nan=False, separators=(",", ":")
+            ).encode()
+        except (ValueError, TypeError):
+            return None
+        allowed = sum(map(options.count, _JSON_NULLS))
+    logs = arax_log_entries(response)
+    if 200 <= http_status < 300:
+        response = add_shepherd_arax_to_edge_sources(response)
+    prepare_stored_response(response)
+    to_store = response
+    if response.get("query_options") is not None:
+        to_store = {**response, "query_options": orjson.Fragment(options)}
+    try:
+        data = orjson.dumps(
+            to_store, option=orjson.OPT_SERIALIZE_NUMPY | orjson.OPT_NON_STR_KEYS
+        )
+    except TypeError:
+        data = None
+    if data is None or sum(map(data.count, _JSON_NULLS)) != allowed:
+        response["logs"] = logs
+        return None
+    return data, logs
+
+
 def _save_and_summarize(
     query: dict, response_id: str, response: dict, http_status: int
 ) -> dict:
+    status, description = response.get("status"), response.get("description")
+    serialized_once = serialize_once(response, http_status)
+    if serialized_once is not None:
+        data, logs = serialized_once
+        save_message_sync(response_id, orjson.Fragment(data))  # already encoded
+        message = response.get("message") or {}
+        graph = message.get("knowledge_graph") or {}
+        return {
+            "http_status": http_status,
+            "status": status,
+            "description": description,
+            "n_results": len(message.get("results") or []),
+            "n_kg_nodes": len(graph.get("nodes") or {}),
+            "n_kg_edges": len(graph.get("edges") or {}),
+            "response_bytes": len(data),
+            "logs": logs,
+        }
     try:
         # ARAX serializes with the stdlib json and allow_nan=False, and fails
         # the request on NaN. Saving what that produces also turns the numpy
