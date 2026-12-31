@@ -17,9 +17,9 @@ worker's settings, CPU and memory limits:
 
 ```sh
 cp benchmarks/arax/savings/queries.example.json queries.json   # then put your CURIEs in
-docker compose run --rm -v "$PWD":/repo -w /repo -e PYTHONPATH=/repo arax \
+docker compose run --rm -v .:/repo -w /repo -e PYTHONPATH=/repo arax \
     python benchmarks/arax/savings/run.py queries.json --out savings_results
-docker compose run --rm -v "$PWD":/repo -w /repo arax \
+docker compose run --rm -v .:/repo -w /repo arax \
     python benchmarks/arax/savings/report.py savings_results --csv savings_results/runs.csv \
     > savings_results/report.md
 ```

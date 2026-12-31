@@ -148,15 +148,16 @@ a short time after the graph is replaced it can name the old one.
    for the report:
 
    ```
-   mkdir -p savings_results && chmod 777 savings_results
    docker compose stop arax
-   docker compose run --rm -v "$PWD":/repo -w /repo -e PYTHONPATH=/repo arax sh -c \
-       'python benchmarks/arax/savings/run.py benchmarks/arax/savings/queries.arax_experiments.json \
-        --out savings_results --keep-answers --experiments "$ARAX_EXPERIMENTS"'
-   docker compose run --rm -v "$PWD":/repo -w /repo -e PYTHONPATH=/repo arax \
-       python benchmarks/arax/savings/report.py savings_results > savings_report.md
+   docker compose run --rm -v .:/repo -w /repo -e PYTHONPATH=/repo arax python benchmarks/arax/savings/run.py benchmarks/arax/savings/queries.arax_experiments.json --out savings_results --keep-answers --experiments xcrg_tf_store,xcrg_compact,xcrg_parallel,raw_message,fast_save,lite_models,lazy_attributes,shared_normalizer,filter_once,fast_ranker,fast_ngd,fast_pairs
+   docker compose run --rm -v .:/repo -w /repo -e PYTHONPATH=/repo arax python benchmarks/arax/savings/report.py savings_results > savings_report.md
    docker compose start arax
    ```
+
+   Each command is one line, and nothing in it depends on the shell. On Linux,
+   first make `savings_results` a directory that the container's user can write
+   to (`mkdir -p savings_results && chmod 777 savings_results`). An interrupted
+   run continues where it stopped when it is started again.
 
 To go back, empty `ARAX_EXPERIMENTS` and run `docker compose up -d arax`.
 
