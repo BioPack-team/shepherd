@@ -54,6 +54,8 @@
 #     mapped to kp_timeout (DEC-29a)
 #   - from upstream trapi2.0 (6098d6ec, #2913): the NodeSynonymizer debug line logs
 #     resolve_name_resolver_url(), not the NAME_RESOLVER_URL fallback
+#   - query_return_stream asks whether the query is done before its thread starts: upstream, a query
+#     done before that was asked is streamed as nothing, without its log or its answer
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import copy
 import sys
@@ -297,9 +299,11 @@ class ARAXQuery:
 
         main_query_thread = threading.Thread(target=self.asynchronous_query, args=(query,mode,))
         self.lock = threading.Lock()
+        # Before the thread starts: a very short query can be done by the next line
+        not_done = self.response is None or "DONE" not in self.response.status
         main_query_thread.start()
 
-        if self.response is None or "DONE" not in self.response.status:
+        if not_done:
 
             # Sleep until a response object has been created
             have_response = False

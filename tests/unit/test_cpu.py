@@ -59,3 +59,12 @@ def test_resolve_pool_workers_never_below_one(monkeypatch):
     monkeypatch.delenv(POOL_WORKERS_ENV, raising=False)
     monkeypatch.setattr(cpu, "available_cpu_count", lambda: 1)
     assert resolve_pool_workers(10) == 1
+
+
+def test_resolve_pool_workers_per_cpu(monkeypatch):
+    monkeypatch.delenv(POOL_WORKERS_ENV, raising=False)
+    monkeypatch.setattr(cpu, "available_cpu_count", lambda: 2)
+    assert resolve_pool_workers(10, per_cpu=3) == 6
+    assert resolve_pool_workers(4, per_cpu=3) == 4
+    monkeypatch.setenv(POOL_WORKERS_ENV, "2")
+    assert resolve_pool_workers(10, per_cpu=3) == 2

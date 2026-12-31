@@ -5,7 +5,7 @@ child does for a query, measured. Started by ``run.py``.
 
 The process is set up as a prewarmed pool child is (the ARAX library imported
 and instrumented) before the clock starts. The query then runs as
-``workers/arax/worker.py:arax_query_task`` runs it, with the database read
+``workers/arax_lookup/worker.py:arax_query_task`` runs it, with the database read
 and write left out, and ARAX's cache of earlier answers bypassed
 (``parameters.bypass_cache``): the garbage collector paused, the Node
 Normalizer mode, ARAX itself, and the preparation of the response for saving.
@@ -247,7 +247,7 @@ def main() -> None:
     from shepherd_utils.trapi import prepare_stored_response
     from shepherd_utils.process_pool import gc_paused
     from shepherd_utils.arax_tracing import instrument_arax
-    from workers.arax import worker
+    from workers.arax_lookup import worker
 
     setup_started = time.perf_counter()
     instrument_arax(http_clients=True)

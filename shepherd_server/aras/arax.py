@@ -2,7 +2,7 @@
 
 The ARAX UI stays external (DEC-2), but Shepherd serves what it calls under one
 base path (the "UI contract" in docs/ARAX_PORT_BASELINE.md). Queries run in the
-arax worker, which runs the ported ARAX library in-process (DEC-14).
+arax_lookup worker, which runs the ported ARAX library in-process (DEC-14).
 """
 
 import asyncio
@@ -152,7 +152,7 @@ async def arax_final_response(
     The stored response is envelope-free (``save_response``), so it is
     finished as a TRAPI 2.0 Response: ``schema_version``,
     ``biolink_version``, the query's ``parameters`` and the query's logs --
-    for an ARAX query, ARAX's own log, which the arax worker put in the log
+    for an ARAX query, ARAX's own log, which the arax_lookup worker put in the log
     store -- are added (``finalize_response``).
 
     A response ARAX produced carries (from the non-streaming path)

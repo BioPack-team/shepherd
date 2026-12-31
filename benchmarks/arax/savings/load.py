@@ -41,7 +41,7 @@ def _cpu() -> float:
 
 def _start() -> None:
     from shepherd_utils.arax.NodeSynonymizer.node_synonymizer import NodeSynonymizer
-    from workers.arax import worker
+    from workers.arax_lookup import worker
 
     if os.environ.get("SAVINGS_NODENORM_URL"):
         NodeSynonymizer._resolved_node_normalizer_url = os.environ[
@@ -62,7 +62,7 @@ def _query(job) -> dict:
     from shepherd_utils.db import decompress_frame, encode_message
     from shepherd_utils.process_pool import gc_paused
     from shepherd_utils.trapi import prepare_stored_response
-    from workers.arax import worker
+    from workers.arax_lookup import worker
 
     name, query = job
     started, cpu = time.perf_counter(), _cpu()

@@ -46,7 +46,7 @@ becomes the default, its tests have to replace the new function.
 
 One change has no switch: pool children load the Biolink model's qualifiers
 and the two Biolink toolkits ahead of their first query (`warm_query_checks`
-in `workers/arax/worker.py`). It takes about two seconds off that query.
+in `workers/arax_lookup/worker.py`). It takes about two seconds off that query.
 
 "Identical" means the whole stored response is the same, with timestamps
 masked, for every query measured. The package sums an answer's score in the

@@ -410,6 +410,26 @@ def ensure_arax_pathfinder_dbs(logger: Optional[logging.Logger] = None) -> None:
     )
 
 
+def ensure_arax_pathfinder_search_graph(
+    logger: Optional[logging.Logger] = None,
+) -> None:
+    """Fetch the arax_pathfinder worker's search graph when it is missing and
+    ``arax_pathfinder_search_graph_url`` says where it is. The worker runs
+    without one, so nothing is said when there is no URL."""
+    if not settings.arax_pathfinder_search_graph_url:
+        return
+    # Here, as it needs numpy, which not every image that uses this module has
+    from shepherd_utils import arax_pathfinder_graph
+
+    ensure_lmdb_dataset(
+        name="arax_pathfinder search graph",
+        target_dir=settings.arax_pathfinder_search_graph_dir,
+        required_files=list(arax_pathfinder_graph.FILES),
+        url=settings.arax_pathfinder_search_graph_url,
+        logger=logger,
+    )
+
+
 # The ARAX blocked-concept list lives alongside the pathfinder sqlite databases
 # so it lands on the same mounted volume. It previously went to the worker's
 # working directory (``/app``), which is the container's writable layer and

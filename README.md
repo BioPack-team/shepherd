@@ -116,7 +116,7 @@ commit to git (they're gitignored and volume-mounted from the host):
 - **`aragorn_graphenrich`** → `./graphenrich/` (`graphenrich.duckdb`)
 - **`score_paths`** → `./pathfinder_embeddings/` (a directory-style LMDB)
 - **`arax_pathfinder`** → `./arax_pathfinder_dbs/` (`curie_ngd_v1.0_<tier-version>.sqlite`, `tier0-info-for-overlay_v1.0_<tier-version>.sqlite`, `general_concepts.json`)
-- **arax** (the in-process ARAX port) → `./arax_dbs/` (`curie_to_pmids_v1.0_<tier-version>.sqlite`, `ExplainableDTD_v1.0-<tier-version>-all_with_paths.db`, `fda_approved_drugs_v1.0.pickle`, `COHDdatabase_v1.0_KG2.8.0.db`), plus the arax_pathfinder sqlite dbs in `./arax_pathfinder_dbs/`. The server's ARAX API fetches `autocomplete_v1.0_<tier-version>.sqlite` into the same `./arax_dbs/` (and keeps its meta-KG backups there). The arax worker also caches the Biolink model and ARAX's Biolink lookup map in `./arax_dbs/biolink/`, built at startup so it survives restarts (`ARAX_BIOLINK_CACHE_DIR` moves it).
+- **`arax_lookup`** (the in-process ARAX port) → `./arax_dbs/` (`curie_to_pmids_v1.0_<tier-version>.sqlite`, `ExplainableDTD_v1.0-<tier-version>-all_with_paths.db`, `fda_approved_drugs_v1.0.pickle`, `COHDdatabase_v1.0_KG2.8.0.db`), plus the arax_pathfinder sqlite dbs in `./arax_pathfinder_dbs/`. The server's ARAX API fetches `autocomplete_v1.0_<tier-version>.sqlite` into the same `./arax_dbs/` (and keeps its meta-KG backups there). The arax_lookup worker also caches the Biolink model and ARAX's Biolink lookup map in `./arax_dbs/biolink/`, built at startup so it survives restarts (`ARAX_BIOLINK_CACHE_DIR` moves it).
 
 So a new developer doesn't have to source these by hand, each worker can fetch its dataset on first
 startup. Two download mechanisms are supported, depending on where the dataset lives:
@@ -183,6 +183,29 @@ directory, so it is downloaded once and then persists with the databases rather 
 by every new container. It is only fetched when absent — delete it from the volume to pick up an
 updated upstream list.
 
+**arax_pathfinder's search graph** (`./arax_pathfinder_search_graph/`) is optional and makes its queries
+far cheaper: every edge of gandalf's graph, scored beforehand with ARAX's model. The worker then
+searches those scores and makes one lookup for the edges of the paths it keeps, instead of about 150
+lookups and scoring the edges of each. It needs neither sqlite database once it has this. Build it from
+the graph gandalf serves, in an environment with Shepherd, `gandalf-csr` and `catrax-pathfinder`:
+
+```sh
+python scripts/build_arax_pathfinder_graph.py --graph gandalf_mmap \
+    --ngd arax_pathfinder_dbs/curie_ngd_v1.0_tier0-20260928.sqlite \
+    --degrees arax_pathfinder_dbs/tier0-info-for-overlay_v1.0_tier0-20260928.sqlite \
+    --out arax_pathfinder_search_graph
+```
+
+Build it again whenever gandalf's graph, either database, or `catrax-pathfinder` changes: the scores are
+those of the files it was built from (`meta.json` names them). While it is out of date, paths whose edges
+are gone are dropped and paths through new ones are not found. The worker logs a warning on each query for
+which Retriever reports another graph release than the search graph's.
+
+`ARAX_PATHFINDER_SEARCH_GRAPH_URL` can point at a `.tar.gz` of its files instead. Remove the directory's
+contents to go back to scoring per query, and raise the `arax_pathfinder` container's limits to 6 CPUs and
+22 GB: compose's 2 CPUs and 5 GB are for searching a search graph. With one, the worker runs three queries
+per CPU, since they mostly wait for Retriever; without one, one per CPU. `POOL_MAX_WORKERS` overrides both.
+
 **The ARAX port's data files** work the same way as the pathfinder databases: plain files over HTTPS,
 one volume-mounted directory (`ARAX_DBS_DIR`, default `arax_dbs`), fetched on first startup. Each
 worker requests only the files it opens (`ensure_arax_dbs([...])` in `shepherd_utils/data_download.py`),
@@ -239,9 +262,9 @@ At query time each pool child is limited by `GRAPHENRICH_DUCKDB_MEMORY_LIMIT` (d
 
 #### ARAX's KP response cache
 
-The arax worker caches every Retriever (KP) response ARAX's Expand gets, and Connect's PathFinder
+The arax_lookup worker caches every Retriever (KP) response ARAX's Expand gets, and Connect's PathFinder
 and xCRG results, as ARAX does (DEC-18 in `docs/ARAX_PORT_BASELINE.md`). The cache lives in
-Shepherd's Redis data store, so it is shared by every arax worker replica and survives restarts; the
+Shepherd's Redis data store, so it is shared by every arax_lookup replica and survives restarts; the
 server lists it at `/arax/status?mode=kp_cache` (the UI's KP-cache view). A query with
 `"query_options": {"bypass_cache": true}` skips it. Each worker re-queries entries older than 6 h in
 the background, one replica at a time, and an entry is dropped 3 days after it was last requested.
@@ -252,7 +275,7 @@ ARAX_KP_CACHE_TTL_SEC=259200             # an entry's lifetime after its last re
 ARAX_KP_CACHE_REFRESH_INTERVAL_SEC=60    # seconds between refresh passes; 0 turns the refresh off
 ```
 
-To inspect or clear it, run ARAX's cacher CLI in the arax container, e.g.
+To inspect or clear it, run ARAX's cacher CLI in the arax_lookup container, e.g.
 `python -m shepherd_utils.arax.Expand.trapi_query_cacher --summarize` (also `--list`,
 `--dump_response ID`, `--delete_query ID`, `--delete_query_url_match URL`, `--refresh`,
 `--initialize_cache`).

@@ -476,7 +476,7 @@ def test_arax_asks_for_every_lookup_when_the_file_is_stale(connect, graph, store
 
 def test_the_worker_starts_without_the_file(mocker, monkeypatch):
     from shepherd_utils import arax_experiments, data_download
-    from workers.arax import worker
+    from workers.arax_lookup import worker
 
     ensure = mocker.patch.object(worker, "ensure_arax_dbs", side_effect=OSError("404"))
     monkeypatch.setattr(arax_experiments, "TF_STORE", "")
@@ -511,7 +511,7 @@ def shared_file(monkeypatch, tmp_path):
 
 
 def test_the_worker_copies_the_file_to_its_own_disk(mocker, shared_file, tmp_path):
-    from workers.arax import worker
+    from workers.arax_lookup import worker
 
     mocker.patch.object(worker, "ensure_arax_dbs")
     logger = mocker.Mock()
@@ -536,7 +536,7 @@ def test_the_worker_copies_the_file_to_its_own_disk(mocker, shared_file, tmp_pat
 
 def test_without_a_copy_queries_read_the_shared_file(mocker, shared_file):
     from shepherd_utils import data_download
-    from workers.arax import worker
+    from workers.arax_lookup import worker
 
     mocker.patch.object(worker, "ensure_arax_dbs")
     logger = mocker.Mock()

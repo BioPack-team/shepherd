@@ -20,7 +20,7 @@ from tests.unit.test_arax_xcrg_patches import (  # noqa: F401 (fixtures)
     databases,
     installed,
 )
-from workers.arax import worker
+from workers.arax_lookup import worker
 
 
 def _masked(answer: dict) -> str:
