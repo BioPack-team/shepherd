@@ -2,7 +2,8 @@
 
 Port of NCATSTranslator/Relay @ 3e65975 tasks.py catch_timeout_async (celery
 beat, every 3 minutes) as a self-scheduling loop. Parity is on the age
-thresholds, which match upstream's code exactly: parents are exempt; merge
+thresholds, which match upstream's code exactly: parents are exempt (see the
+stalled-parent sweep below); merge
 messages (ars-ars-agent) time out after 8 minutes; everything else after 5
 minutes (including pathfinder -- upstream's log line says 10 but its code
 compares against now-5min). Timed-out messages get code 598 / status 'E',
@@ -15,6 +16,10 @@ a sweep outage longer than (window - threshold) stranded every message it
 missed, and their parents stayed Running with no path to completion. The
 ceiling is off by default here (ars_timeout_scan_window_sec = 0); the sweep
 is bounded by ars_timeout_scan_limit rows per pass instead, oldest first.
+
+Parents have no timeout, but one that nothing is working on any more is moved
+on by a sweep of its own (``sweep_stalled_parents``, Shepherd-native): the
+event that should have completed it was lost, and no other will come.
 
 The loop also hosts the response-cache repair sweep (shepherd_utils.ars.cache
 .repair_sweep): pending entries whose leader is finished or gone, and
@@ -34,6 +39,7 @@ import asyncio
 import datetime
 import logging
 import uuid
+from typing import Dict
 
 import shepherd_utils.ars.cache as cache
 import shepherd_utils.ars.db as ars_db
@@ -110,8 +116,32 @@ async def sweep(logger: logging.Logger) -> int:
                 continue
             timed_out += 1
             if row.get("ref") is not None:
-                await lifecycle.check_parent_completion(row["ref"], logger)
+                try:
+                    await lifecycle.check_parent_completion(row["ref"], logger)
+                except Exception as e:
+                    # the other rows still need their timeout; the parent is
+                    # picked up by sweep_stalled_parents
+                    logger.error(f"Completion check of {row['ref']} failed: {e}")
     return timed_out
+
+
+async def sweep_stalled_parents(logger: logging.Logger) -> Dict[str, int]:
+    """Move on every Running parent that nothing is working on
+    (``lifecycle.settle_parent``). Returns how many ended up which way."""
+    outcomes: Dict[str, int] = {}
+    for parent in await ars_db.get_stalled_parents(
+        settings.ars_parent_stall_sec, settings.ars_timeout_scan_limit
+    ):
+        try:
+            outcome = await lifecycle.settle_parent(
+                parent["id"], parent["age_sec"], parent["has_children"], logger
+            )
+        except Exception as e:
+            # still stalled, so the next sweep tries again
+            logger.error(f"Could not settle parent {parent['id']}: {e}")
+            outcome = "error"
+        outcomes[outcome] = outcomes.get(outcome, 0) + 1
+    return outcomes
 
 
 async def retention_pass(logger: logging.Logger, hourly: bool) -> None:
@@ -163,6 +193,12 @@ async def run_forever():
             await sweep(LOGGER)
         except Exception as e:
             LOGGER.error(f"Watchdog sweep failed: {e}", exc_info=True)
+        try:
+            settled = await sweep_stalled_parents(LOGGER)
+            if settled.keys() - {"waiting", "merging"}:
+                LOGGER.warning(f"Stalled parents: {settled}")
+        except Exception as e:
+            LOGGER.error(f"Stalled-parent sweep failed: {e}", exc_info=True)
         # Response cache upkeep: stale pending leaders, superseded
         # generations (docs/ARS_RESPONSE_CACHE_PLAN.md).
         try:

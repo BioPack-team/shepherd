@@ -27,7 +27,7 @@ import zstandard
 from psycopg.types.json import Jsonb
 
 import shepherd_utils.db as shepherd_db
-from shepherd_utils import response_archive
+from shepherd_utils import broker, response_archive
 from shepherd_utils.config import settings
 from shepherd_utils.trapi import wrap_stored_response
 
@@ -447,6 +447,43 @@ async def get_running_messages(
     ]
 
 
+async def get_stalled_parents(quiet_sec: float, limit: int) -> List[Dict[str, Any]]:
+    """Running parents with no Running ARA child, whose tree nothing has written
+    to for ``quiet_sec``, oldest first: ``{id, age_sec, has_children}``.
+
+    While a query is progressing, an ARA is working on it, its tree was
+    updated moments ago, or a merge is under way. A Running merged version
+    does not prove the last: its worker may be dead, and ``merge_in_progress``
+    tells. The rest are parents that whatever was going to finish them never
+    did (``lifecycle.settle_parent``)."""
+    async with shepherd_db.pool.connection(settings.postgres_pool_timeout) as conn:
+        cur = await conn.execute(
+            f"""
+            SELECT p.id, EXTRACT(EPOCH FROM NOW() - p.ts)::float8,
+                   EXISTS (SELECT 1 FROM ars_message c WHERE c.ref = p.id)
+            FROM ars_message p
+            WHERE p.{_PARENT_WHERE} AND p.status = 'R'
+              AND p.updated_at < NOW() - make_interval(secs => %(quiet)s)
+              AND NOT EXISTS (
+                SELECT 1 FROM ars_message c
+                WHERE c.ref = p.id
+                  AND ((c.agent <> %(merge)s AND NOT c.status = ANY(%(terminal)s))
+                       OR c.updated_at >= NOW() - make_interval(secs => %(quiet)s))
+              )
+            ORDER BY p.ts
+            LIMIT %(limit)s
+            """,
+            {
+                "quiet": float(quiet_sec),
+                "merge": aras.MERGE_AGENT,
+                "terminal": sorted(TERMINAL_STATUSES),
+                "limit": int(limit),
+            },
+        )
+        rows = await cur.fetchall()
+    return [{"id": r[0], "age_sec": r[1], "has_children": r[2]} for r in rows]
+
+
 # ---------------------------------------------------------------------------
 # Clients / subscriptions
 # ---------------------------------------------------------------------------
@@ -759,6 +796,45 @@ async def get_ready_children(parent_pk, logger: logging.Logger) -> List[str]:
         logger.error(f"Failed to read merge-ready children of {parent_pk}: {e}")
         return []
     return [m.decode() if isinstance(m, bytes) else m for m in members]
+
+
+def merge_lock_key(parent_pk) -> str:
+    """The lock ars_merge holds, and keeps refreshed, while it drains a parent."""
+    return f"ars-merge:{parent_pk}"
+
+
+async def merge_in_progress(parent_pk) -> bool:
+    """Whether a live worker is merging into ``parent_pk``. The lock of a dead
+    one lapses within its TTL (45s). Raises on a Redis error."""
+    return bool(await broker.lock_client.exists(merge_lock_key(parent_pk)))
+
+
+async def get_unmerged_children(parent_pk) -> List[str]:
+    """Child pks whose response still has to be merged: those in the
+    merge-ready index, plus finished children that fell out of it unmerged.
+
+    The index carries a TTL, so a Redis short of memory may evict it. The
+    premerged copy tells such a child apart: it is deleted once the merge has
+    attempted the child, so one still there was never attempted.
+
+    Unlike ``get_ready_children`` this raises on a Redis error: the caller
+    completes the parent when the answer is "none"."""
+    redis = shepherd_db.data_db_client
+    members = await redis.zrange(_ready_children_key(parent_pk), 0, -1)
+    unmerged = [m.decode() if isinstance(m, bytes) else m for m in members]
+    parent = await get_message_row(parent_pk)
+    merged = {e[1] for e in (parent or {}).get("merged_versions_list") or []}
+    for child in await get_children(parent_pk):
+        pk = str(child["id"])
+        if (
+            child["status"] == "D"
+            and child["agent"] != aras.MERGE_AGENT
+            and child["agent"] not in merged
+            and pk not in unmerged
+            and await redis.exists(premerged_key(pk))
+        ):
+            unmerged.append(pk)
+    return unmerged
 
 
 async def clear_ready_child(parent_pk, child_pk, logger: logging.Logger) -> None:
