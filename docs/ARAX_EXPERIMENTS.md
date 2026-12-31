@@ -12,6 +12,22 @@ ARAX_XCRG_TF_STORE=/path/tf_edges.sqlite                            # ... if not
 ARAX_EXPERIMENTS=fast_save,lite_models,lazy_attributes,shared_normalizer,filter_once,fast_ranker,fast_ngd,fast_pairs  # lookup, MVP1
 ```
 
+One worker serves every query type, so in production they go together:
+
+```
+ARAX_EXPERIMENTS=xcrg_tf_store,xcrg_compact,xcrg_parallel,raw_message,fast_save,lite_models,lazy_attributes,shared_normalizer,filter_once,fast_ranker,fast_ngd,fast_pairs
+```
+
+Measured that way on 13 queries, each is as fast as with its own set and gives
+the same answer as with it. In a pool of 4 processes given all 13 mixed, every
+answer matches the query run alone, and the pool finishes 89 queries a minute
+instead of 25, with 2.9 GB of memory at most instead of 8.7 GB.
+
+Some existing tests replace `xcrg.run_query` or `save_message_sync`, which
+these switches go around, so 27 of them fail when the suite is run with the
+switches on. They pass once the replacements are redirected. When a switch
+becomes the default, its tests have to replace the new function.
+
 | Switch | What it does | Answer | Long-term home |
 |---|---|---|---|
 | `xcrg_compact` | xCRG on plain dicts instead of pydantic objects (`shepherd_utils/arax_xcrg_compact.py`) | Identical | `catrax-xcrg` |
@@ -58,7 +74,8 @@ by that decision.
 The file is one of ARAX's release files, `xcrg_tf_edges_v1.0_<tier>.sqlite` in
 `ARAX_DBS_DIR`. The `arax` worker fetches it at startup from
 `ARAX_DBS_BASE_URL` (or `ARAX_XCRG_TF_EDGES_URL`) when `xcrg_tf_store` is on.
-It is about 220 MB. Build it against the Retriever that serves the release's
+It is about 220 MB, and the worker reads it through once at startup so that the
+first MVP2 query doesn't wait for a cold disk. Build it against the Retriever that serves the release's
 graph:
 
 ```

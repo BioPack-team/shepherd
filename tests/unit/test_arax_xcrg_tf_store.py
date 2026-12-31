@@ -490,3 +490,19 @@ def test_the_worker_starts_without_the_file(mocker, monkeypatch):
     worker.ensure_tf_edges(logger)
     ensure.assert_called_once_with([data_download.ARAX_XCRG_TF_EDGES], logger)
     assert "404" in logger.warning.call_args.args[0]
+
+
+def test_the_worker_reads_the_file_through_at_startup(mocker, monkeypatch, tmp_path):
+    from shepherd_utils import arax_experiments
+    from workers.arax import worker
+
+    path = tmp_path / "tf.sqlite"
+    path.write_bytes(b"x" * ((1 << 22) + 5))
+    mocker.patch.object(worker, "ensure_arax_dbs")
+    where = mocker.patch.object(worker, "arax_db_path", return_value=str(path))
+    monkeypatch.setattr(arax_experiments, "TF_STORE", "")
+    monkeypatch.setattr(arax_experiments, "_enabled", frozenset({"xcrg_tf_store"}))
+    logger = mocker.Mock()
+    worker.ensure_tf_edges(logger)
+    where.assert_called_once()
+    logger.warning.assert_not_called()

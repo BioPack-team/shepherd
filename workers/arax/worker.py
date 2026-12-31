@@ -63,6 +63,7 @@ from shepherd_utils.data_download import (
     ARAX_FDA_APPROVED_DRUGS,
     ARAX_XCRG_TF_EDGES,
     arax_biolink_cache_path,
+    arax_db_path,
     ensure_arax_dbs,
     ensure_arax_pathfinder_dbs,
 )
@@ -1021,11 +1022,18 @@ async def kp_cache_refresh_loop(loop, logger: logging.Logger) -> None:
 
 def ensure_tf_edges(logger: logging.Logger) -> None:
     """Fetch xCRG's TF edge file when it is in use. MVP2 is slower without it,
-    not wrong, so a release that doesn't have one doesn't stop the worker."""
+    not wrong, so a release that doesn't have one doesn't stop the worker.
+
+    Then read it through once, which leaves it in the system's page cache. A
+    query reads it in scattered pieces: from a disk that had gone cold, the
+    first one waited over 4 s for 26 MB."""
     if not arax_experiments.on("xcrg_tf_store") or arax_experiments.TF_STORE:
         return
     try:
         ensure_arax_dbs([ARAX_XCRG_TF_EDGES], logger)
+        with open(arax_db_path(ARAX_XCRG_TF_EDGES), "rb", buffering=0) as f:
+            while f.read(1 << 22):
+                pass
     except Exception as e:
         logger.warning(
             f"xCRG's TF edge file could not be fetched, so MVP2 queries ask "
