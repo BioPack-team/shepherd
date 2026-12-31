@@ -815,6 +815,36 @@ def merge_lock_key(parent_pk) -> str:
     return f"ars-merge:{parent_pk}"
 
 
+def _merged_counts_key(merged_pk) -> str:
+    return f"ars-merged-counts:{merged_pk}"
+
+
+async def save_merged_counts(
+    merged_pk, counts: Dict[str, int], logger: logging.Logger
+) -> None:
+    """Keep a merged version's component counts (``notify.component_counts``),
+    so that the completion notification need not decode the whole version to
+    count it. Best-effort: without them it still does."""
+    try:
+        await shepherd_db.data_db_client.set(
+            _merged_counts_key(merged_pk), json.dumps(counts), ex=settings.redis_ttl
+        )
+    except Exception as e:
+        logger.debug(f"Could not keep the counts of {merged_pk}: {e}")
+
+
+async def get_merged_counts(
+    merged_pk, logger: logging.Logger
+) -> Optional[Dict[str, int]]:
+    """What ``save_merged_counts`` kept, or None."""
+    try:
+        kept = await shepherd_db.data_db_client.get(_merged_counts_key(merged_pk))
+        return json.loads(kept) if kept else None
+    except Exception as e:
+        logger.debug(f"Could not read the counts of {merged_pk}: {e}")
+        return None
+
+
 async def merge_in_progress(parent_pk) -> bool:
     """Whether a live worker is merging into ``parent_pk``. The lock of a dead
     one lapses within its lease (45s). Raises on a Redis error."""

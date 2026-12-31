@@ -292,6 +292,23 @@ async def test_a_merge_recorded_during_the_fold_is_not_overwritten(tree):
     assert parent["status"] == "D"
 
 
+async def test_a_merges_counts_are_kept_before_it_can_complete_its_parent(tree):
+    store, parent, *_ = tree
+    counts = {"results_count": 2, "aux_graph_count": 1}
+    store.run_merge.return_value = dict(store.run_merge.return_value, counts=counts)
+    kept = []
+    update = ars_db.update_message.side_effect
+
+    async def _update(pk, *args, **fields):
+        if fields.get("status") == "D" and str(pk) != str(parent["id"]):
+            kept.append(await ars_db.get_merged_counts(pk, LOGGER))
+        return await update(pk, *args, **fields)
+
+    ars_db.update_message.side_effect = _update
+    await merge.ars_merge(_task(parent), LOGGER)
+    assert kept == [counts, counts]
+
+
 async def test_a_discarded_version_leaves_no_file(store, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "ars_payload_dir", str(tmp_path))
     version = store.add(aras.MERGE_AGENT, "R")

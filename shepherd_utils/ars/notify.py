@@ -128,27 +128,9 @@ async def notify_subscribers(
         logger.error(f"Failed to enqueue notification for {message_row['id']}: {e}")
 
 
-async def merged_counts(
-    parent_row: Dict[str, Any], logger: logging.Logger
-) -> Dict[str, Optional[int]]:
-    """``last_merged_completed``'s ``results_count`` and ``aux_graph_count``
-    (Relay PR #904): how many results and auxiliary graphs the parent's
-    final merged version holds, read from its payload as upstream does (a
-    component that is absent or of the wrong type counts 0). Both are None
-    when the version or its payload can't be read, where upstream would
-    have raised out of its completion handler."""
-    unread = {"results_count": None, "aux_graph_count": None}
-    merged_pk = parent_row.get("merged_version")
-    if merged_pk is None:
-        return unread
-    try:
-        data = await ars_db.load_message_data(merged_pk, logger)
-    except Exception as e:
-        logger.warning(f"Could not read merged version {merged_pk}: {e}")
-        return unread
-    if not isinstance(data, dict):
-        logger.warning(f"Merged version {merged_pk} has no payload to count")
-        return unread
+def component_counts(data: Dict[str, Any]) -> Dict[str, int]:
+    """How many results and auxiliary graphs a merged version's payload holds;
+    a component that is absent or of the wrong type counts 0."""
     message = data.get("message")
     if not isinstance(message, dict):
         message = {}
@@ -160,6 +142,33 @@ async def merged_counts(
             len(auxiliary_graphs) if isinstance(auxiliary_graphs, dict) else 0
         ),
     }
+
+
+async def merged_counts(
+    parent_row: Dict[str, Any], logger: logging.Logger
+) -> Dict[str, Optional[int]]:
+    """``last_merged_completed``'s ``results_count`` and ``aux_graph_count``
+    (Relay PR #904): how many results and auxiliary graphs the parent's
+    final merged version holds, as ars_merge counted them when it wrote it;
+    failing that, read from its payload as upstream does. Both are None
+    when the version or its payload can't be read, where upstream would
+    have raised out of its completion handler."""
+    unread = {"results_count": None, "aux_graph_count": None}
+    merged_pk = parent_row.get("merged_version")
+    if merged_pk is None:
+        return unread
+    kept = await ars_db.get_merged_counts(merged_pk, logger)
+    if kept is not None:
+        return dict(kept)
+    try:
+        data = await ars_db.load_message_data(merged_pk, logger)
+    except Exception as e:
+        logger.warning(f"Could not read merged version {merged_pk}: {e}")
+        return unread
+    if not isinstance(data, dict):
+        logger.warning(f"Merged version {merged_pk} has no payload to count")
+        return unread
+    return component_counts(data)
 
 
 def _has_real_merge(message_row: Dict[str, Any]) -> bool:
