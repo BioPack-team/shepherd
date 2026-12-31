@@ -709,6 +709,15 @@ class Settings(BaseSettings):
     # The code's behavior is what parity is measured against.
     ars_timeout_pathfinder_sec: float = 300.0  # 5 min
     ars_timeout_merge_sec: float = 480.0  # 8 min
+    # Shepherd-native: upstream never times a parent out. A parent whose
+    # children have all finished and whose tree has been quiet this long is
+    # stalled -- the event that should have completed it was lost -- and the
+    # watchdog moves it on (shepherd_utils.ars.lifecycle.settle_parent).
+    ars_parent_stall_sec: float = 30.0
+    # How old a stalled parent may get while responses still wait to be
+    # merged. Past this it completes with what has been merged. With the sweep
+    # interval on top it stays under the 10 minutes clients wait for a query.
+    ars_timeout_parent_sec: float = 480.0  # 8 min
     # Upper bound on how far back the timeout sweep looks (by creation time).
     # 0 -- the default -- means no bound. Upstream capped this at 15 minutes,
     # which made a message unreapable forever once it aged past the window:

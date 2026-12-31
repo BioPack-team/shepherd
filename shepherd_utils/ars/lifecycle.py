@@ -11,6 +11,8 @@ import logging
 from typing import Any, Dict
 
 import shepherd_utils.db as shepherd_db
+from shepherd_utils.broker import add_task
+from shepherd_utils.config import settings
 from shepherd_utils.trapi import finalize_response
 
 from . import aras
@@ -59,14 +61,15 @@ def _child_record(child: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-async def _discard_empty_merge(empty_pk, task_logger: logging.Logger) -> None:
-    """Drop an empty merged message built by a caller that lost the claim."""
+async def discard_merged_version(merged_pk, task_logger: logging.Logger) -> None:
+    """Drop a merged message no parent points at: an empty one built by a
+    caller that lost the claim, or one whose fold was interrupted."""
     try:
-        await ars_db.delete_message(empty_pk)
+        await ars_db.delete_message(merged_pk)
     except Exception as e:
-        task_logger.warning(f"Could not delete orphan empty merge {empty_pk}: {e}")
+        task_logger.warning(f"Could not delete orphan merge {merged_pk}: {e}")
     try:
-        await shepherd_db.data_db_client.delete(str(empty_pk))
+        await shepherd_db.data_db_client.delete(str(merged_pk))
     except Exception:
         pass
 
@@ -96,7 +99,9 @@ async def fail_parent(parent_pk, task_logger: logging.Logger) -> bool:
         return False
 
 
-async def check_parent_completion(parent_pk, task_logger: logging.Logger) -> None:
+async def check_parent_completion(
+    parent_pk, task_logger: logging.Logger, settled: bool = False
+) -> None:
     """Evaluate and apply the upstream parent-completion transitions.
 
     Called from the server's callback handler and from four workers, so two
@@ -105,6 +110,12 @@ async def check_parent_completion(parent_pk, task_logger: logging.Logger) -> Non
     conditional UPDATE (``claim_terminal_transition``) before any of the
     completion work runs: exactly one caller proceeds, and the losers return
     without re-notifying subscribers or synthesizing a second merged message.
+
+    ``settled`` is the watchdog's word that no merge is outstanding: every
+    child being terminal is then enough. The counts are how upstream infers
+    that nothing is outstanding, and they can be left disagreeing for good by
+    a merge that was lost or done twice; such a run completes with whatever
+    was merged, and is not published to the response cache.
     """
     parent = await ars_db.get_message_row(parent_pk)
     if parent is None:
@@ -118,7 +129,14 @@ async def check_parent_completion(parent_pk, task_logger: logging.Logger) -> Non
         f"Completion check for {parent_pk}: finished={decision.finished} "
         f"merge_count={decision.merge_count} orig_count={decision.orig_count}"
     )
-    if decision.complete:
+    forced = settled and decision.finished and not decision.complete
+    if forced:
+        task_logger.warning(
+            f"Completing {parent_pk} although its merge counts disagree "
+            f"(merge_count={decision.merge_count} "
+            f"orig_count={decision.orig_count}): nothing is left to merge"
+        )
+    if decision.complete or forced:
         # Relay PR #920: a parent that completes with no merged version
         # recorded gets the empty merged message too, whatever the counts.
         # Re-read after the children: a merge that finished between the
@@ -159,7 +177,7 @@ async def check_parent_completion(parent_pk, task_logger: logging.Logger) -> Non
                     f"Completion for {parent_pk} already claimed elsewhere; "
                     f"discarding the empty merge {empty['id']}"
                 )
-                await _discard_empty_merge(empty["id"], task_logger)
+                await discard_merged_version(empty["id"], task_logger)
                 return
             updated = claimed
             # parent.save() still notifies ('D' -> admin/complete); the empty
@@ -198,7 +216,10 @@ async def check_parent_completion(parent_pk, task_logger: logging.Logger) -> Non
         # Response cache: a leader publishes its tree (or drops its pending
         # entry when the run is not cacheable); an overwrite run repoints
         # its key. No-op otherwise.
-        if updated is not None:
+        if updated is not None and forced:
+            # possibly missing an ARA's results: let the next submit re-run it
+            await cache.on_parent_failed(updated, task_logger)
+        elif updated is not None:
             await cache.on_parent_complete(updated, task_logger)
         # The tree is finished and what is kept of it is in the cold store:
         # its Redis copies only need to outlast clients still reading it.
@@ -211,3 +232,98 @@ async def check_parent_completion(parent_pk, task_logger: logging.Logger) -> Non
     elif parent["status"] == "E":
         await ars_db.clear_subscriptions(parent_pk)
         await cache.on_parent_failed(parent, task_logger)
+
+
+async def discard_orphaned_versions(parent_pk, task_logger: logging.Logger) -> None:
+    """Delete the merged versions a dead or interrupted fold left Running.
+
+    For a caller that knows no other fold is under way: the holder of the
+    parent's merge lock, or the watchdog once it saw nobody holds it. A
+    Running version the parent does not point at then has nobody working on
+    it. Left alone it holds the parent Running until the merge timeout (8
+    minutes) and then counts as a failed merge of a child that a later fold
+    merges successfully, after which the completion counts can never agree.
+    """
+    parent = await ars_db.get_message_row(parent_pk)
+    if parent is None or parent.get("status") != "R":
+        return
+    recorded = {str(e[0]) for e in parent.get("merged_versions_list") or [] if e}
+    for child in await ars_db.get_children(parent_pk):
+        if (
+            child.get("agent") == MERGE_AGENT_NAME
+            and child.get("status") == "R"
+            and str(child["id"]) not in recorded
+        ):
+            task_logger.warning(
+                f"Discarding merged version {child['id']} of {parent_pk}: the "
+                "fold that was writing it was interrupted"
+            )
+            await discard_merged_version(child["id"], task_logger)
+
+
+async def settle_parent(
+    parent_pk, age_sec: float, has_children: bool, task_logger: logging.Logger
+) -> str:
+    """Move on a Running parent that nothing is working on.
+
+    A parent completes when whoever makes the last change under it runs the
+    completion check. Lose that one call -- a Postgres pool timeout, a merge
+    wake-up dropped on a Redis error, a worker killed at the wrong moment --
+    and no later event ever looks at the parent again. The watchdog calls this
+    for each parent whose ARA children are all terminal and whose tree has been
+    quiet for ``ars_parent_stall_sec`` (``ars_db.get_stalled_parents``). Returns
+    what it did:
+
+    - ``merging``: somebody holds the parent's merge lock, so a (long) fold is
+      under way; left alone.
+    - ``woken``: responses are still waiting to be merged, so the merge worker
+      is woken again. Given up on once the parent is ``ars_timeout_parent_sec``
+      old.
+    - ``completed``: nothing is left to merge; the parent is completed.
+    - ``failed``: it never got any children within the standard timeout, so
+      its fanout is lost: E/500.
+    - ``waiting``: too early to tell.
+    """
+    if not has_children:
+        if age_sec <= settings.ars_timeout_standard_sec:
+            return "waiting"
+        task_logger.warning(f"{parent_pk} was never fanned out; ending it E/500")
+        await fail_parent(parent_pk, task_logger)
+        return "failed"
+    if await ars_db.merge_in_progress(parent_pk):
+        return "merging"
+    unmerged = await ars_db.get_unmerged_children(parent_pk)
+    if unmerged and age_sec <= settings.ars_timeout_parent_sec:
+        task_logger.warning(
+            f"{parent_pk} stalled with {len(unmerged)} response(s) unmerged; "
+            "waking the merge again"
+        )
+        for child_pk in unmerged:
+            await ars_db.add_ready_child(parent_pk, child_pk, task_logger)
+        await add_task(
+            "ars.merge",
+            {
+                "parent_pk": str(parent_pk),
+                "query_id": str(parent_pk),
+                "otel": await ars_db.load_otel_carrier(parent_pk, task_logger),
+            },
+            task_logger,
+            raise_on_failure=True,
+        )
+        return "woken"
+    if unmerged:
+        task_logger.error(
+            f"Completing {parent_pk} after {age_sec:.0f}s without the responses "
+            f"of {unmerged}: they were never merged"
+        )
+        # so that a merge arriving now adds nothing under a finished parent
+        for child_pk in unmerged:
+            await ars_db.clear_ready_child(parent_pk, child_pk, task_logger)
+            await ars_db.discard_premerged(child_pk, task_logger)
+    else:
+        task_logger.warning(
+            f"{parent_pk} stalled with nothing left to merge; completing it"
+        )
+    await discard_orphaned_versions(parent_pk, task_logger)
+    await check_parent_completion(parent_pk, task_logger, settled=True)
+    return "completed"

@@ -325,7 +325,12 @@ invalid response to a validated query ends its child E/422; otherwise
 responses merge as sent, as upstream now does. `ars_merge` folds each response into the
 query's merged message and post-processes the new version in the same
 pool child, draining every response that is ready for a query under one
-lock (the merge_message worker's pattern). Node annotation runs the
+lock (the merge_message worker's pattern). `ars_watchdog` times out what
+stays Running too long, and moves on a query nothing is working on any more
+because the event that should have completed it was lost
+(`ARS_PARENT_STALL_SEC`, default 30s; `ARS_TIMEOUT_PARENT_SEC`, default 480s,
+is when such a query completes without its unmerged responses). It logs a
+`Stalled parents: {...}` warning each time. Node annotation runs the
 `biothings_annotator` package in-process; `ARS_ANNOTATION_MODE` picks where:
 `premerge` (the default -- each ARA response is annotated in `ars_premerge`,
 in parallel and outside the merge lock), `merge` (upstream's placement, over

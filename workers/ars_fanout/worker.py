@@ -126,6 +126,10 @@ async def ars_fanout(task, logger: logging.Logger):
     if parent is None:
         logger.error(f"Fanout: parent {parent_pk} not found")
         return
+    if parent["status"] != "R":
+        # the watchdog gave up on a fanout this late (lifecycle.settle_parent)
+        logger.warning(f"Fanout: {parent_pk} is already {parent['status']}; skipping")
+        return
     targets = aras.enabled_aras()
     logger.info(
         f"Fanning out {parent_pk} to {len(targets)} ARA(s): "
@@ -182,21 +186,29 @@ async def fail_unfanned_parent(parent_pk, logger: logging.Logger) -> None:
 async def process_task(task, parent_ctx, logger: logging.Logger, limiter):
     """Hand-rolled lifecycle: this stream is not a TRAPI workflow hop."""
     with tracer.start_as_current_span(STREAM, context=parent_ctx):
+        abandoned = False
         try:
             await ars_fanout(task, logger)
+        except asyncio.CancelledError:
+            # The worker is going down mid-task. Leave the message pending: a
+            # peer reclaims and reruns it once this consumer's heartbeat stops.
+            abandoned = True
+            logger.warning(f"Task {task[0]} was cancelled; leaving it for a peer")
+            raise
         except Exception as e:
             logger.error(f"Task {task[0]} failed: {e}", exc_info=True)
             if task[1].get("parent_pk"):
                 await fail_unfanned_parent(task[1]["parent_pk"], logger)
         finally:
             try:
-                await mark_task_as_complete(
-                    STREAM,
-                    GROUP,
-                    task[0],
-                    logger,
-                    started_at=task[1].get("_started_at", ""),
-                )
+                if not abandoned:
+                    await mark_task_as_complete(
+                        STREAM,
+                        GROUP,
+                        task[0],
+                        logger,
+                        started_at=task[1].get("_started_at", ""),
+                    )
             except Exception as e:
                 logger.error(f"Task {task[0]}: failed to ack: {e}")
             await save_logs(task[1].get("parent_pk", "ars"), logger)
