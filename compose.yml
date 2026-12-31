@@ -676,6 +676,9 @@ services:
       POOL_TASK_TIMEOUT_SEC: "900"
       # Node Normalizer calls: on / off / compare / query_nodes (DEC-34, docs/ARAX_PARITY_RUN.md)
       ARAX_NODE_NORMALIZATION: "on"
+      # Speedups to switch on (docs/ARAX_EXPERIMENTS.md). Read from the
+      # environment, not the mounted .env, so it is passed on from there here.
+      ARAX_EXPERIMENTS: ${ARAX_EXPERIMENTS:-}
     platform: linux/amd64
     build:
       context: .

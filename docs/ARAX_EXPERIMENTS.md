@@ -61,7 +61,10 @@ edges.
 
 - Six queries: the same answers in the same places with the same evidence.
 - `NCBIGene:2645`: four answers at the 500 cut-off are replaced by four others
-  with exactly the same score. 500 answers share 218 distinct scores.
+  with exactly the same xCRG score, and tied answers also change places within
+  the list: 218 of them, by at most 40 places, none in the first 100. The final
+  score follows the place in the list, so theirs moves by up to 0.08. (500
+  answers share 218 distinct xCRG scores.)
 
 That is with Gandalf v1.0.0 or later behind Retriever, both for the queries and
 for building the file. Before that, Gandalf dropped the edges it found through
@@ -108,6 +111,54 @@ version and ARAX's tier are set separately.
 
 One gap is Retriever's: it reports the version from metadata it caches, so for
 a short time after the graph is replaced it can name the old one.
+
+## Running it all
+
+1. In `.env` (Compose passes `ARAX_EXPERIMENTS` on to the `arax` worker):
+
+   ```
+   SYNC_KG_RETRIEVAL_URL=https://<retriever>/query
+   ARAX_INTERNAL_DEFAULT=true
+   ARAX_EXPERIMENTS=xcrg_tf_store,xcrg_compact,xcrg_parallel,raw_message,fast_save,lite_models,lazy_attributes,shared_normalizer,filter_once,fast_ranker,fast_ngd,fast_pairs
+   ```
+
+2. Build the images, then the TF file, with the same Retriever URL:
+
+   ```
+   docker compose build
+   docker compose run --rm arax python -m shepherd_utils.arax_xcrg_tf_store build \
+       arax_dbs/xcrg_tf_edges_v1.0_tier0-20260928.sqlite --retriever https://<retriever>/query
+   ```
+
+   The name carries `ARAX_TIER_VERSION`. Build it before starting the worker,
+   which would otherwise try to download it.
+
+3. `docker compose up -d`, and wait for ARAX's other data files to download.
+
+4. Send queries, past the caches:
+
+   ```
+   python scripts/run_query.py arax-local --bypass-cache -t mvp2-increased -c NCBIGene:7124
+   docker compose logs arax | grep "TF edge file"
+   ```
+
+   No line from the second command means that the file was accepted.
+
+5. Measure against the same code with the switches off, with the queries used
+   for the report:
+
+   ```
+   mkdir -p savings_results && chmod 777 savings_results
+   docker compose stop arax
+   docker compose run --rm -v "$PWD":/repo -w /repo -e PYTHONPATH=/repo arax sh -c \
+       'python benchmarks/arax/savings/run.py benchmarks/arax/savings/queries.arax_experiments.json \
+        --out savings_results --keep-answers --experiments "$ARAX_EXPERIMENTS"'
+   docker compose run --rm -v "$PWD":/repo -w /repo -e PYTHONPATH=/repo arax \
+       python benchmarks/arax/savings/report.py savings_results > savings_report.md
+   docker compose start arax
+   ```
+
+To go back, empty `ARAX_EXPERIMENTS` and run `docker compose up -d arax`.
 
 ## Measuring
 

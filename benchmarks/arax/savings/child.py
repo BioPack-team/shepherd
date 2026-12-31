@@ -229,8 +229,8 @@ def main() -> None:
     if retriever:  # the recording proxy
         os.environ["SYNC_KG_RETRIEVAL_URL"] = retriever
         os.environ["ARAX_XCRG_RETRIEVER_URL"] = retriever
-    if args.variant.get("experiments"):
-        os.environ["ARAX_EXPERIMENTS"] = args.variant["experiments"]
+    # Also when it has none: the worker's own setting is not the baseline
+    os.environ["ARAX_EXPERIMENTS"] = args.variant.get("experiments") or ""
     spans, span_cpu = capture_spans()
 
     import time
