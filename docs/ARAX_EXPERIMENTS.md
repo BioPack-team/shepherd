@@ -75,7 +75,7 @@ one supporting edge. The comparison was repeated on that fix commit.
 
 Swapping answers whose scores are exactly equal was accepted on 2026-12-31.
 
-## On a second machine, with the current graph
+## On a second machine and another Retriever
 
 The same 13 queries were run on 2026-12-31 by the project's maintainer, against
 their own Retriever and a TF file built from it, in the `arax` image (Docker on
