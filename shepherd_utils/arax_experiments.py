@@ -17,6 +17,7 @@ NAMES = {
     "shared_normalizer": "one Node Normalizer cache per query (arax_fast_steps.py)",
     "filter_once": "general concepts: each node is checked once, not per edge",
     "fast_resultify": "Resultify copies its result graphs without deepcopy",
+    "fast_pairs": "NGD's own Resultify run stops at the results, which is all it reads",
     "fast_ngd": "NGD parses its neighbor lists with orjson, PMID sets on demand",
     "fast_ranker": "two-node results are scored without networkx (arax_fast_steps.py)",
     "fast_save": "the response is saved without a JSON round trip",

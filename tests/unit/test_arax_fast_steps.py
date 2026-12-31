@@ -265,3 +265,54 @@ def test_a_result_graph_s_copy_is_what_deepcopy_makes(enable, seed):
     assert copied == graph and in_order(copied) == in_order(expected)
     assert copied["nodes"]["missing"] == set() and "missing" not in graph["nodes"]
     assert copied["nodes"]["n0"] is not graph["nodes"]["n0"]
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_ngd_s_node_pairs_do_not_need_resultify_s_pruning(enable, seed):
+    from shepherd_utils.arax.Overlay import overlay_utilities
+    from shepherd_utils.arax.openapi_server.models.edge import Edge
+    from shepherd_utils.arax.openapi_server.models.knowledge_graph import KnowledgeGraph
+    from shepherd_utils.arax.openapi_server.models.node import Node
+    from shepherd_utils.arax.openapi_server.models.q_edge import QEdge
+    from shepherd_utils.arax.openapi_server.models.q_node import QNode
+    from shepherd_utils.arax.openapi_server.models.query_graph import QueryGraph
+
+    rng = random.Random(seed)
+    qg = QueryGraph(
+        nodes={
+            "n0": QNode(),
+            "n1": QNode(set_interpretation="COLLATE" if seed % 2 else None),
+            "n2": QNode(),
+        },
+        edges={
+            "e0": QEdge(subject="n0", object="n1"),
+            "e1": QEdge(subject="n1", object="n2"),
+        },
+    )
+    kg = KnowledgeGraph(nodes={}, edges={})
+    for q in qg.nodes:
+        for i in range(12):
+            kg.nodes[f"{q}:{i}"] = Node(name=f"{q} {i}")
+            kg.nodes[f"{q}:{i}"].qnode_keys = [q]
+    for i in range(40):  # some nodes end up in no result
+        key = rng.choice(["e0", "e1"])
+        ends = [qg.edges[key].subject, qg.edges[key].object]
+        ends = [f"{q}:{rng.randrange(12)}" for q in ends]
+        if rng.random() < 0.3:
+            ends.reverse()
+        kg.edges[f"edge{i}"] = Edge(
+            subject=ends[0], object=ends[1], predicate="biolink:related_to"
+        )
+        kg.edges[f"edge{i}"].qedge_keys = [key]
+
+    def pairs():
+        return overlay_utilities.get_node_pairs_to_overlay(
+            "n0", "n2", qg, kg, ARAXResponse()
+        )
+
+    enable()
+    expected = pairs()
+    enable("fast_pairs")
+    fast = pairs()
+    assert list(fast) == list(expected)  # NGD adds its edges in this order
+    assert 0 < len(fast) < 12 * 12  # not the "all combinations" fallback

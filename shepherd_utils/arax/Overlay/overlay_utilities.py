@@ -15,6 +15,7 @@ import traceback
 from collections import defaultdict
 from typing import Iterable, NamedTuple, Optional
 
+from shepherd_utils import arax_experiments
 from shepherd_utils.arax.openapi_server.models.response import Response
 from shepherd_utils.arax.openapi_server.models.knowledge_graph import KnowledgeGraph
 from shepherd_utils.arax.openapi_server.models.query_graph import QueryGraph
@@ -41,6 +42,7 @@ def get_node_pairs_to_overlay(subject_qnode_key: str, object_qnode_key: str, que
 
     # Compute results using Resultify so we can see which nodes appear in the same results
     resultifier = ARAXResultify()
+    resultifier.results_only = arax_experiments.on("fast_pairs")
     sub_response = ARAXResponse()
     sub_response.envelope = Response()
     sub_response.envelope.message = Message()
