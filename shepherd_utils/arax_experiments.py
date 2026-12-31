@@ -16,6 +16,7 @@ NAMES = {
     "lazy_attributes": "with lite_models: edges keep their attributes as dicts",
     "shared_normalizer": "one Node Normalizer cache per query (arax_fast_steps.py)",
     "filter_once": "general concepts: each node is checked once, not per edge",
+    "fast_ngd": "NGD parses its neighbor lists with orjson, PMID sets on demand",
     "fast_ranker": "two-node results are scored without networkx (arax_fast_steps.py)",
     "fast_save": "the response is saved without a JSON round trip",
 }

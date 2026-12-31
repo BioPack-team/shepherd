@@ -2,7 +2,9 @@
 give what the steps they replace give."""
 
 import copy
+import json
 import random
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +14,7 @@ from shepherd_utils.arax import ARAX_ranker
 from shepherd_utils.arax.ARAX_response import ARAXResponse
 from shepherd_utils.arax.Filter_KG.remove_nodes import RemoveNodes
 from shepherd_utils.arax.NodeSynonymizer.node_synonymizer import NodeSynonymizer
+from shepherd_utils.arax.Overlay.compute_ngd import ComputeNGD
 from shepherd_utils.arax.openapi_server.models.message import Message
 from shepherd_utils.arax.openapi_server.models.response import Response
 
@@ -211,3 +214,31 @@ def test_a_failed_request_is_asked_again(enable, mocker):
         assert _normalizer(requests, [1])._call_normalizer_api(["A:1"]) == {"A:1": None}
         assert _normalizer(requests, [])._call_normalizer_api(["A:1"])["A:1"]
     assert requests == [["A:1"], ["A:1"]]
+
+
+def test_fast_ngd_reads_the_same_values_and_papers(enable):
+    rng = random.Random(3)
+    curies = [f"C:{i}" for i in range(12)]
+    database = sqlite3.connect(":memory:")
+    database.execute("create table curie_ngd (curie text, ngd text)")
+    for curie in curies[:8]:  # the others have no row
+        neighbors = [
+            [n, rng.random(), rng.sample(range(10**7), rng.randint(0, 30))]
+            for n in rng.sample(curies, 5)
+        ]
+        neighbors[0] = neighbors[0][:2]  # an old row, without papers
+        database.execute(
+            "insert into curie_ngd values (?, ?)", (curie, json.dumps(neighbors))
+        )
+
+    def looked_up(*experiments):
+        enable(*experiments)
+        ngd = ComputeNGD.__new__(ComputeNGD)
+        ngd.curie_ngd_cursor, ngd.precomputed_ngd_cache = database.cursor(), {}
+        found = [ngd._lookup_precomputed_ngd(a, b) for a in curies for b in curies]
+        # In order: the papers are listed on the edge in the set's order
+        return [(value, None if p is None else list(p)) for value, p in found]
+
+    expected = looked_up()
+    assert len({value for value, _ in expected}) > 20
+    assert looked_up("fast_ngd") == expected

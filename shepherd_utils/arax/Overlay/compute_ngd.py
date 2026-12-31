@@ -20,6 +20,7 @@ import sys
 import os
 import traceback
 import numpy as np
+import orjson
 from collections import OrderedDict
 from datetime import datetime
 import itertools
@@ -30,6 +31,7 @@ import time
 
 # relative imports
 import shepherd_utils.arax.Overlay.overlay_utilities as ou
+from shepherd_utils import arax_experiments
 from shepherd_utils.arax.util import connect_to_sqlite_read_only
 from shepherd_utils.arax.openapi_server.models.attribute import Attribute as EdgeAttribute
 from shepherd_utils.arax.openapi_server.models.edge import Edge
@@ -550,6 +552,15 @@ class ComputeNGD:
                     self.precomputed_ngd_cache[source] = {}
                     continue
                 neighbor_map = {}
+                if arax_experiments.on("fast_ngd"):
+                    # Shepherd: the PMIDs of the neighbors asked for become sets below
+                    neighbor_map = {entry[0]: (entry[1], entry[2] if len(entry) >= 3 else ())
+                                    for entry in orjson.loads(row[0])}
+                    self.precomputed_ngd_cache[source] = neighbor_map
+                    if target in neighbor_map:
+                        ngd_val, shared_pmids = neighbor_map[target]
+                        return ngd_val, frozenset(shared_pmids)
+                    continue
                 for entry in json.loads(row[0]):
                     n_curie = entry[0]
                     n_ngd = entry[1]
@@ -559,7 +570,7 @@ class ComputeNGD:
 
             if target in neighbor_map:
                 ngd_val, shared_pmids = neighbor_map[target]
-                return ngd_val, shared_pmids
+                return ngd_val, frozenset(shared_pmids)
 
         return None, None
 
