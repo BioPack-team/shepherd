@@ -8,9 +8,15 @@ at the start, and ``--workers`` warm processes take one each, as the arax
 worker's pool children do. Retriever's answers come from the tape ``run.py``
 recorded. Prints the time to finish them all, each query's own time, the CPU
 seconds and the memory of all the processes together at its highest.
+
+``--check DIR`` compares every answer with the ones ``run.py`` got for the same
+query and experiments, each in a process of its own: something kept from one
+query to the next would show. It costs time, so don't take timings from it.
 """
 
 import argparse
+import glob
+import gzip
 import json
 import multiprocessing
 import os
@@ -53,7 +59,7 @@ def _ready(_) -> int:
 
 def _query(job) -> dict:
     from shepherd_utils import arax_experiments, arax_normalization
-    from shepherd_utils.db import encode_message
+    from shepherd_utils.db import decompress_frame, encode_message
     from shepherd_utils.process_pool import gc_paused
     from shepherd_utils.trapi import prepare_stored_response
     from workers.arax import worker
@@ -66,12 +72,14 @@ def _query(job) -> dict:
         encoded = None
         if arax_experiments.on("fast_save"):
             encoded = worker.encode_fast(response, 200)
-        if encoded is None:
+        if encoded is not None:
+            blob = encoded[0]
+        else:
             saved = json.loads(json.dumps(response, allow_nan=False))
             worker.arax_log_entries(saved)
             saved = worker.add_shepherd_arax_to_edge_sources(saved)
-            encode_message(prepare_stored_response(saved))
-    return {
+            blob = encode_message(prepare_stored_response(saved))
+    run = {
         "name": name,
         "status": status,
         "results": results,
@@ -79,6 +87,26 @@ def _query(job) -> dict:
         "wall": time.perf_counter() - started,
         "cpu": _cpu() - cpu,
     }
+    if os.environ.get("LOAD_CHECK"):
+        from benchmarks.arax.savings.child import answer_summary
+
+        answer = json.loads(decompress_frame(blob))
+        run["message_sha"] = answer_summary(answer)["message_sha"]
+    return run
+
+
+def _alone(directory: str, name: str) -> set:
+    """The answers ``run.py`` got for a query with these experiments."""
+    variant = os.environ.get("ARAX_EXPERIMENTS") or "baseline"
+    paths = glob.glob(os.path.join(directory, "runs", f"{name}__{variant}__[0-9]*"))
+    found = set()
+    for path in paths:
+        if "answer" not in os.path.basename(path):
+            with gzip.open(path) as f:
+                found.add(json.load(f)["answer"]["message_sha"])
+    if not found:
+        raise SystemExit(f"{directory} has no {name} with {variant}")
+    return found
 
 
 def _errors(response: dict) -> str:
@@ -112,7 +140,21 @@ def main() -> None:
     parser.add_argument("--latency", default="1")
     parser.add_argument("--upstream", default="http://127.0.0.1:9")
     parser.add_argument("--out")
+    parser.add_argument("--check", metavar="DIR", nargs="+")
     args = parser.parse_args()
+    alone = {}
+    if args.check:
+        os.environ["LOAD_CHECK"] = "1"
+        for name in args.only:
+            directory = next(
+                (
+                    d
+                    for d in args.check
+                    if glob.glob(os.path.join(d, "runs", f"{name}__*"))
+                ),
+                args.check[0],
+            )
+            alone[name] = _alone(directory, name)
 
     proxy = subprocess.Popen(
         [sys.executable, os.path.join(HERE, "tape_proxy.py")]
@@ -163,6 +205,10 @@ def main() -> None:
         "cpu_seconds_per_query": round(sum(r["cpu"] for r in runs) / len(runs), 2),
         "peak_memory_mb": round(peak[0]),
     }
+    if args.check:
+        summary["different_answers"] = sum(
+            r["message_sha"] not in alone[r["name"]] for r in runs
+        )
     print(json.dumps(summary))
     for error in sorted({r["error"] for r in runs if r["error"]}):
         print("FAILED", error)
