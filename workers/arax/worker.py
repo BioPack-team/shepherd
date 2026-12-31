@@ -61,6 +61,7 @@ from shepherd_utils.data_download import (
     ARAX_CURIE_TO_PMIDS,
     ARAX_EXPLAINABLE_DTD,
     ARAX_FDA_APPROVED_DRUGS,
+    ARAX_XCRG_TF_EDGES,
     arax_biolink_cache_path,
     ensure_arax_dbs,
     ensure_arax_pathfinder_dbs,
@@ -1018,6 +1019,20 @@ async def kp_cache_refresh_loop(loop, logger: logging.Logger) -> None:
         await asyncio.sleep(max(1.0, interval - (time.monotonic() - started)))
 
 
+def ensure_tf_edges(logger: logging.Logger) -> None:
+    """Fetch xCRG's TF edge file when it is in use. MVP2 is slower without it,
+    not wrong, so a release that doesn't have one doesn't stop the worker."""
+    if not arax_experiments.on("xcrg_tf_store") or arax_experiments.TF_STORE:
+        return
+    try:
+        ensure_arax_dbs([ARAX_XCRG_TF_EDGES], logger)
+    except Exception as e:
+        logger.warning(
+            f"xCRG's TF edge file could not be fetched, so MVP2 queries ask "
+            f"Retriever for those edges: {type(e).__name__}: {e}"
+        )
+
+
 async def poll_for_tasks():
     """On initialization, poll indefinitely for available tasks."""
     # First run: fetch the data files ARAX's actions read (DEC-6). No-ops once
@@ -1029,6 +1044,7 @@ async def poll_for_tasks():
     ensure_arax_pathfinder_dbs(LOGGER)
     if settings.arax_internal_default:
         ensure_arax_dbs(ARAX_WORKER_DBS, LOGGER)
+        ensure_tf_edges(LOGGER)
     else:
         LOGGER.info(
             "ARAX_INTERNAL_DEFAULT is false; skipping the in-process ARAX data "

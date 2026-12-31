@@ -44,6 +44,7 @@ from datetime import timedelta
 import requests
 import xcrg
 from shepherd_utils import arax_experiments, arax_raw_message, arax_xcrg_compact, arax_xcrg_patches, arax_xcrg_tf_store
+from shepherd_utils.data_download import ARAX_XCRG_TF_EDGES, arax_db_path
 from shepherd_utils.config import settings
 from shepherd_utils.arax.RTXConfiguration import RTXConfiguration
 from pathfinder.Pathfinder import Pathfinder
@@ -592,19 +593,21 @@ class ARAXConnect:
         arax_xcrg_patches.install()
         start = time.time()
         try:
-            if arax_experiments.on("xcrg_tf_store") and arax_xcrg_tf_store.pinned_hop(query):
-                xcrg_response = arax_xcrg_tf_store.run_query(
-                    query,
-                    config,
-                    ARAX_XCRG_Reporter(self.response),
-                    arax_experiments.TF_STORE,
-                )
-            elif arax_experiments.on("xcrg_compact") and arax_xcrg_compact.supports(query):
+            with_tf_file = arax_experiments.on("xcrg_tf_store")
+            xcrg_response = arax_xcrg_tf_store.try_query(
+                query,
+                config,
+                ARAX_XCRG_Reporter(self.response),
+                arax_experiments.TF_STORE or arax_db_path(ARAX_XCRG_TF_EDGES),
+            ) if with_tf_file else None
+            if xcrg_response is not None:
+                pass
+            elif (with_tf_file or arax_experiments.on("xcrg_compact")) and arax_xcrg_compact.supports(query):
                 xcrg_response = arax_xcrg_compact.run_query(
                     query,
                     config,
                     ARAX_XCRG_Reporter(self.response),
-                    "all" if arax_experiments.on("xcrg_parallel") else "package",
+                    "all" if with_tf_file or arax_experiments.on("xcrg_parallel") else "package",
                 )
             else:
                 xcrg_response = xcrg.run_query(

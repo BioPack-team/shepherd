@@ -45,6 +45,9 @@ SUBCLASS_OF = "biolink:subclass_of"
 timings: dict[str, float] = {}
 
 
+RETRY_DELAY = 1.0  # seconds before a failed lookup is asked again
+
+
 class _Clock:
     def __init__(self):
         timings.clear()
@@ -63,6 +66,24 @@ def run_query(query: dict, config: Config, reporter, concurrency="package") -> d
     return asyncio.run(_run(query, config, reporter, concurrency))
 
 
+async def post(client, url: str, body: dict, reporter) -> httpx.Response:
+    """One lookup, asked again once if the connection drops or Retriever is
+    briefly unavailable: an xCRG query fails when any of its lookups does. A
+    timeout isn't retried."""
+    try:
+        reply = await client.post(url, json=body)
+        if reply.status_code not in (502, 503):
+            return reply
+        problem = f"HTTP {reply.status_code}"
+    except httpx.TimeoutException:
+        raise
+    except httpx.TransportError as e:
+        problem = f"{type(e).__name__}: {e}"
+    reporter.warning("xCRG is repeating a Retriever lookup that failed: %s", problem)
+    await asyncio.sleep(RETRY_DELAY)
+    return await client.post(url, json=body)
+
+
 async def _run(query: dict, config: Config, reporter, concurrency: str) -> dict:
     clock = _Clock()
     parsed = Query.from_dict(query)
@@ -78,7 +99,9 @@ async def _run(query: dict, config: Config, reporter, concurrency: str) -> dict:
 
         async def lookup(request: Query, keep) -> dict:
             started = time.perf_counter()
-            reply = await client.post(config.retriever_url, json=request.to_dict())
+            reply = await post(
+                client, config.retriever_url, request.to_dict(), reporter
+            )
             if reply.is_error:
                 reporter.error(
                     "xCRG Retriever HTTP error %s from %s: %s",

@@ -12,17 +12,26 @@ file of their own. A query then makes three small one-hop lookups (direct, and
 the pinned node's TF edges in each direction), adds up scores in numpy, and
 reads from disk only the edges of the answers it keeps.
 
-    python -m shepherd_utils.arax_xcrg_tf_store build DIR --retriever URL
+The file ships with each ARAX release and records what it was built from: the
+graph version Retriever reports with every answer, the xCRG version (it scores
+the edges) and the TF list. ``try_query`` compares them with the query's and
+returns None when any differs or there is no file; the query then asks for all
+of its lookups (``arax_xcrg_compact``).
+
+    python -m shepherd_utils.arax_xcrg_tf_store build PATH --retriever URL
 """
 
 import argparse
 import asyncio
+import hashlib
 import json
+import logging
 import os
 import sqlite3
 import time
 import uuid
 from copy import deepcopy
+from importlib import metadata
 
 import httpx
 import numpy as np
@@ -40,6 +49,30 @@ from shepherd_utils import arax_xcrg_compact as compact
 HOPS = ("chem_tf", "tf_gene")
 DIRECTIONS = ("increased", "decreased")
 CATEGORY = {"chem_tf": "biolink:ChemicalEntity", "tf_gene": "biolink:Gene"}
+FORMAT = "1"
+#: How long a process leaves a file alone after finding it was built for
+#: something else, rather than make three lookups to find out again
+RECHECK_SECONDS = 600
+
+LOGGER = logging.getLogger(__name__)
+
+
+class Unusable(Exception):
+    """The file is missing, or doesn't describe the graph being queried."""
+
+
+def graph_version(response: dict) -> str | None:
+    """The version of the graph a Retriever response was answered from."""
+    return (response.get("data_release_versions") or {}).get("translator_kg")
+
+
+def _built_with(tf_ids) -> dict:
+    """What, besides the graph, a file has to have been built with."""
+    return {
+        "format": FORMAT,
+        "xcrg_version": metadata.version("catrax-xcrg"),
+        "tf_list": hashlib.sha256(json.dumps(sorted(tf_ids)).encode()).hexdigest(),
+    }
 
 
 def _hop_query(hop, direction, tf_ids, other: dict, submitter="infores:arax") -> dict:
@@ -118,18 +151,23 @@ CREATE TABLE edge_keys (key TEXT PRIMARY KEY, id INTEGER) WITHOUT ROWID;
 CREATE TABLE nodes (id INTEGER PRIMARY KEY, key TEXT, json BLOB);
 CREATE TABLE node_keys (key TEXT PRIMARY KEY, id INTEGER) WITHOUT ROWID;
 CREATE TABLE aux (key TEXT PRIMARY KEY, json BLOB) WITHOUT ROWID;
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
 """
 
 
 async def build(path: str, retriever_url: str, tf_ids, batch=20, at_once=2) -> dict:
     if os.path.exists(path):
         raise FileExistsError(path)
-    con = sqlite3.connect(path)
+    part = f"{path}.part"  # an interrupted build never looks like a whole one
+    if os.path.exists(part):
+        os.remove(part)
+    con = sqlite3.connect(part)
     con.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;" + SCHEMA)
     edge_ids: dict = {}
     node_ids: dict = {}
     gate = asyncio.Semaphore(at_once)
     counts = {"requests": 0, "pairs": 0}
+    versions = set()
     pack = zstandard.ZstdCompressor(level=3).compress
     jobs = [
         (hop, direction, tf_ids[i : i + batch])
@@ -154,7 +192,14 @@ async def build(path: str, retriever_url: str, tf_ids, batch=20, at_once=2) -> d
                 query = _hop_query(hop, direction, tfs, {"categories": [CATEGORY[hop]]})
                 reply = await client.post(retriever_url, json=query)
                 reply.raise_for_status()
-                message = orjson.loads(reply.content)["message"]
+                response = orjson.loads(reply.content)
+                if response.get("status") != "Success":  # a partial answer, say
+                    raise RuntimeError(
+                        f"Retriever answered {response.get('status')!r} for {hop}"
+                        f" {direction} {tfs[0]}...: {response.get('description')}"
+                    )
+                message = response["message"]
+                versions.add(graph_version(response))
                 counts["requests"] += 1
                 graph = message.get("knowledge_graph") or {}
                 edges, nodes = graph.get("edges") or {}, graph.get("nodes") or {}
@@ -192,11 +237,30 @@ async def build(path: str, retriever_url: str, tf_ids, batch=20, at_once=2) -> d
                     )
 
         await asyncio.gather(*(one(*job) for job in jobs))
+    if len(versions) != 1 or None in versions:
+        con.close()
+        os.remove(part)
+        raise Unusable(
+            f"Retriever reported graph versions {versions}; a file needs exactly one"
+        )
+    [version] = versions
+    facts = {
+        "graph_version": version,
+        "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        **_built_with(tf_ids),
+    }
+    con.executemany("INSERT INTO meta VALUES (?, ?)", facts.items())
     con.execute("INSERT INTO edge_keys SELECT key, id FROM edges")
     con.execute("INSERT INTO node_keys SELECT key, id FROM nodes")
     con.commit()
     con.close()
-    return {**counts, "edges": len(edge_ids), "nodes": len(node_ids)}
+    os.replace(part, path)
+    return {
+        **counts,
+        "graph_version": version,
+        "edges": len(edge_ids),
+        "nodes": len(node_ids),
+    }
 
 
 # --------------------------------------------------------------------- query
@@ -251,6 +315,43 @@ def pinned_hop(query: dict) -> str | None:
     return hop if open_node.get("categories") == [CATEGORY[hop]] else None
 
 
+def _open(path: str, tf_ids) -> tuple[sqlite3.Connection, str]:
+    """The file and the graph version it describes."""
+    if not os.path.exists(path):
+        raise Unusable(f"there is no file at {path}")
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        facts = dict(con.execute("SELECT key, value FROM meta"))
+        for name, value in _built_with(tf_ids).items():
+            if facts.get(name) != value:
+                raise Unusable(f"it was built with another {name}: {facts.get(name)}")
+        return con, facts["graph_version"]
+    except (sqlite3.Error, KeyError) as e:
+        con.close()
+        raise Unusable(f"it can't be read: {type(e).__name__}: {e}") from e
+    except Unusable:
+        con.close()
+        raise
+
+
+_leave_until: dict = {}  # path -> when to look at an unusable file again
+
+
+def try_query(query: dict, config, reporter, path: str) -> dict | None:
+    """``run_query``, or None when the file can't answer this query."""
+    if pinned_hop(query) is None:
+        return None
+    if time.monotonic() < _leave_until.get(path, 0):
+        return None
+    try:
+        return run_query(query, config, reporter, path)
+    except Unusable as e:
+        _leave_until[path] = time.monotonic() + RECHECK_SECONDS
+        LOGGER.warning("xCRG's TF edge file is not used: %s", e)
+        reporter.warning("xCRG's TF edge file is not used: %s", e)
+        return None
+
+
 def run_query(query: dict, config, reporter, path: str) -> dict:
     return asyncio.run(_run(query, config, reporter, path))
 
@@ -264,7 +365,6 @@ async def _run(query: dict, config, reporter, path: str) -> dict:
     ctx = Run_Context.new(
         query_id=uuid.uuid4().hex[:8], query=parsed, config=config, reporter=reporter
     )
-    pinned_hop_name = "tf_gene" if hop == "chem_tf" else "chem_tf"
     pinned = ctx.object_qnode if hop == "chem_tf" else ctx.subject_qnode
     final = Direction(
         (
@@ -274,16 +374,28 @@ async def _run(query: dict, config, reporter, path: str) -> dict:
     )
     # (direction of chem -> TF, direction of TF -> gene) of each path
     templates = [(a.value, b.value) for a, b in DIRECTION_TEMPLATES[final]]
+    con, built_for = _open(path, ctx.tf_list)
+    try:
+        return await _answer(
+            ctx, config, reporter, clock, con, built_for, hop, templates, pinned
+        )
+    finally:
+        con.close()
+
+
+async def _answer(ctx, config, reporter, clock, con, built_for, hop, templates, pinned):
+    pinned_hop_name = "tf_gene" if hop == "chem_tf" else "chem_tf"
     mine = 1 if hop == "chem_tf" else 0  # the pinned node's hop
     started = time.perf_counter()
     async with httpx.AsyncClient(timeout=ctx.timeout.total_seconds()) as client:
 
         async def lookup(body: dict) -> dict:
-            reply = await client.post(config.retriever_url, json=body)
+            reply = await compact.post(client, config.retriever_url, body, reporter)
             reply.raise_for_status()
             response = orjson.loads(reply.content)
             if not response.get("message"):
                 raise ValueError("Retriever response did not contain a TRAPI message.")
+            compact._report(reporter, reply.status_code, response)
             return response
 
         direct, *hops = await asyncio.gather(
@@ -295,16 +407,21 @@ async def _run(query: dict, config, reporter, path: str) -> dict:
                         template[mine],
                         ctx.tf_list,
                         deepcopy(pinned.to_dict()),
-                        parsed.submitter,
+                        ctx.query.submitter,
                     )
                 )
                 for template in templates
             ),
         )
     clock("retriever and parse (wall)", started)
+    for response in (direct, *hops):
+        if graph_version(response) != built_for:
+            raise Unusable(
+                f"it describes graph {built_for} and Retriever answered from"
+                f" {graph_version(response)}"
+            )
 
     started = time.perf_counter()
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     con.execute("PRAGMA mmap_size=8589934592")
     nodes, edges, aux = (_Lazy(con, t) for t in ("nodes", "edges", "aux"))
     for response in (direct, *hops):
@@ -417,9 +534,7 @@ async def _run(query: dict, config, reporter, path: str) -> dict:
         for answer in needed[edge]:
             answer.support.add(key)
     clock("read kept edges", started)
-    response = compact._finish(ctx, ranked, nodes, edges, aux, direct, clock)
-    con.close()
-    return response
+    return compact._finish(ctx, ranked, nodes, edges, aux, direct, clock)
 
 
 def _main() -> None:

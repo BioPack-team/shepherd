@@ -23,7 +23,7 @@ NAMES = {
     "fast_save": "the response is saved without a JSON round trip",
 }
 
-#: The file ``xcrg_tf_store`` reads
+#: The file ``xcrg_tf_store`` reads, instead of ARAX's own (``arax_dbs_dir``)
 TF_STORE = os.environ.get("ARAX_XCRG_TF_STORE", "")
 
 _enabled = frozenset(

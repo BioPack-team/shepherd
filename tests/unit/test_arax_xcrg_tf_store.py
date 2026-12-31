@@ -4,7 +4,9 @@ gives the answers its two-hop lookups do."""
 import asyncio
 import functools
 import json
+import os
 import random
+import sqlite3
 
 import httpx
 import pytest
@@ -12,6 +14,7 @@ import xcrg
 from xcrg import ngd, pmid
 
 from shepherd_utils import arax_xcrg_compact, arax_xcrg_tf_store
+from shepherd_utils.config import settings
 from tests.unit import test_arax_xcrg_patches as package_case
 from tests.unit.test_arax_xcrg_patches import (  # noqa: F401 (fixtures)
     GENE,
@@ -62,6 +65,8 @@ class Graph:
         for chemical in chemicals[::4]:
             self._add(rng, chemical, GENE, "decreased")
         self.requests = []
+        self.version = "2026-09-28"
+        self.status = "Success"
 
     def _add(self, rng, source, target, direction):
         edge = package_case._edge(rng, source, target, direction)
@@ -167,7 +172,16 @@ class Graph:
         }
         if aux:
             message["auxiliary_graphs"] = aux
-        return json.loads(json.dumps({"message": message, "status": "Success"}))
+        response = {"message": message, "status": self.status}
+        if self.version:
+            response["data_release_versions"] = {"translator_kg": self.version}
+        return json.loads(json.dumps(response))
+
+
+@pytest.fixture(autouse=True)
+def fresh(monkeypatch):
+    monkeypatch.setattr(arax_xcrg_tf_store, "_leave_until", {})
+    monkeypatch.setattr(arax_xcrg_compact, "RETRY_DELAY", 0)
 
 
 @pytest.fixture
@@ -191,6 +205,8 @@ def store(graph, tmp_path):
         arax_xcrg_tf_store.build(path, "http://retriever.test/query", graph.tfs)
     )
     assert built["pairs"] > 100
+    assert built["graph_version"] == graph.version
+    assert not os.path.exists(f"{path}.part")
     graph.requests.clear()
     return path
 
@@ -261,3 +277,200 @@ def test_the_store_is_only_for_the_queries_it_was_built_for():
     narrower = queries["gene"]
     narrower["message"]["query_graph"]["nodes"]["chem"]["categories"] = ["biolink:Drug"]
     assert arax_xcrg_tf_store.pinned_hop(narrower) is None
+
+
+def _try(databases, path, pinned="gene"):
+    return arax_xcrg_tf_store.try_query(
+        _queries()[pinned],
+        package_case._config(databases),
+        xcrg.Stub_Reporter(),
+        path,
+    )
+
+
+def test_a_file_that_describes_the_graph_is_used(databases, graph, store):  # noqa: F811
+    assert _try(databases, store)["message"]["results"]
+    assert len(graph.requests) == 3
+
+
+@pytest.mark.parametrize("version", ["2026-10-05", None])
+def test_a_file_for_another_graph_is_not_used(
+    databases, graph, store, version, monkeypatch
+):  # noqa: F811
+    graph.version = version
+    assert _try(databases, store) is None
+    assert len(graph.requests) == 3
+    # and the next queries don't make three lookups to find out again...
+    assert _try(databases, store) is None
+    assert len(graph.requests) == 3
+    # ...until it is time to look again
+    graph.version = "2026-09-28"
+    monkeypatch.setattr(arax_xcrg_tf_store, "_leave_until", {store: 0})
+    assert _try(databases, store)["message"]["results"]
+
+
+@pytest.mark.parametrize("name", ["format", "xcrg_version", "tf_list"])
+def test_a_file_built_with_something_else_is_not_used(
+    databases, graph, store, name
+):  # noqa: F811
+    con = sqlite3.connect(store)
+    con.execute("UPDATE meta SET value = 'another' WHERE key = ?", (name,))
+    con.commit()
+    con.close()
+    assert _try(databases, store) is None
+    assert graph.requests == []
+
+
+@pytest.mark.parametrize("content", [None, b"", b"<html>404</html>" * 100])
+def test_a_missing_or_broken_file_is_not_used(
+    databases, graph, tmp_path, content
+):  # noqa: F811
+    path = tmp_path / "tf.sqlite"
+    if content is not None:
+        path.write_bytes(content)
+    assert _try(databases, str(path)) is None
+    assert graph.requests == []
+    assert path.exists() == (content is not None)
+
+
+def _build(graph, path):
+    return asyncio.run(
+        arax_xcrg_tf_store.build(str(path), "http://retriever.test/query", graph.tfs)
+    )
+
+
+def test_a_file_needs_one_known_graph_version(graph, tmp_path, monkeypatch):
+    graph.version = None
+    with pytest.raises(arax_xcrg_tf_store.Unusable):
+        _build(graph, tmp_path / "a.sqlite")
+    answer, versions = graph.answer, iter("ab" * 100)
+
+    def changing(query):  # the graph is replaced during the build
+        graph.version = next(versions)
+        return answer(query)
+
+    monkeypatch.setattr(graph, "answer", changing)
+    with pytest.raises(arax_xcrg_tf_store.Unusable):
+        _build(graph, tmp_path / "b.sqlite")
+    assert os.listdir(tmp_path) == []
+
+
+def test_a_partial_answer_does_not_make_a_file(graph, tmp_path):
+    graph.status = "Timeout"
+    with pytest.raises(RuntimeError, match="Timeout"):
+        _build(graph, tmp_path / "a.sqlite")
+    assert not (tmp_path / "a.sqlite").exists()
+
+
+@pytest.mark.parametrize("failure", [502, 503, httpx.ConnectError, httpx.ReadError])
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_lookup_that_fails_is_asked_again_once(
+    databases, graph, store, monkeypatch, failure, times
+):  # noqa: F811
+    post, left = httpx.AsyncClient.func.post, [times]
+
+    async def flaky(self, url, **kwargs):
+        # the direct lookup is the only one without the TF list
+        if "tf" not in json.dumps(kwargs["json"]["message"]) and left[0]:
+            left[0] -= 1
+            if isinstance(failure, int):
+                return httpx.Response(failure, request=httpx.Request("POST", url))
+            raise failure("gone")
+        return await post(self, url, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient.func, "post", flaky)
+
+    if times == 1:
+        assert _try(databases, store)["message"]["results"]
+    else:
+        with pytest.raises(httpx.HTTPError):
+            _try(databases, store)
+
+
+def test_a_timeout_is_not_asked_again(
+    databases, graph, store, monkeypatch
+):  # noqa: F811
+    asked = []
+
+    async def slow(self, url, **kwargs):
+        asked.append(kwargs)
+        raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr(httpx.AsyncClient.func, "post", slow)
+    with pytest.raises(httpx.ReadTimeout):
+        _try(databases, store)
+    assert len(asked) <= 3
+
+
+@pytest.fixture
+def connect(databases, graph, monkeypatch):  # noqa: F811
+    """ARAX's connect(action=xcrg) with the TF file switched on."""
+    from shepherd_utils import arax_experiments
+    from shepherd_utils.arax import ARAX_connect
+    from shepherd_utils.arax.ARAX_messenger import ARAXMessenger
+    from shepherd_utils.arax.ARAX_response import ARAXResponse
+
+    config = package_case._config(databases)
+    monkeypatch.setattr(settings, "arax_kp_cache_enabled", False)
+    monkeypatch.setattr(
+        arax_experiments, "_enabled", frozenset({"xcrg_tf_store", "raw_message"})
+    )
+    monkeypatch.setattr(
+        ARAX_connect, "get_xcrg_retriever_url", lambda _: config.retriever_url
+    )
+    monkeypatch.setattr(
+        ARAX_connect, "get_curie_ngd_path", lambda: str(config.curie_ngd_db_file)
+    )
+    monkeypatch.setattr(
+        ARAX_connect,
+        "get_curie_to_pmids_path",
+        lambda: str(config.curie_to_pmids_db_file),
+    )
+
+    def run(path):
+        monkeypatch.setattr(arax_experiments, "TF_STORE", path)
+        response = ARAXResponse()
+        messenger = ARAXMessenger()
+        messenger.create_envelope(response)
+        message = _queries()["gene"]["message"]
+        response.envelope.message = messenger.from_dict(message)
+        ARAX_connect.ARAXConnect().apply(response, {"action": "xcrg"})
+        assert response.status == "OK", response.show()
+        return response
+
+    return run
+
+
+def test_arax_asks_for_every_lookup_when_the_file_is_stale(connect, graph, store):
+    fresh = connect(store)
+    assert len(graph.requests) == 3
+    graph.requests.clear()
+
+    graph.version = "2026-10-05"
+    stale = connect(store)
+    assert len(graph.requests) == 3 + 7
+    assert any("TF edge file is not used" in m["message"] for m in stale.messages)
+    graph.requests.clear()
+    again = connect(store)
+    assert len(graph.requests) == 7
+
+    for response in (stale, again):
+        assert response.total_results_count == fresh.total_results_count > 20
+
+
+def test_the_worker_starts_without_the_file(mocker, monkeypatch):
+    from shepherd_utils import arax_experiments, data_download
+    from workers.arax import worker
+
+    ensure = mocker.patch.object(worker, "ensure_arax_dbs", side_effect=OSError("404"))
+    monkeypatch.setattr(arax_experiments, "TF_STORE", "")
+    logger = mocker.Mock()
+
+    monkeypatch.setattr(arax_experiments, "_enabled", frozenset())
+    worker.ensure_tf_edges(logger)
+    ensure.assert_not_called()
+
+    monkeypatch.setattr(arax_experiments, "_enabled", frozenset({"xcrg_tf_store"}))
+    worker.ensure_tf_edges(logger)
+    ensure.assert_called_once_with([data_download.ARAX_XCRG_TF_EDGES], logger)
+    assert "404" in logger.warning.call_args.args[0]

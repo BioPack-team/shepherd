@@ -462,6 +462,8 @@ ARAX_EXPLAINABLE_DTD = "explainable_dtd"  # Infer (xDTD) scores, paths, mappings
 ARAX_AUTOCOMPLETE = "autocomplete"  # UI node-name autocomplete
 ARAX_FDA_APPROVED_DRUGS = "fda_approved_drugs"  # Expand's FDA-approval constraint
 ARAX_COHD = "cohd"  # overlay_clinical_info
+# xCRG's fixed TF edges. Optional: xCRG asks Retriever for them without it
+ARAX_XCRG_TF_EDGES = "xcrg_tf_edges"
 
 # name -> (filename-template setting, per-file URL override setting)
 _ARAX_DB_SETTINGS = {
@@ -479,6 +481,10 @@ _ARAX_DB_SETTINGS = {
         "arax_fda_approved_drugs_url",
     ),
     ARAX_COHD: ("arax_cohd_db_filename", "arax_cohd_url"),
+    ARAX_XCRG_TF_EDGES: (
+        "arax_xcrg_tf_edges_sqlite_filename",
+        "arax_xcrg_tf_edges_url",
+    ),
 }
 ARAX_DB_NAMES = tuple(_ARAX_DB_SETTINGS)
 
