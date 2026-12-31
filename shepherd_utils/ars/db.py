@@ -172,10 +172,15 @@ async def get_children(
     return children
 
 
+# ``only_if_merged_version``'s default, as None is a value to compare with
+_ANY_VERSION = object()
+
+
 async def update_message(
     message_id: Union[str, uuid.UUID],
     skip_coercion: bool = False,
     only_if_status: Optional[str] = None,
+    only_if_merged_version: Any = _ANY_VERSION,
     **fields: Any,
 ) -> Optional[Dict[str, Any]]:
     """Update message fields, applying the post_save code coercion.
@@ -188,6 +193,8 @@ async def update_message(
     ``only_if_status`` makes the write conditional on the row's current
     status, checked in the same statement: a row that has moved on is left
     alone and ``None`` comes back, as for a missing row.
+    ``only_if_merged_version`` does the same with its merged version (None:
+    it has none yet).
     """
     if not fields:
         return await get_message_row(message_id)
@@ -211,6 +218,11 @@ async def update_message(
     if only_if_status is not None:
         where += " AND status = %s"
         params.append(validate_letter(to_letter(only_if_status)))
+    if only_if_merged_version is not _ANY_VERSION:
+        where += " AND merged_version IS NOT DISTINCT FROM %s::uuid"
+        params.append(
+            None if only_if_merged_version is None else str(only_if_merged_version)
+        )
     async with shepherd_db.pool.connection(settings.postgres_pool_timeout) as conn:
         cur = await conn.execute(
             f"""
@@ -805,8 +817,8 @@ def merge_lock_key(parent_pk) -> str:
 
 async def merge_in_progress(parent_pk) -> bool:
     """Whether a live worker is merging into ``parent_pk``. The lock of a dead
-    one lapses within its TTL (45s). Raises on a Redis error."""
-    return bool(await broker.lock_client.exists(merge_lock_key(parent_pk)))
+    one lapses within its lease (45s). Raises on a Redis error."""
+    return await broker.is_locked(merge_lock_key(parent_pk))
 
 
 async def get_unmerged_children(parent_pk) -> List[str]:

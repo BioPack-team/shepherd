@@ -19,7 +19,7 @@ import pytest
 import shepherd_utils.ars.db as ars_db
 from shepherd_utils import broker
 from shepherd_utils import db as shepherd_db
-from shepherd_utils.ars import aras, lifecycle
+from shepherd_utils.ars import aras, lifecycle, payload_store
 from shepherd_utils.config import settings
 from workers.ars_fanout import worker as fanout
 from workers.ars_merge import worker as merge
@@ -68,6 +68,9 @@ class _Store:
     async def update(self, pk, skip_coercion=False, only_if_status=None, **fields):
         row = self.rows.get(str(pk))
         if row is None or (only_if_status and row["status"] != only_if_status):
+            return None
+        base = fields.pop("only_if_merged_version", row["merged_version"])
+        if str(base) != str(row["merged_version"]):
             return None
         row.update(fields)
         return dict(row)
@@ -229,6 +232,79 @@ async def test_each_drain_holds_the_lock_under_its_own_name(tree, redis_mock):
     await _finished_child(store, parent, "ara-shepherd-bte")
     await merge.ars_merge(_task(parent), LOGGER)
     assert len(owners) == 3 and len(set(owners)) == 2
+
+
+async def test_a_fold_that_lost_its_lock_is_not_recorded(tree, redis_mock):
+    """Another worker took the lock during the fold: it folds the same child
+    from the same version, so recording this one too would count it twice."""
+    store, parent, first, _ = tree
+    key = ars_db.merge_lock_key(parent["id"])
+
+    async def _run(*args):
+        await redis_mock["lock"].set(key, "another-worker")
+        return {"stats": {}, "status": "D", "code": 200, "result_count": 2}
+
+    store.run_merge.side_effect = _run
+    await merge.ars_merge(_task(parent), LOGGER)
+    assert store.run_merge.await_count == 1
+    assert store.merges() == [] and parent["merged_version"] is None
+    # left for the worker that has the lock, which is still its own
+    assert str(first["id"]) in await ars_db.get_ready_children(parent["id"], LOGGER)
+    assert await redis_mock["lock"].get(key) == "another-worker"
+
+
+async def test_a_failed_fold_that_lost_its_lock_is_not_a_failure(tree, redis_mock):
+    """An E/500 version would take one off orig_count for a child the other
+    worker merges."""
+    store, parent, *_ = tree
+
+    async def _run(*args):
+        await redis_mock["lock"].set(ars_db.merge_lock_key(parent["id"]), "another")
+        raise RuntimeError("pool gone")
+
+    store.run_merge.side_effect = _run
+    await merge.ars_merge(_task(parent), LOGGER)
+    assert store.merges() == []
+
+
+async def test_a_merge_recorded_during_the_fold_is_not_overwritten(tree):
+    """The other worker recorded its merge of the same child between this one's
+    look at the lock and its update: Postgres has the last word."""
+    store, parent, first, _ = tree
+    folded = []
+
+    async def _run(current_pk, child_pk, *args):
+        folded.append((current_pk, child_pk))
+        if len(folded) == 1:
+            other = store.add(aras.MERGE_AGENT, "D", ref=parent["id"], result_count=2)
+            parent.update(
+                merged_version=str(other["id"]),
+                merged_versions_list=[[str(other["id"]), ARAGORN]],
+            )
+        return {"stats": {}, "status": "D", "code": 200, "result_count": 2}
+
+    store.run_merge.side_effect = _run
+    await merge.ars_merge(_task(parent), LOGGER)
+    # ARAGORN once by the other worker, then ARAX on top of that
+    assert [e[1] for e in parent["merged_versions_list"]] == [ARAGORN, ARAX]
+    assert len(store.merges()) == 2 and len(folded) == 2
+    assert folded[1][0] == parent["merged_versions_list"][0][0]
+    assert parent["status"] == "D"
+
+
+async def test_a_discarded_version_leaves_no_file(store, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "ars_payload_dir", str(tmp_path))
+    version = store.add(aras.MERGE_AGENT, "R")
+    payload_store.write(version["id"], b"x")
+    await lifecycle.discard_merged_version(version["id"], LOGGER)
+    assert not payload_store.exists(version["id"])
+
+
+async def test_a_redis_that_cannot_answer_does_not_cost_a_fold(tree, mocker):
+    store, parent, *_ = tree
+    mocker.patch.object(merge, "holds_lock", AsyncMock(side_effect=OSError("down")))
+    await merge.ars_merge(_task(parent), LOGGER)
+    assert store.run_merge.await_count == 2 and parent["status"] == "D"
 
 
 @pytest.mark.parametrize(
@@ -451,3 +527,27 @@ async def test_the_scan_finds_only_parents_nothing_is_working_on(ars_pg):
     assert set(rows) == {lost_check, dead_fold, childless}
     assert rows[dead_fold]["has_children"] and not rows[childless]["has_children"]
     assert 89 < rows[childless]["age_sec"] < 120
+
+
+async def test_a_merge_is_recorded_only_on_the_version_it_started_from(ars_pg):
+    parent = (await ars_db.create_message(aras.DEFAULT_AGENT, "Running", 202))["id"]
+    first, second = [
+        (await ars_db.create_message(aras.MERGE_AGENT, "Running", 202, ref=parent))[
+            "id"
+        ]
+        for _ in range(2)
+    ]
+
+    async def record(new, base):
+        return await ars_db.update_message(
+            parent, only_if_merged_version=base, merged_version=str(new)
+        )
+
+    assert await record(first, None) is not None
+    assert await record(second, None) is None  # started before the first
+    assert (await ars_db.get_message_row(parent))["merged_version"] == first
+    assert await record(second, first) is not None
+
+    # what the parent points at is never deleted from under it
+    await lifecycle.discard_merged_version(second, LOGGER)
+    assert await ars_db.get_message_row(second) is not None

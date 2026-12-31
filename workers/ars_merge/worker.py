@@ -80,6 +80,7 @@ from shepherd_utils.ars.premerge import (
 )
 from shepherd_utils.broker import (
     add_task,
+    holds_lock,
     mark_task_as_complete,
     refresh_lock,
     remove_lock,
@@ -681,11 +682,12 @@ async def _hold_drain_slot(logger: logging.Logger):
 # ---------------------------------------------------------------------------
 
 
-# ``try_lock`` sets a 45s TTL. A fold of two multi-MB messages routinely
+# ``try_lock`` takes a 45s lease. A fold of two multi-MB messages routinely
 # runs longer than that, and a lapsed lock lets a second ars_merge task start
-# folding the same parent: both read the same ``merged_version``, both write a
-# new one, and whichever UPDATE lands last silently drops the other ARA's
-# merge. Keep the lock alive for as long as we actually hold it.
+# folding the same parent. Keep the lock alive for as long as we actually hold
+# it. Should it be lost all the same, ``merge_one`` records nothing: both folds
+# started from the same ``merged_version``, so recording both would drop one's
+# ARA or count one response twice.
 LOCK_TTL_MS = 45_000
 LOCK_REFRESH_SEC = 15.0
 
@@ -791,14 +793,41 @@ async def _finish_recorded_merge(
     await lifecycle.check_parent_completion(parent["id"], logger)
 
 
+class MergeSuperseded(Exception):
+    """A fold that must not be recorded: another worker has the parent's merge
+    lock by now, or has already recorded a merge this fold does not include."""
+
+
+async def _lock_is_ours(parent_pk, owner, logger: logging.Logger) -> bool:
+    """Whether the drain named ``owner`` still has the parent's merge lock.
+
+    A Redis that cannot say is taken for a yes, rather than throw away a fold
+    over a blip: the parent's row is only updated if no other merge was
+    recorded in the meantime (``only_if_merged_version``)."""
+    if owner is None:
+        return True
+    try:
+        return await holds_lock(ars_db.merge_lock_key(parent_pk), owner)
+    except Exception as e:
+        logger.warning(f"Could not check the merge lock of {parent_pk}: {e}")
+        return True
+
+
 async def merge_one(
-    parent_pk, child_pk, logger: logging.Logger, parameters=None, slot=None
+    parent_pk,
+    child_pk,
+    logger: logging.Logger,
+    parameters=None,
+    slot=None,
+    owner=None,
 ) -> None:
     """Fold one validated child into the parent's merged message and
     post-process the new version: merge_and_post_process for one result.
     ``parameters`` is the query's (``_query_parameters``), read here when
     the caller has not already. ``slot`` is the pool slot the drain holds
-    (``_hold_drain_slot``).
+    (``_hold_drain_slot``), ``owner`` the name it holds the lock under.
+    Raises ``MergeSuperseded``, with nothing recorded, if another worker got
+    to this parent during the fold.
 
     Everything here runs under the parent's merge lock, so reads that do
     not depend on one another are issued together."""
@@ -855,6 +884,10 @@ async def merge_one(
         # shell merge child Running for the watchdog: every such query then
         # took at least the 8-minute merge timeout to complete. End the shell
         # now (E/500) and run the completion check the watchdog would have.
+        if not await _lock_is_ours(parent_pk, owner, logger):
+            # whoever has the lock folds this child; ours is not its failure
+            await lifecycle.discard_merged_version(new_pk, logger)
+            raise MergeSuperseded("its lock was lost") from e
         logger.error(f"problem with merging for {agent_name}: {e}", exc_info=True)
         await ars_db.update_message(parent_pk, merge_semaphore=False)
         await ars_db.update_message(new_pk, status="E", code=500)
@@ -863,6 +896,9 @@ async def merge_one(
         return
     _replay_child_logs(outcome.get("logs"), logger)
     stats = outcome.get("stats") or {}
+    if not await _lock_is_ours(parent_pk, owner, logger):
+        await lifecycle.discard_merged_version(new_pk, logger)
+        raise MergeSuperseded("its lock was lost")
 
     # merge_and_post_process's bookkeeping on the parent
     params = parent.get("params") or {}
@@ -875,13 +911,17 @@ async def merge_one(
         mvl = list(mvl) + [pk_infores_merge]
     updated_parent = await ars_db.update_message(
         parent_pk,
+        only_if_merged_version=current_pk,
         merged_version=str(new_pk),
         merged_versions_list=mvl,
         params=params,
         merge_semaphore=False,
     )
+    if updated_parent is None:
+        await lifecycle.discard_merged_version(new_pk, logger)
+        raise MergeSuperseded("another merge was recorded during the fold")
     await notify_subscribers(
-        updated_parent if updated_parent else parent,
+        updated_parent,
         {
             "event_type": "merged_version_begun",
             "complete": False,
@@ -953,7 +993,9 @@ MERGE_ATTEMPTS = 3
 MERGE_RETRY_SEC = 0.5
 
 
-async def _merge_child(parent_pk, child_pk, logger, lost, slot, parameters) -> bool:
+async def _merge_child(
+    parent_pk, child_pk, logger, lost, slot, parameters, owner=None
+) -> bool:
     """``merge_one``, retried. True once merged; False when every attempt
     failed or the lock was lost (``lost`` tells which)."""
     for attempt in range(1, MERGE_ATTEMPTS + 1):
@@ -965,8 +1007,13 @@ async def _merge_child(parent_pk, child_pk, logger, lost, slot, parameters) -> b
                 if attempt > 1:
                     # what the failed attempt left behind
                     await lifecycle.discard_orphaned_versions(parent_pk, logger)
-                await merge_one(parent_pk, child_pk, logger, parameters, slot)
+                await merge_one(parent_pk, child_pk, logger, parameters, slot, owner)
             return True
+        except MergeSuperseded as e:
+            logger.warning(
+                f"Discarded a merge of {child_pk} into {parent_pk}: {e} "
+                f"(attempt {attempt}/{MERGE_ATTEMPTS})"
+            )
         except Exception as e:
             logger.error(
                 f"Merge of {child_pk} into {parent_pk} failed "
@@ -975,12 +1022,14 @@ async def _merge_child(parent_pk, child_pk, logger, lost, slot, parameters) -> b
             )
         if attempt < MERGE_ATTEMPTS:
             await asyncio.sleep(MERGE_RETRY_SEC * 2 ** (attempt - 1))
+        if not await _lock_is_ours(parent_pk, owner, logger):
+            lost.set()
         if lost.is_set():
             break
     return False
 
 
-async def _drain(parent_pk, logger, lost, slot, stats) -> None:
+async def _drain(parent_pk, logger, lost, slot, stats, owner=None) -> None:
     """Drain the parent to empty, one merged version per child, oldest
     first. Re-reading the index each pass sweeps up children that validated
     while we were folding. Stops early if the lock is lost: whoever holds it
@@ -1005,7 +1054,9 @@ async def _drain(parent_pk, logger, lost, slot, stats) -> None:
                 break
             if parameters is None:
                 parameters = await _query_parameters(parent_pk, logger)
-            if await _merge_child(parent_pk, child_pk, logger, lost, slot, parameters):
+            if await _merge_child(
+                parent_pk, child_pk, logger, lost, slot, parameters, owner
+            ):
                 stats["folded"] += 1
             elif lost.is_set():
                 break
@@ -1034,7 +1085,7 @@ async def ars_merge(task, logger: logging.Logger):
     stats = {"folded": 0}
     try:
         async with _hold_drain_slot(logger) as slot:
-            await _drain(parent_pk, logger, lost, slot, stats)
+            await _drain(parent_pk, logger, lost, slot, stats, owner)
     finally:
         keepalive.cancel()
         try:

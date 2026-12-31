@@ -18,11 +18,14 @@ from shepherd_utils.broker import (
     broker_health,
     create_consumer_group,
     get_task,
+    holds_lock,
+    is_locked,
     mark_task_as_complete,
     refresh_lock,
     remove_lock,
     try_lock,
 )
+from shepherd_utils.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -320,8 +323,42 @@ async def test_refresh_lock_extends_only_own_lock(redis_mock, mocker):
     await try_lock("resource-rl", "consumer-A", logger, ttl_sec=45)
     # Owner refreshes -> bumps TTL and returns True.
     assert await refresh_lock("resource-rl", "consumer-A", 60000, logger) is True
-    ttl = await redis_mock["lock"].pttl("resource-rl")
-    assert ttl > 45000
+    ttl = await redis_mock["lock"].pttl("resource-rl") - broker_module.LOCK_GRACE_MS
+    assert 45000 < ttl <= 60000
 
     # A non-owner cannot refresh.
     assert await refresh_lock("resource-rl", "consumer-B", 90000, logger) is False
+
+
+@pytest.mark.asyncio
+async def test_a_lock_is_further_from_expiry_than_any_payload(redis_mock):
+    """Redis at maxmemory evicts the keys closest to expiry first."""
+    assert await try_lock("resource-ev", "consumer-A", logger, ttl_sec=45)
+    longest = max(settings.redis_ttl, settings.arax_kp_cache_ttl_sec)
+    assert await redis_mock["lock"].ttl("resource-ev") > longest
+
+
+@pytest.mark.asyncio
+async def test_a_lock_nobody_refreshed_can_be_taken_over(redis_mock, mocker):
+    lock = redis_mock["lock"]
+
+    def takeover(script):
+        assert script == broker_module.TAKEOVER_SCRIPT
+
+        async def _run(keys, args):
+            await lock.set(keys[0], args[0], px=args[1])
+            return 1
+
+        return _run
+
+    mocker.patch.object(lock, "register_script", side_effect=takeover)
+    assert await try_lock("resource-to", "consumer-A", logger, ttl_sec=45)
+    assert await is_locked("resource-to")
+    # its lease runs out: only the grace is left
+    await lock.pexpire("resource-to", broker_module.LOCK_GRACE_MS)
+    assert not await is_locked("resource-to")
+    assert await holds_lock("resource-to", "consumer-A")  # nobody took it yet
+    assert await try_lock("resource-to", "consumer-B", logger, ttl_sec=45)
+    assert await is_locked("resource-to")
+    assert not await holds_lock("resource-to", "consumer-A")
+    assert not await is_locked("resource-nobody-has")
