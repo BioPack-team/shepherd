@@ -25,6 +25,7 @@ import re
 
 
 from typing import Union, Dict, Callable
+from shepherd_utils import arax_experiments, arax_fast_steps
 from shepherd_utils.arax.ARAX_response import ARAXResponse
 from shepherd_utils.arax.query_graph_info import QueryGraphInfo
 
@@ -757,14 +758,19 @@ and [frobenius norm](https://en.wikipedia.org/wiki/Matrix_norm#Frobenius_norm).
         kg_edge_id_to_edge = self.kg_edge_id_to_edge
         kg_edge_id_to_edge = self.kg_edge_id_to_edge
 
-        ranks_list = list(map(_quantile_rank_list,
-                              map(lambda scorer_func: _score_result_graphs_by_networkx_graph_scorer(kg_edge_id_to_edge,
-                                                                                                    qg_nx,
-                                                                                                    results,
-                                                                                                    scorer_func),
-                                  [_score_networkx_graphs_by_max_flow,
-                                   _score_networkx_graphs_by_longest_path,
-                                   _score_networkx_graphs_by_frobenius_norm])))
+        if arax_experiments.on("fast_ranker"):
+            ranks_list = [_quantile_rank_list(scores) for scores in
+                          arax_fast_steps.graph_scores(kg_edge_id_to_edge, message.query_graph, results,
+                                                       sys.modules[__name__])]
+        else:
+            ranks_list = list(map(_quantile_rank_list,
+                                  map(lambda scorer_func: _score_result_graphs_by_networkx_graph_scorer(kg_edge_id_to_edge,
+                                                                                                        qg_nx,
+                                                                                                        results,
+                                                                                                        scorer_func),
+                                      [_score_networkx_graphs_by_max_flow,
+                                       _score_networkx_graphs_by_longest_path,
+                                       _score_networkx_graphs_by_frobenius_norm])))
 
         result_scores = sum(ranks_list)/float(len(ranks_list))
 

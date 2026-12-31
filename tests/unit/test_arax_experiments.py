@@ -112,3 +112,28 @@ def test_fast_save_keeps_the_text_null():
     )
 
     assert _decoded(encoded)["message"] == {"n": "a null: null"}
+
+
+@pytest.mark.parametrize("plan_value", [None, 1.5])
+@pytest.mark.parametrize("elsewhere", ["fine", None, float("nan")])
+def test_fast_save_allows_nulls_only_in_arax_s_query_plan(plan_value, elsewhere):
+    options = {"query_plan": {"e": {"query": plan_value, "steps": [None, "a:null"]}}}
+    response = {"message": {"x": elsewhere}, "query_options": options, "logs": []}
+
+    encoded = worker.encode_fast(copy.deepcopy(response), 200)
+
+    if elsewhere == "fine":
+        stored = json.loads(decompress_frame(encoded[0]))
+        assert stored["query_options"] == options
+    elif elsewhere is None:  # pruned before it is stored, as it always was
+        assert (
+            encoded is None
+            or "x" not in json.loads(decompress_frame(encoded[0]))["message"]
+        )
+    else:
+        assert encoded is None
+
+
+def test_fast_save_leaves_nan_in_the_query_plan_to_the_round_trip():
+    response = {"message": {}, "query_options": {"plan": float("nan")}, "logs": []}
+    assert worker.encode_fast(response, 200) is None

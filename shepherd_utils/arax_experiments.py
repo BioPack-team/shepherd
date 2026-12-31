@@ -14,6 +14,9 @@ NAMES = {
     "raw_message": "xCRG's finished answer isn't converted to ARAX objects",
     "lite_models": "ARAX's models share one schema (shepherd_utils/arax_lite_models.py)",
     "lazy_attributes": "with lite_models: edges keep their attributes as dicts",
+    "shared_normalizer": "one Node Normalizer cache per query (arax_fast_steps.py)",
+    "filter_once": "general concepts: each node is checked once, not per edge",
+    "fast_ranker": "two-node results are scored without networkx (arax_fast_steps.py)",
     "fast_save": "the response is saved without a JSON round trip",
 }
 

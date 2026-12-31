@@ -32,6 +32,7 @@ import sys
 from collections import defaultdict
 from typing import Iterator, Optional
 
+from shepherd_utils import arax_fast_steps
 from shepherd_utils.config import settings
 from shepherd_utils.trapi import query_parameters
 
@@ -92,7 +93,8 @@ def query_mode(query: Optional[dict]) -> Iterator[str]:
     reset()
     _mode = resolve_mode(query)
     try:
-        yield _mode
+        with arax_fast_steps.query_cache():
+            yield _mode
     finally:
         _mode = "on"
 

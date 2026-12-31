@@ -499,14 +499,16 @@ def prepare_pool_child(prewarmed: bool = False) -> bool:
 
 def warm_query_checks() -> None:
     """Load what checking a child's first query otherwise loads: the Biolink
-    model's qualifiers (a YAML parse) and xCRG's Biolink toolkit (another, and
-    a download). About a second."""
+    model's qualifiers (a YAML parse), and the NodeSynonymizer's and xCRG's
+    Biolink toolkits (another each, and a download). About two seconds."""
     from types import SimpleNamespace
 
     from xcrg import Stub_Reporter, biolink
 
     from shepherd_utils.arax import ARAX_query
+    from shepherd_utils.arax.NodeSynonymizer import node_synonymizer
 
+    node_synonymizer.get_bmt_toolkit()
     ARAX_query._get_valid_biolink_predicates()
     ARAX_query._get_valid_biolink_qualifier_types()
     biolink.get_bmt_toolkit(SimpleNamespace(reporter=Stub_Reporter()))
@@ -771,19 +773,33 @@ def encode_fast(response: dict, http_status: int):
     ARAX's own serialization has to decide.
 
     orjson writes numpy numbers as json does, and NaN as null. TRAPI 2.0 has
-    no nulls, so a response without one had no NaN.
+    no nulls, so a response without one had no NaN. ``query_options`` isn't
+    TRAPI: its query plan has nulls, so json checks that (small) part for NaN,
+    and only the nulls it has are allowed.
     """
+    allowed = 0
+    if response.get("query_options") is not None:
+        try:
+            options = json.dumps(
+                response["query_options"], allow_nan=False, separators=(",", ":")
+            ).encode()
+        except (ValueError, TypeError):
+            return None
+        allowed = sum(map(options.count, _JSON_NULLS))
     logs = arax_log_entries(response)
     if 200 <= http_status < 300:
         response = add_shepherd_arax_to_edge_sources(response)
     prepare_stored_response(response)
+    to_store = response
+    if response.get("query_options") is not None:
+        to_store = {**response, "query_options": orjson.Fragment(options)}
     try:
         data = orjson.dumps(
-            response, option=orjson.OPT_SERIALIZE_NUMPY | orjson.OPT_NON_STR_KEYS
+            to_store, option=orjson.OPT_SERIALIZE_NUMPY | orjson.OPT_NON_STR_KEYS
         )
     except TypeError:
         data = None
-    if data is None or any(null in data for null in _JSON_NULLS):
+    if data is None or sum(map(data.count, _JSON_NULLS)) != allowed:
         response["logs"] = logs
         return None
     return compress_blob(data), len(data), logs

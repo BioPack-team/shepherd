@@ -74,6 +74,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 HERE = Path(__file__).resolve().parent
+from shepherd_utils import arax_experiments
 from shepherd_utils.arax.ARAX_response import ARAXResponse  # pylint: disable=wrong-import-position
 from shepherd_utils.arax.ARAX_messenger import ARAXMessenger  # pylint: disable=wrong-import-position
 
@@ -333,9 +334,21 @@ class RemoveNodes:
             ]
             node_to_remove = set()
             edges_to_remove = []
+            is_general: dict[str, bool] = {}
             for key, edge in self.message.knowledge_graph.edges.items():
                 if {edge.subject, edge.object}.intersection(node_to_remove):
                     edges_to_remove.append(key)
+                    continue
+                if arax_experiments.on("filter_once"):
+                    # Shepherd: the same answers, asked once per node
+                    for node_key in (edge.subject, edge.object):
+                        if node_key not in is_general:
+                            is_general[node_key] = self._is_general_concept(
+                                self.message.knowledge_graph.nodes[node_key].to_dict())
+                    general = [k for k in (edge.subject, edge.object) if is_general[k]]
+                    if general:
+                        node_to_remove.add(general[0])
+                        edges_to_remove.append(key)
                     continue
                 subject_node = self.message.knowledge_graph.nodes[edge.subject].to_dict()
                 object_node = self.message.knowledge_graph.nodes[edge.object].to_dict()

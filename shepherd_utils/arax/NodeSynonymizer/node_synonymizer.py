@@ -31,7 +31,7 @@ import bmt  # type: ignore[import-not-found]
 import pandas as pd  # type: ignore[import-untyped]
 import requests  # type: ignore[import-untyped]
 
-from shepherd_utils import arax_normalization
+from shepherd_utils import arax_fast_steps, arax_normalization
 
 # The ARAX repo doesn't use a standard Python package layout,
 # so we need sys.path.append to resolve cross-module imports.
@@ -1010,6 +1010,8 @@ class NodeSynonymizer:  # pylint: disable=too-many-instance-attributes
             self, curies: List[str]) -> dict:
         all_results: dict[str, dict | None] = {}
         uncached_curies: list[str] = []
+        # Shepherd: what this query's other NodeSynonymizers were told
+        known = arax_fast_steps.normalized()
 
         # Check cache first to avoid network calls for
         # CURIEs we already looked up in this session.
@@ -1017,6 +1019,9 @@ class NodeSynonymizer:  # pylint: disable=too-many-instance-attributes
             if curie in self._normalizer_cache:
                 all_results[curie] = (
                     self._normalizer_cache[curie])
+                self._cache_hits += 1
+            elif known is not None and curie in known:
+                all_results[curie] = self._normalizer_cache[curie] = known[curie]
                 self._cache_hits += 1
             else:
                 uncached_curies.append(curie)
@@ -1040,6 +1045,8 @@ class NodeSynonymizer:  # pylint: disable=too-many-instance-attributes
                         self._normalizer_cache[curie_key] = (
                             value)
                         all_results[curie_key] = value
+                        if known is not None:
+                            known[curie_key] = value
                 except requests.exceptions.RequestException as e:
                     for c in batch:
                         self._normalizer_cache[c] = None
