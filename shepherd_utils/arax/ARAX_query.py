@@ -54,6 +54,7 @@
 #     mapped to kp_timeout (DEC-29a)
 #   - from upstream trapi2.0 (6098d6ec, #2913): the NodeSynonymizer debug line logs
 #     resolve_name_resolver_url(), not the NAME_RESOLVER_URL fallback
+#   - arax_lite_models.install() replaces the generated models' hot methods (DEC-45)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import copy
 import sys
@@ -69,6 +70,8 @@ import gc
 import contextlib
 import functools
 import yaml
+
+from shepherd_utils import arax_lite_models
 
 from shepherd_utils.arax.ARAX_response import ARAXResponse
 from shepherd_utils.arax.actions_parser import ActionsParser
@@ -265,6 +268,10 @@ class response_locking(ARAXResponse):
     def __add_message(self, message, level, code=None):
         with self.lock:
             super()._add_message(message, level, code)
+
+# Shepherd: the generated models with less work per object (DEC-45)
+arax_lite_models.install()
+
 
 class ARAXQuery:
 
