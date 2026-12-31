@@ -59,15 +59,18 @@ It was compared by content on seven MVP2 queries, 500 answers each. Generated
 ids differ in all of them, because support graph ids hash the order of their
 edges.
 
-- Four queries: the same answers in the same places with the same evidence.
+- Six queries: the same answers in the same places with the same evidence.
 - `NCBIGene:2645`: four answers at the 500 cut-off are replaced by four others
   with exactly the same score. 500 answers share 218 distinct scores.
-- `NCBIGene:1956` and `NCBIGene:7124`: one answer lacks one supporting edge.
-  Gandalf leaves it out when it is asked for one hop on its own.
+
+That is with Gandalf v1.0.0 or later behind Retriever, both for the queries and
+for building the file. Before that, Gandalf dropped the edges it found through
+a subclass whenever a direct edge joined the same two nodes (fixed in
+ranking-agent/gandalf@92ee82b5d). The stand-in used for the measurements was
+v0.4.0, so there one answer each on `NCBIGene:1956` and `NCBIGene:7124` lacked
+one supporting edge. The comparison was repeated on that fix commit.
 
 Swapping answers whose scores are exactly equal was accepted on 2026-12-31.
-The missing supporting edge is a different kind of change, and is not covered
-by that decision.
 
 ## Shipping the TF file
 
