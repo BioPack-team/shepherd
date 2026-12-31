@@ -72,6 +72,39 @@ empty. A score missing from a row that has other entries would not be found
 (`test_a_score_missing_from_a_row_with_other_entries_is_not_found`); neither
 file has one.
 
+## Lookups and MVP1 (DEC-44 to DEC-47)
+
+Later changes for the queries that don't go through xCRG, measured on top of
+the garbage collector change, so "before" here is "after" in the second table
+below.
+
+| Change | Answer |
+|---|---|
+| The response is serialized once, not three times (DEC-44; MVP2 too) | Identical |
+| ARAX's generated models share one schema per class, and an edge's attributes stay dicts until they are read (DEC-45) | Identical |
+| One Node Normalizer cache per query, general concepts looked for once per node, two-node results ranked without networkx, no pruning in NGD's own Resultify run (DEC-46) | Identical |
+| The Node Normalizer isn't asked about knowledge-graph nodes (`query_nodes`, DEC-47) | Identical in every query measured |
+| Pool children load the Biolink model's qualifiers and toolkits before their first query, not during it: 2-3 s for an MVP2 query, under a second for the others | Identical |
+
+| Query | Results | Wall time: before | After | CPU time: before | After |
+|---|---:|---:|---:|---:|---:|
+| `lookup-small` | 359 | 2.3 s | 1.7 s | 0.8 s | 0.6 s |
+| `lookup-medium` | 500 | 4.0 s | 2.2 s | 2.4 s | 1.1 s |
+| `lookup-large` | 500 | 4.5 s | 3.3 s | 2.8 s | 2.2 s |
+| `mvp1-small` | 370 | 3.3 s | 2.5 s | 1.9 s | 1.3 s |
+| `mvp1-medium` | 459 | 5.0 s | 4.0 s | 3.7 s | 2.9 s |
+| `mvp1-large` | 495 | 7.1 s | 4.5 s | 5.6 s | 3.3 s |
+
+Six real queries, each run in a new process, two at a time on 4 CPUs, medians
+of 3, with Retriever's answers replayed after the time each took when it was
+recorded. "Before" had the Biolink model loaded in advance too, so the last row
+of the first table isn't counted. The Node Normalizer was a local stand-in that
+answers at once, so neither is most of what `query_nodes` saves: against the
+real one, that mode alone made queries 22-47% faster in an earlier test.
+
+All six answers were identical to those from before, down to the order of every
+list, apart from timestamps.
+
 ## All together
 
 Inferred MVP2 queries, before and after every change. The gene-pinned ones
