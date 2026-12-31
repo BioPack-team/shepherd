@@ -70,7 +70,7 @@ from shepherd_utils.ars.merge import (
     get_msg_stats,
     mergeMessages,
 )
-from shepherd_utils.ars.notify import notify_subscribers
+from shepherd_utils.ars.notify import component_counts, notify_subscribers
 from shepherd_utils.ars.premerge import (
     ScoreStatCalc,
     add_log_entry,
@@ -560,6 +560,7 @@ def merge_and_postprocess_in_child(
                 outcome["status"] = "E"
                 outcome["code"] = 422
             if blob is not None:
+                outcome["counts"] = component_counts(merged_dict)
                 outcome["durable_size"] = _write_durable(new_pk, blob, child_logger)
                 if hold:
                     _held_version = (str(new_pk), merged_dict)
@@ -940,6 +941,10 @@ async def merge_one(
         final_updates["result_count"] = result_count
     if outcome.get("result_stat") is not None:
         final_updates["result_stat"] = outcome["result_stat"]
+    if outcome.get("counts") is not None:
+        # before the version goes terminal: whoever sees that may complete the
+        # parent at once
+        await ars_db.save_merged_counts(new_pk, outcome["counts"], logger)
     await ars_db.update_message(new_pk, skip_coercion=False, **final_updates)
     durable_size = outcome.get("durable_size")
     if durable_size is None or not await ars_db.record_durable_copy(
