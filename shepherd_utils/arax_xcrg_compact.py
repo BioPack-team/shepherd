@@ -374,6 +374,14 @@ class _EdgeScores(dict):
         return score
 
 
+def rank_key(answer: _Answer) -> tuple:
+    """Best score first, equal scores by CURIE. The package leaves equal scores
+    in the order Retriever's answers brought them, so another way of asking
+    (the TF edge file) put them in other places. Rounded, because summing an
+    answer's edges in another order changes its score's last digits."""
+    return -round(answer.score, 6), answer.source, answer.target
+
+
 def _rank(ctx: Run_Context, answers: list[_Answer], edges: dict) -> list[_Answer]:
     """``rank_results`` with ``Custom_Ranker``."""
     answer_is_subject = ctx.get_answer_qid() == ctx.subject_qid
@@ -397,7 +405,7 @@ def _rank(ctx: Run_Context, answers: list[_Answer], edges: dict) -> list[_Answer
         if not answer.direct:
             total *= 0.5
         answer.score = total
-    ranked = sorted(by_curie.values(), key=lambda a: a.score, reverse=True)
+    ranked = sorted(by_curie.values(), key=rank_key)
     return ranked[: ctx.num_max_results]
 
 

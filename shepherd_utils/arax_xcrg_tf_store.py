@@ -43,7 +43,13 @@ from xcrg.models import DIRECTION_TEMPLATES, Direction
 from xcrg.queries import build_one_hop_query
 from xcrg.trapi import get_qualifier_value
 
+from shepherd_utils import arax_experiments
 from shepherd_utils import arax_xcrg_compact as compact
+from shepherd_utils.data_download import (
+    ARAX_XCRG_TF_EDGES,
+    arax_db_path,
+    arax_local_path,
+)
 
 HOPS = ("chem_tf", "tf_gene")
 DIRECTIONS = ("increased", "decreased")
@@ -318,6 +324,15 @@ def pinned_hop(query: dict) -> str | None:
     return hop if open_node.get("categories") == [CATEGORY[hop]] else None
 
 
+def file_path() -> str:
+    """The file queries read: the copy the worker made on its own disk
+    (``ensure_tf_edges``) when there is one, else the one in ``arax_dbs_dir``."""
+    if arax_experiments.TF_STORE:
+        return arax_experiments.TF_STORE
+    local = arax_local_path(ARAX_XCRG_TF_EDGES)
+    return local if os.path.exists(local) else arax_db_path(ARAX_XCRG_TF_EDGES)
+
+
 def _open(path: str, tf_ids) -> tuple[sqlite3.Connection, str]:
     """The file and the graph version it describes."""
     if not os.path.exists(path):
@@ -511,7 +526,7 @@ async def _answer(ctx, config, reporter, clock, con, built_for, hop, templates, 
         if not answer.direct:
             total *= 0.5
         answer.score = total
-    ranked = sorted(answers.values(), key=lambda a: a.score, reverse=True)
+    ranked = sorted(answers.values(), key=compact.rank_key)
     ranked = ranked[: ctx.num_max_results]
     clock("rank", started)
 

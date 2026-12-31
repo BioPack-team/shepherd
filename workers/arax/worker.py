@@ -64,6 +64,7 @@ from shepherd_utils.data_download import (
     ARAX_XCRG_TF_EDGES,
     arax_biolink_cache_path,
     arax_db_path,
+    copy_to_local_disk,
     ensure_arax_dbs,
     ensure_arax_pathfinder_dbs,
 )
@@ -1024,14 +1025,29 @@ def ensure_tf_edges(logger: logging.Logger) -> None:
     """Fetch xCRG's TF edge file when it is in use. MVP2 is slower without it,
     not wrong, so a release that doesn't have one doesn't stop the worker.
 
-    Then read it through once, which leaves it in the system's page cache. A
-    query reads it in scattered pieces: from a disk that had gone cold, the
-    first one waited over 4 s for 26 MB."""
+    Then copy it to the container's own disk, where the queries look first. A
+    query reads up to 29,000 scattered pieces of it, which took over two
+    minutes from a Windows drive mounted in WSL2, where nothing stays cached.
+    And read it through once, which leaves it in the system's page cache: from
+    a disk that had gone cold, the first query waited over 4 s for 26 MB."""
     if not arax_experiments.on("xcrg_tf_store") or arax_experiments.TF_STORE:
         return
     try:
         ensure_arax_dbs([ARAX_XCRG_TF_EDGES], logger)
-        with open(arax_db_path(ARAX_XCRG_TF_EDGES), "rb", buffering=0) as f:
+        path = arax_db_path(ARAX_XCRG_TF_EDGES)
+        try:
+            started = time.monotonic()
+            path = copy_to_local_disk(ARAX_XCRG_TF_EDGES)
+            logger.info(
+                f"xCRG's TF edge file is ready at {path} "
+                f"({time.monotonic() - started:.1f}s)"
+            )
+        except OSError as e:
+            logger.warning(
+                f"xCRG's TF edge file could not be copied to local disk, so "
+                f"queries read it from {path}: {e}"
+            )
+        with open(path, "rb", buffering=0) as f:
             while f.read(1 << 22):
                 pass
     except Exception as e:

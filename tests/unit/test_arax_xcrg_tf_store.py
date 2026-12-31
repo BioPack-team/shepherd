@@ -492,17 +492,76 @@ def test_the_worker_starts_without_the_file(mocker, monkeypatch):
     assert "404" in logger.warning.call_args.args[0]
 
 
-def test_the_worker_reads_the_file_through_at_startup(mocker, monkeypatch, tmp_path):
-    from shepherd_utils import arax_experiments
-    from workers.arax import worker
+@pytest.fixture
+def shared_file(monkeypatch, tmp_path):
+    """A file in arax_dbs_dir, and an empty local disk."""
+    from shepherd_utils import arax_experiments, data_download
 
-    path = tmp_path / "tf.sqlite"
-    path.write_bytes(b"x" * ((1 << 22) + 5))
-    mocker.patch.object(worker, "ensure_arax_dbs")
-    where = mocker.patch.object(worker, "arax_db_path", return_value=str(path))
+    monkeypatch.setattr(settings, "arax_dbs_dir", str(tmp_path / "shared"))
+    monkeypatch.setattr(
+        data_download.tempfile, "gettempdir", lambda: str(tmp_path / "local")
+    )
     monkeypatch.setattr(arax_experiments, "TF_STORE", "")
     monkeypatch.setattr(arax_experiments, "_enabled", frozenset({"xcrg_tf_store"}))
+    path = data_download.arax_db_path(data_download.ARAX_XCRG_TF_EDGES)
+    os.makedirs(os.path.dirname(path))
+    with open(path, "wb") as f:
+        f.write(b"x" * ((1 << 22) + 5))
+    return path
+
+
+def test_the_worker_copies_the_file_to_its_own_disk(mocker, shared_file, tmp_path):
+    from workers.arax import worker
+
+    mocker.patch.object(worker, "ensure_arax_dbs")
+    logger = mocker.Mock()
+    assert arax_xcrg_tf_store.file_path() == shared_file
+    worker.ensure_tf_edges(logger)
+    logger.warning.assert_not_called()
+    local = arax_xcrg_tf_store.file_path()
+    assert local.startswith(str(tmp_path / "local"))
+    assert os.listdir(os.path.dirname(local)) == [os.path.basename(local)]
+    assert os.path.getsize(local) == os.path.getsize(shared_file)
+
+    # A restart keeps it, and a new release's file replaces it
+    made = os.stat(local).st_ino
+    worker.ensure_tf_edges(logger)
+    assert os.stat(local).st_ino == made
+    with open(shared_file, "wb") as f:
+        f.write(b"new")
+    worker.ensure_tf_edges(logger)
+    with open(local, "rb") as f:
+        assert f.read() == b"new"
+
+
+def test_without_a_copy_queries_read_the_shared_file(mocker, shared_file):
+    from shepherd_utils import data_download
+    from workers.arax import worker
+
+    mocker.patch.object(worker, "ensure_arax_dbs")
     logger = mocker.Mock()
     worker.ensure_tf_edges(logger)
-    where.assert_called_once()
-    logger.warning.assert_not_called()
+    with open(shared_file, "wb") as f:
+        f.write(b"new")  # so the copy is outdated
+    mocker.patch.object(data_download.shutil, "copy2", side_effect=OSError("disk full"))
+    worker.ensure_tf_edges(logger)
+    assert "disk full" in logger.warning.call_args.args[0]
+    assert arax_xcrg_tf_store.file_path() == shared_file
+
+
+def test_equal_scores_are_ordered_by_curie():
+    """However the answers were found, and whatever order their edges were
+    summed in."""
+    answers = []
+    for curie, score in (
+        ("C:2", 0.1 + 0.2 + 0.3),
+        ("C:1", 0.3 + 0.2 + 0.1),
+        ("C:3", 9),
+    ):
+        answer = arax_xcrg_compact._Answer(curie, GENE)
+        answer.score = score
+        answers.append(answer)
+    assert answers[0].score != answers[1].score
+    for order in (answers, answers[::-1]):
+        ranked = sorted(order, key=arax_xcrg_compact.rank_key)
+        assert [a.source for a in ranked] == ["C:3", "C:1", "C:2"]

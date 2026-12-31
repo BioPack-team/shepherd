@@ -74,6 +74,11 @@ v0.4.0, so there one answer each on `NCBIGene:1956` and `NCBIGene:7124` lacked
 one supporting edge. The comparison was repeated on that fix commit.
 
 Swapping answers whose scores are exactly equal was accepted on 2026-12-31.
+Since then `xcrg_compact` and `xcrg_tf_store` both order equal scores by CURIE,
+so the file no longer changes an answer: with and without it, all seven queries
+gave the same list, order and scores. Against the package, which leaves equal
+scores in the order Retriever's answers brought them, `NCBIGene:2645` has other
+tied answers in 39 places and the other six queries are unchanged.
 
 ## On a second machine and another Retriever
 
@@ -104,14 +109,19 @@ the same 491 answers came back, 79 of them, all ties, in other places.
 
 What is left of MVP1 and lookups is mostly waiting. NGD's Node Normalizer
 requests alone took 0.4-3.0 s, 30-55% of each query with everything on.
+`ARAX_NODE_NORMALIZATION=query_nodes` (DEC-34) skips them. On the same machine,
+with the other switches off, it took 22-47% off the six MVP1 and lookup queries
+(1.7-6.6 s to 1.4-3.8 s) with identical answers.
 
 ## Shipping the TF file
 
 The file is one of ARAX's release files, `xcrg_tf_edges_v1.0_<tier>.sqlite` in
 `ARAX_DBS_DIR`. The `arax` worker fetches it at startup from
 `ARAX_DBS_BASE_URL` (or `ARAX_XCRG_TF_EDGES_URL`) when `xcrg_tf_store` is on.
-It is about 220 MB, and the worker reads it through once at startup so that the
-first MVP2 query doesn't wait for a cold disk. Build it against the Retriever that serves the release's
+It is about 220 MB. At startup the worker copies it to the container's own disk
+and reads it through once, because queries read it in thousands of small
+pieces: that is slow over a network drive, and on a disk that has gone cold. If
+copying fails, queries read the file in `ARAX_DBS_DIR`. Build it against the Retriever that serves the release's
 graph:
 
 ```
@@ -199,7 +209,8 @@ a short time after the graph is replaced it can name the old one.
 over 9p, where the TF file is slower than asking Retriever: 5,000 of its edges
 took 18-26 s to read, against 0.03 s, nothing stayed cached, and an MVP2 query
 reads up to about 29,000. Keep the checkout, or at least the data, on a Linux
-filesystem. For the benchmark, a Docker volume does:
+filesystem. (The worker's copy of the TF file covers that file only, and the
+benchmark doesn't start the worker.) For the benchmark, a Docker volume does:
 
 ```
 docker compose run --rm --user root -v .:/repo -v arax_fast:/fast arax sh -c "cp -r /repo/arax_dbs /repo/arax_pathfinder_dbs /fast/ && chmod -R 777 /fast"

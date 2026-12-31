@@ -48,10 +48,9 @@ def machine() -> None:
     took = time.perf_counter() - started
     line("JSON parse", f"{took:.2f} s   (reference {REFERENCE['json']} s)")
 
-    from shepherd_utils import arax_experiments
-    from shepherd_utils.data_download import ARAX_XCRG_TF_EDGES, arax_db_path
+    from shepherd_utils.arax_xcrg_tf_store import file_path
 
-    path = arax_experiments.TF_STORE or arax_db_path(ARAX_XCRG_TF_EDGES)
+    path = file_path()
     if not os.path.exists(path):
         line("TF edge file", f"none at {path}")
         return

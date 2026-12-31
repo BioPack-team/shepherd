@@ -44,7 +44,6 @@ from datetime import timedelta
 import requests
 import xcrg
 from shepherd_utils import arax_experiments, arax_raw_message, arax_xcrg_compact, arax_xcrg_patches, arax_xcrg_tf_store
-from shepherd_utils.data_download import ARAX_XCRG_TF_EDGES, arax_db_path
 from shepherd_utils.config import settings
 from shepherd_utils.arax.RTXConfiguration import RTXConfiguration
 from pathfinder.Pathfinder import Pathfinder
@@ -598,7 +597,7 @@ class ARAXConnect:
                 query,
                 config,
                 ARAX_XCRG_Reporter(self.response),
-                arax_experiments.TF_STORE or arax_db_path(ARAX_XCRG_TF_EDGES),
+                arax_xcrg_tf_store.file_path(),
             ) if with_tf_file else None
             if xcrg_response is not None:
                 pass
