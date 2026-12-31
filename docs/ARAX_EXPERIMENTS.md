@@ -50,6 +50,8 @@ edges.
   Gandalf leaves it out when it is asked for one hop on its own.
 
 Swapping answers whose scores are exactly equal was accepted on 2026-12-31.
+The missing supporting edge is a different kind of change, and is not covered
+by that decision.
 
 ## Shipping the TF file
 
@@ -80,7 +82,8 @@ If anything differs, or the file is missing or unreadable, the query makes all
 of its lookups as if there were no file, and a warning says why. That process
 then leaves the file alone for 10 minutes, so the check doesn't cost each query
 three lookups. So a graph update without a new file makes MVP2 slower, not
-wrong. The tier in the file's name is not part of the check: Retriever's
+wrong. On seven queries a file from another graph gave answers identical to
+having no file, and the query that found out took about a second longer. The tier in the file's name is not part of the check: Retriever's
 version and ARAX's tier are set separately.
 
 One gap is Retriever's: it reports the version from metadata it caches, so for
