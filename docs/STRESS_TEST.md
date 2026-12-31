@@ -1,0 +1,56 @@
+# Throwaway branch: everything at once, for a local stress test
+
+Not for merging. It is the ARAX experiments branch
+(`claude/vibrant-mayer-8qctiy`, which contains #287) with the pathfinder's
+search graph and entry worker (#299) and BTE's template changes (#293) merged
+in. Everything is on by default in `compose.yml`; its comments that say
+THROWAWAY BRANCH mark what differs from the pull requests:
+
+- `arax_lookup` runs ARAX in Shepherd, with all 12 switches, the Node
+  Normalizer in `query_nodes` mode, and ARAX's own cache off, so that a repeated
+  query is worked out again. `ARAX_KP_CACHE_ENABLED=true` in `.env` turns the
+  cache back on, as production has it.
+- ARAX's data and the pathfinder's search graph come from the Docker volume
+  `arax_fast`, not from the checkout. The volume has to exist.
+
+## Set up
+
+1. The volume. Skip this if `arax_fast` already holds `arax_dbs` (with the TF
+   edge file, see `docs/ARAX_EXPERIMENTS.md`) and `arax_pathfinder_dbs`.
+
+   ```
+   docker volume create arax_fast
+   docker compose run --rm --no-deps --user root -v .:/repo arax_lookup sh -c "cp -r /repo/arax_dbs /repo/arax_pathfinder_dbs /fast/ && chmod -R 777 /fast"
+   ```
+
+2. The pathfinder's search graph (built as the README says):
+
+   ```
+   docker compose run --rm --no-deps --user root -v .:/repo arax_lookup sh -c "cp -r /repo/arax_pathfinder_search_graph /fast/ && chmod -R 777 /fast"
+   ```
+
+3. Start, and check that everything is really in use:
+
+   ```
+   docker compose up -d --build
+   python scripts/stress_preflight.py
+   ```
+
+4. One query of each kind:
+
+   ```
+   python scripts/run_query.py arax-local -t mvp2-increased -c NCBIGene:7124
+   python scripts/run_query.py arax-local -t mvp1 -c MONDO:0005148
+   python scripts/run_query.py arax-local -t pathfinder -c "CHEBI:45783~MONDO:0004979"
+   python scripts/run_query.py bte-local -t mvp2-increased -c NCBIGene:7157
+   ```
+
+## During the test
+
+```
+docker stats
+docker compose logs --since 10m arax_lookup arax_pathfinder bte_lookup | grep -i "not used\|release\|too large\|timed out\|error"
+```
+
+`arax_lookup` answers 4 queries at a time (its 4 CPUs) and `arax_pathfinder` 6.
+More than that wait in the queue.

@@ -697,10 +697,19 @@ services:
       # so the shared 300 s default would kill slow multi-hop queries.
       POOL_TASK_TIMEOUT_SEC: "900"
       # Node Normalizer calls: on / off / compare / query_nodes (DEC-34, docs/ARAX_PARITY_RUN.md)
-      ARAX_NODE_NORMALIZATION: "on"
+      # THROWAWAY BRANCH: query_nodes, not on
+      ARAX_NODE_NORMALIZATION: ${ARAX_NODE_NORMALIZATION:-query_nodes}
+      # THROWAWAY BRANCH: ARAX runs in this worker, not at arax_url
+      ARAX_INTERNAL_DEFAULT: "true"
+      # THROWAWAY BRANCH: off, so that a repeated query is worked out again. A
+      # load test that repeats queries would otherwise measure Redis.
+      ARAX_KP_CACHE_ENABLED: ${ARAX_KP_CACHE_ENABLED:-false}
+      ARAX_DBS_DIR: /fast/arax_dbs
+      ARAX_PATHFINDER_DBS_DIR: /fast/arax_pathfinder_dbs
       # Speedups to switch on (docs/ARAX_EXPERIMENTS.md). Read from the
       # environment, not the mounted .env, so it is passed on from there here.
-      ARAX_EXPERIMENTS: ${ARAX_EXPERIMENTS:-}
+      # THROWAWAY BRANCH: all of them, unless .env names others (none: ARAX_EXPERIMENTS=)
+      ARAX_EXPERIMENTS: ${ARAX_EXPERIMENTS-xcrg_tf_store,xcrg_compact,xcrg_parallel,raw_message,fast_save,lite_models,lazy_attributes,shared_normalizer,filter_once,fast_ranker,fast_ngd,fast_pairs}
     platform: linux/amd64
     build:
       context: .
@@ -721,13 +730,15 @@ services:
       # pathfinder's two sqlite dbs (NGD, the tier0 overlay used by FET) into
       # the shared arax_pathfinder_dbs, and curie_to_pmids, ExplainableDTD, FDA
       # drugs and COHD into arax_dbs.
-      - ./arax_pathfinder_dbs:/app/arax_pathfinder_dbs
-      - ./arax_dbs:/app/arax_dbs
+      # THROWAWAY BRANCH: from a volume (docs/STRESS_TEST.md)
+      - arax_fast:/fast
   arax_pathfinder:
     container_name: arax_pathfinder
     init: true
     environment:
       <<: *postgres_budget
+      ARAX_PATHFINDER_DBS_DIR: /fast/arax_pathfinder_dbs
+      ARAX_PATHFINDER_SEARCH_GRAPH_DIR: /fast/arax_pathfinder_search_graph
     # For searching a search graph (see the volumes below): 6 queries at a time
     # use about 2 CPUs and 1.5 GB. Without one, a query takes far more of both:
     # raise these to 6 and 22g.
@@ -756,11 +767,11 @@ services:
       # Deploying elsewhere? ARAX_PATHFINDER_DBS_DIR must point at the mount --
       # it defaults to a path relative to /app, and a mismatch silently
       # re-downloads everything instead of using the mounted copies.
-      - ./arax_pathfinder_dbs:/app/arax_pathfinder_dbs
       # Optional, and much faster: every edge scored beforehand, by
       # scripts/build_arax_pathfinder_graph.py (see the README). Empty, the
       # worker scores each query's edges as it runs.
-      - ./arax_pathfinder_search_graph:/app/arax_pathfinder_search_graph
+      # THROWAWAY BRANCH: from a volume (docs/STRESS_TEST.md)
+      - arax_fast:/fast
 
   arax_rank:
     container_name: arax_rank
@@ -989,6 +1000,11 @@ services:
       - ./.env:/app/.env
 
 volumes:
+  # THROWAWAY BRANCH: ARAX's data, on a disk with fast random reads. It is made
+  # and filled by hand (docs/STRESS_TEST.md), so compose never removes it.
+  arax_fast:
+    name: arax_fast
+    external: true
   db_data:
   broker_data:
   broker_insight_data:
