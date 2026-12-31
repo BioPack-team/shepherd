@@ -246,13 +246,61 @@ async def mark_task_as_complete(
             )
 
 
+# How much longer than its lease a lock's key lives. Redis at its ``maxmemory``
+# evicts the keys closest to expiry first (volatile-ttl), whichever database they
+# are in, and a key that expires with a 45s lease is among the first to go: its
+# holder worked on while another worker took the lock. With this on top, every
+# payload is closer to expiry than any lock. The lease is read off the time left:
+# a lock nobody refreshed has no more than this, and may be taken over.
+LOCK_GRACE_MS = 7 * 24 * 3600 * 1000
+
+# Take over a lock whose lease is over (or that is gone after all).
+TAKEOVER_SCRIPT = """
+local left = redis.call("pttl", KEYS[1])
+if left == -1 or left > tonumber(ARGV[3]) then
+    return 0
+end
+redis.call("set", KEYS[1], ARGV[1], "PX", ARGV[2])
+return 1
+"""
+
+
+def _in_lease(left_ms: int) -> bool:
+    """Whether a lock with this much time left (``PTTL``) is held. A key that
+    never expires (-1) is; a missing one (-2) is not."""
+    return left_ms == -1 or left_ms > LOCK_GRACE_MS
+
+
+async def _take_lock(key: str, owner: str, lease_ms: int) -> bool:
+    """One attempt at a lock. Raises on a Redis error."""
+    expiry_ms = lease_ms + LOCK_GRACE_MS
+    if await lock_client.set(key, owner, px=expiry_ms, nx=True):
+        return True
+    if _in_lease(await lock_client.pttl(key)):
+        return False
+    takeover = lock_client.register_script(TAKEOVER_SCRIPT)
+    return bool(await takeover(keys=[key], args=[owner, expiry_ms, LOCK_GRACE_MS]))
+
+
+async def is_locked(key: str) -> bool:
+    """Whether somebody holds a lock and still refreshes it. Raises on a Redis
+    error."""
+    return _in_lease(await lock_client.pttl(key))
+
+
+async def holds_lock(key: str, owner: str) -> bool:
+    """Whether ``owner`` still has the lock: nobody took it over, even if its
+    lease ran out. Raises on a Redis error."""
+    return await lock_client.get(key) == owner
+
+
 async def try_lock(
     response_id: str,
     consumer_id: str,
     logger: logging.Logger,
     ttl_sec: int = 45,
 ) -> bool:
-    """Non-blocking lock attempt: a single ``SET NX EX``.
+    """Non-blocking lock attempt, held for ``ttl_sec`` unless refreshed.
 
     Unlike ``acquire_lock`` this never waits for a held lock to be released. The
     merge_message worker uses it so that a worker which loses the race for a
@@ -260,8 +308,7 @@ async def try_lock(
     the worker that holds the lock drains the whole query anyway.
     """
     try:
-        acquired = await lock_client.set(response_id, consumer_id, ex=ttl_sec, nx=True)
-        return bool(acquired)
+        return await _take_lock(response_id, consumer_id, ttl_sec * 1000)
     except Exception as e:
         logger.error(f"Failed to attempt lock: {e}")
         return False
@@ -279,8 +326,7 @@ async def acquire_lock(
         pubsub = lock_client.pubsub()
         await pubsub.subscribe(response_id)
         for i in range(12):
-            acquired = await lock_client.set(response_id, consumer_id, ex=45, nx=True)
-            if acquired:
+            if await _take_lock(response_id, consumer_id, 45_000):
                 got_lock = True
                 break
             try:
@@ -339,15 +385,17 @@ async def refresh_lock(
     ttl_ms: int,
     logger: logging.Logger,
 ) -> bool:
-    """Extend our own lock's TTL (compare-and-PEXPIRE).
+    """Extend our own lock to ``ttl_ms`` from now (compare-and-PEXPIRE).
 
-    Only refreshes if we still hold the lock, so a lock that already expired and
-    was re-acquired by someone else is never clobbered. Used by the merge worker
+    Only refreshes if we still hold the lock, so a lock that already lapsed and
+    was taken by someone else is never clobbered. Used by the merge worker
     to keep a long drain from letting the lock lapse mid-merge.
     """
     try:
         refresh_script = lock_client.register_script(REFRESH_SCRIPT)
-        result = await refresh_script(keys=[response_id], args=[consumer_id, ttl_ms])
+        result = await refresh_script(
+            keys=[response_id], args=[consumer_id, ttl_ms + LOCK_GRACE_MS]
+        )
         return bool(result)
     except Exception as e:
         logger.error(f"Failed to refresh lock: {e}")

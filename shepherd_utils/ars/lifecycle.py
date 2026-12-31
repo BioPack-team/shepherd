@@ -6,6 +6,7 @@ message into a terminal status. Evaluates the ported counting rules and
 applies the transitions, notifications, and empty-merge synthesis.
 """
 
+import asyncio
 import copy
 import logging
 from typing import Any, Dict
@@ -18,6 +19,7 @@ from shepherd_utils.trapi import finalize_response
 from . import aras
 from . import cache
 from . import db as ars_db
+from . import payload_store
 from .completion import evaluate_completion
 from .notify import merged_counts, notify_subscribers
 
@@ -67,11 +69,21 @@ async def discard_merged_version(merged_pk, task_logger: logging.Logger) -> None
     try:
         await ars_db.delete_message(merged_pk)
     except Exception as e:
+        # so its payload stays too: Postgres also refuses when the parent has
+        # come to point at the version after all
         task_logger.warning(f"Could not delete orphan merge {merged_pk}: {e}")
+        return
     try:
         await shepherd_db.data_db_client.delete(str(merged_pk))
     except Exception:
         pass
+    if ars_db.lean():
+        # the fold's pool child may have written it a durable copy, which
+        # retention finds by its row
+        try:
+            await asyncio.to_thread(payload_store.delete, merged_pk)
+        except Exception as e:
+            task_logger.warning(f"Could not delete the copy of {merged_pk}: {e}")
 
 
 async def fail_parent(parent_pk, task_logger: logging.Logger) -> bool:
