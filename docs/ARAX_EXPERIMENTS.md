@@ -30,7 +30,7 @@ becomes the default, its tests have to replace the new function.
 
 | Switch | What it does | Answer | Long-term home |
 |---|---|---|---|
-| `xcrg_compact` | xCRG on plain dicts instead of pydantic objects (`shepherd_utils/arax_xcrg_compact.py`) | Identical | `catrax-xcrg` |
+| `xcrg_compact` | xCRG on plain dicts instead of pydantic objects (`shepherd_utils/arax_xcrg_compact.py`) | Identical, but equal scores are ordered by CURIE | `catrax-xcrg` |
 | `xcrg_parallel` | With `xcrg_compact`: all 7 of xCRG's lookups at once, not 1, then 3, then 3. Retriever can take it (2026-12-31) | Identical | `catrax-xcrg` |
 | `xcrg_tf_store` | xCRG with its fixed TF edges on disk (`shepherd_utils/arax_xcrg_tf_store.py`) | Not always identical: see below | A file shipped with each ARAX release (decided 2026-12-31) |
 | `raw_message` | xCRG's finished answer is not converted to ARAX objects and back | Identical | ARAX port |
