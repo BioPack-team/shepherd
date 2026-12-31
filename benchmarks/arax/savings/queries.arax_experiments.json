@@ -1,0 +1,8 @@
+{
+  "mvp2-increased": {"small": "NCBIGene:2645", "medium": "NCBIGene:1956", "large": "NCBIGene:7124"},
+  "mvp2-decreased": {"large": "NCBIGene:5468"},
+  "mvp2-chem-increased": {"small": "CHEBI:45783", "large": "CHEBI:27881"},
+  "mvp2-chem-decreased": {"medium": "CHEBI:41774"},
+  "lookup": {"small": "MONDO:0011849", "medium": "MONDO:0004979", "large": "MONDO:0005148"},
+  "mvp1": {"small": "MONDO:0011849", "medium": "MONDO:0004979", "large": "MONDO:0005148"}
+}
