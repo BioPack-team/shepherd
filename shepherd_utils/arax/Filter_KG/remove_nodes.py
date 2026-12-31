@@ -6,6 +6,7 @@
 #   - from upstream trapi2.0 (56da024c, #2909): _is_general_concept matches typed
 #     biolink:xref / equivalent_identifiers / same_as / synonym attributes and generic
 #     biolink:Attribute ones named xref / equivalent_identifiers / same_as / synonym
+#   - remove_general_concept_nodes checks each node once, not once per edge (DEC-46)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 # ruff: noqa: E402
 """
@@ -333,20 +334,23 @@ class RemoveNodes:
             ]
             node_to_remove = set()
             edges_to_remove = []
+            is_general: dict[str, bool] = {}  # Shepherd: asked once per node, not per edge
             for key, edge in self.message.knowledge_graph.edges.items():
                 if {edge.subject, edge.object}.intersection(node_to_remove):
                     edges_to_remove.append(key)
                     continue
-                subject_node = self.message.knowledge_graph.nodes[edge.subject].to_dict()
-                object_node = self.message.knowledge_graph.nodes[edge.object].to_dict()
+                for node_key in (edge.subject, edge.object):
+                    if node_key not in is_general:
+                        is_general[node_key] = self._is_general_concept(
+                            self.message.knowledge_graph.nodes[node_key].to_dict())
 
-                if self._is_general_concept(subject_node):
+                if is_general[edge.subject]:
                     # self.response.debug(f"Removing general concept (subject node): {subject_node['name']}")
                     node_to_remove.add(edge.subject)
                     edges_to_remove.append(key)
                     continue
 
-                if self._is_general_concept(object_node):
+                if is_general[edge.object]:
                     # self.response.debug(f"Removing general concept (object node): {object_node['name']}")
                     node_to_remove.add(edge.object)
                     edges_to_remove.append(key)
