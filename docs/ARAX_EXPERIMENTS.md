@@ -142,7 +142,13 @@ a short time after the graph is replaced it can name the old one.
    docker compose logs arax | grep "TF edge file"
    ```
 
-   No line from the second command means that the file was accepted.
+   A line from the second command says why the file was not used. No line is
+   not proof that it was: the switches could be off, or the query could have
+   gone to the remote ARAX. This says which:
+
+   ```
+   docker compose exec arax python -c "from shepherd_utils.config import settings; from shepherd_utils import arax_experiments as e; print('in-process:', settings.arax_internal_default, 'switches:', sorted(e._enabled))"
+   ```
 
 5. Measure against the same code with the switches off, with the queries used
    for the report:
@@ -158,6 +164,20 @@ a short time after the graph is replaced it can name the old one.
    first make `savings_results` a directory that the container's user can write
    to (`mkdir -p savings_results && chmod 777 savings_results`). An interrupted
    run continues where it stopped when it is started again.
+
+**On Docker Desktop for Windows**, a checkout on the Windows drive is mounted
+over 9p, where the TF file is slower than asking Retriever: 5,000 of its edges
+took 18-26 s to read, against 0.03 s, nothing stayed cached, and an MVP2 query
+reads up to about 29,000. Keep the checkout, or at least the data, on a Linux
+filesystem. For the benchmark, a Docker volume does:
+
+```
+docker compose run --rm --user root -v .:/repo -v arax_fast:/fast arax sh -c "cp -r /repo/arax_dbs /repo/arax_pathfinder_dbs /fast/ && chmod -R 777 /fast"
+```
+
+and add `-v arax_fast:/fast -e ARAX_DBS_DIR=/fast/arax_dbs -e
+ARAX_PATHFINDER_DBS_DIR=/fast/arax_pathfinder_dbs` to its commands.
+`benchmarks/arax/savings/where.py` checks how fast the file reads.
 
 To go back, empty `ARAX_EXPERIMENTS` and run `docker compose up -d arax`.
 
