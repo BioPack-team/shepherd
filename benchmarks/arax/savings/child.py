@@ -321,8 +321,9 @@ def main() -> None:
     # The stored response, compared as it would be read back
     serialized = decompress_frame(blob).decode() if blob else ""
     answer = json.loads(serialized) if serialized else {}
+    from shepherd_utils import arax_xcrg_tf_store
+
     if arax_experiments.on("xcrg_compact"):
-        from shepherd_utils import arax_xcrg_tf_store
         from shepherd_utils.arax_xcrg_compact import timings
     else:
         timings = {}
