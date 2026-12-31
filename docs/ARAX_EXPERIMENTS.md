@@ -75,6 +75,36 @@ one supporting edge. The comparison was repeated on that fix commit.
 
 Swapping answers whose scores are exactly equal was accepted on 2026-12-31.
 
+## On a second machine, with the current graph
+
+The same 13 queries were run on 2026-12-31 by the project's maintainer, against
+their own Retriever and a TF file built from it, in the `arax` image (Docker on
+WSL2, 14 CPUs, data in a Docker volume). Medians of 3 runs; Retriever's own
+recorded waits, Node Normalizer live.
+
+| Query | Off, wall (s) | On, wall (s) | Off, CPU (s) | On, CPU (s) | Off, peak (MB) | On, peak (MB) |
+|---|---|---|---|---|---|---|
+| MVP2 `NCBIGene:7124` increased | 16.3 | 2.5 | 14.2 | 2.1 | 2,441 | 703 |
+| MVP2 `NCBIGene:5468` decreased | 12.4 | 1.8 | 10.9 | 1.6 | 2,000 | 660 |
+| MVP2 `NCBIGene:1956` increased | 10.4 | 1.4 | 9.2 | 1.2 | 1,882 | 564 |
+| MVP2 `CHEBI:41774` decreased | 8.5 | 1.6 | 6.6 | 1.3 | 1,229 | 575 |
+| MVP2 `CHEBI:27881` increased | 7.7 | 1.5 | 6.6 | 1.2 | 1,281 | 567 |
+| MVP2 `CHEBI:45783` increased | 4.7 | 0.8 | 3.7 | 0.7 | 907 | 440 |
+| MVP2 `NCBIGene:2645` increased | 2.7 | 0.5 | 2.5 | 0.4 | 845 | 331 |
+| MVP1 `MONDO:0005148` | 6.1 | 4.8 | 2.6 | 1.5 | 743 | 699 |
+| MVP1 `MONDO:0004979` | 3.9 | 3.4 | 1.8 | 1.1 | 624 | 590 |
+| MVP1 `MONDO:0011849` | 1.7 | 1.3 | 0.7 | 0.5 | 507 | 466 |
+| Lookup `MONDO:0005148` | 6.4 | 5.3 | 2.6 | 1.5 | 741 | 701 |
+| Lookup `MONDO:0004979` | 4.8 | 3.3 | 1.7 | 1.0 | 631 | 596 |
+| Lookup `MONDO:0011849` | 2.1 | 1.4 | 0.7 | 0.4 | 504 | 464 |
+
+The TF file was used in every MVP2 run. MVP1 and lookup answers were identical.
+Six MVP2 queries gave the same results, scores and graph; on `NCBIGene:2645`
+the same 491 answers came back, 79 of them, all ties, in other places.
+
+What is left of MVP1 and lookups is mostly waiting. NGD's Node Normalizer
+requests alone took 0.4-3.0 s, 30-55% of each query with everything on.
+
 ## Shipping the TF file
 
 The file is one of ARAX's release files, `xcrg_tf_edges_v1.0_<tier>.sqlite` in
