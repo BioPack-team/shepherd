@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+import shepherd_utils.ars.db as ars_db
 from shepherd_utils.ars.notify import build_notification
 from shepherd_utils.ars import lifecycle
 
@@ -265,6 +266,22 @@ async def test_last_merged_completed_carries_the_merged_versions_counts(
     assert "results_stat" not in first_fields
 
 
+async def test_counts_the_merge_kept_spare_decoding_the_merged_version(
+    orchestration, redis_mock
+):
+    counts = {"results_count": 4, "aux_graph_count": 1}
+    await ars_db.save_merged_counts("m1", counts, LOGGER)
+    orchestration["get_children"].return_value = [
+        _child("D", "ara-aragorn", result_count=5),
+        _child("D", "ars-ars-agent", result_count=5),
+    ]
+    await lifecycle.check_parent_completion(orchestration["parent_pk"], LOGGER)
+    first_fields = orchestration["notify"].await_args_list[0].args[1]
+    assert {k: first_fields[k] for k in counts} == counts
+    loaded = [str(c.args[0]) for c in orchestration["load_message_data"].mock_calls]
+    assert "m1" not in loaded
+
+
 async def test_last_merged_completed_counts_absent_components_as_zero(
     orchestration,
 ):
@@ -435,7 +452,6 @@ async def test_parent_error_unsubscribes(orchestration):
 # ---------------------------------------------------------------------------
 
 import json as _json  # noqa: E402
-
 from shepherd_utils.ars import notify as notify_mod  # noqa: E402
 
 

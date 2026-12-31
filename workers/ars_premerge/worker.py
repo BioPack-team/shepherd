@@ -843,19 +843,27 @@ async def ars_premerge(task, logger: logging.Logger):
 
 async def process_task(task, parent_ctx, logger: logging.Logger, limiter):
     with tracer.start_as_current_span(STREAM, context=parent_ctx):
+        abandoned = False
         try:
             await ars_premerge(task, logger)
+        except asyncio.CancelledError:
+            # The worker is going down mid-task. Leave the message pending: a
+            # peer reclaims and reruns it once this consumer's heartbeat stops.
+            abandoned = True
+            logger.warning(f"Task {task[0]} was cancelled; leaving it for a peer")
+            raise
         except Exception as e:
             logger.error(f"Task {task[0]} failed: {e}", exc_info=True)
         finally:
             try:
-                await mark_task_as_complete(
-                    STREAM,
-                    GROUP,
-                    task[0],
-                    logger,
-                    started_at=task[1].get("_started_at", ""),
-                )
+                if not abandoned:
+                    await mark_task_as_complete(
+                        STREAM,
+                        GROUP,
+                        task[0],
+                        logger,
+                        started_at=task[1].get("_started_at", ""),
+                    )
             except Exception as e:
                 logger.error(f"Task {task[0]}: failed to ack: {e}")
             await save_logs(task[1].get("parent_pk", "ars"), logger)

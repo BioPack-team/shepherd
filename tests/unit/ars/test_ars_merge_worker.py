@@ -254,7 +254,7 @@ async def test_first_merge(env, redis_mock, caplog):
     # child's stage logs replayed into the query's logger
     assert await ars_db.get_ready_children(env["parent_pk"], LOGGER) == []
     env["remove_lock"].assert_awaited_once()
-    assert env["remove_lock"].await_args.args[0] == merge_worker._lock_key(
+    assert env["remove_lock"].await_args.args[0] == ars_db.merge_lock_key(
         env["parent_pk"]
     )
     assert "child says hi" in caplog.text
@@ -339,7 +339,7 @@ async def test_lock_busy_acks_without_reenqueue(env, redis_mock):
     the index and the holder drains it. No re-enqueue, no wait."""
     await _ready(env, env["child_pk"])
     assert await broker_mod.try_lock(
-        merge_worker._lock_key(env["parent_pk"]), "other-worker", LOGGER
+        ars_db.merge_lock_key(env["parent_pk"]), "other-worker", LOGGER
     )
     await merge_worker.ars_merge(_task(env), LOGGER)
     env["create_message"].assert_not_awaited()
