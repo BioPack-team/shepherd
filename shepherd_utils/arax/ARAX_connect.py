@@ -18,7 +18,8 @@
 #     message may hold the empty auxiliary_graphs 2.0 forbids, which the package rejects
 #   - before xcrg.run_query, shepherd_utils.arax_xcrg_patches.install() replaces the package's hot functions
 #     with faster ones (DEC-37). An inferred query doesn't go through xcrg.run_query: Shepherd's own
-#     implementation of it runs (arax_xcrg_compact, DEC-42)
+#     implementation of it runs (arax_xcrg_compact, DEC-42), with the TF edge file when there is one for
+#     Retriever's graph (arax_xcrg_tf_store, DEC-43)
 #   - TRAPI 2.0: convert_to_trapi builds one NodeBinding per qnode and one PathBinding per path (ids) in a plain
 #     Analysis (no PathfinderAnalysis), and AuxiliaryGraph(edges) without attributes; an aux graph without edges is
 #     left out, with its path-binding ids and any analysis/result left empty. The cached-result path no longer
@@ -44,7 +45,7 @@ from datetime import timedelta
 
 import requests
 import xcrg
-from shepherd_utils import arax_raw_message, arax_xcrg_compact, arax_xcrg_patches
+from shepherd_utils import arax_raw_message, arax_xcrg_compact, arax_xcrg_patches, arax_xcrg_tf_store
 from shepherd_utils.config import settings
 from shepherd_utils.arax.RTXConfiguration import RTXConfiguration
 from pathfinder.Pathfinder import Pathfinder
@@ -595,9 +596,11 @@ class ARAXConnect:
         start = time.time()
         try:
             reporter = ARAX_XCRG_Reporter(self.response)
-            if arax_xcrg_compact.supports(query):
+            # Shepherd: None when the TF edge file can't answer this query
+            xcrg_response = arax_xcrg_tf_store.try_query(query, config, reporter, arax_xcrg_tf_store.file_path())
+            if xcrg_response is None and arax_xcrg_compact.supports(query):
                 xcrg_response = arax_xcrg_compact.run_query(query, config, reporter)
-            else:
+            elif xcrg_response is None:
                 xcrg_response = xcrg.run_query(query=query, config=config, reporter=reporter)
         except Exception as e:
             elapsed = round(time.time() - start)

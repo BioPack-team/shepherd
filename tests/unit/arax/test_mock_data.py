@@ -24,6 +24,7 @@ from shepherd_utils.data_download import (
     ARAX_COHD,
     ARAX_CURIE_TO_PMIDS,
     ARAX_DB_NAMES,
+    ARAX_XCRG_TF_EDGES,
     ARAX_EXPLAINABLE_DTD,
     ARAX_FDA_APPROVED_DRUGS,
     arax_db_filename,
@@ -62,7 +63,7 @@ def _rows(path, sql, *args):
 
 
 def test_every_file_is_written_where_shepherd_looks(paths):
-    for name in ARAX_DB_NAMES:
+    for name in set(ARAX_DB_NAMES) - {ARAX_XCRG_TF_EDGES}:  # which is optional
         assert os.path.getsize(arax_db_path(name)) > 0, name
     for path in arax_pathfinder_sqlite_paths():
         assert os.path.getsize(path) > 0, path
