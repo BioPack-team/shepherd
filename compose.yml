@@ -929,8 +929,10 @@ services:
   ars_merge:
     container_name: ars_merge
     init: true
-    cpus: 2
-    mem_limit: 5g
+    # THROWAWAY BRANCH: twice the CPUs of the pull requests, for 60 queries at
+    # once: it merges one query per CPU
+    cpus: 4
+    mem_limit: 10g
     profiles: [ars]
     build:
       context: .

@@ -10,6 +10,8 @@ THROWAWAY BRANCH mark what differs from the pull requests:
   Normalizer in `query_nodes` mode, and ARAX's own cache off, so that a repeated
   query is worked out again. `ARAX_KP_CACHE_ENABLED=true` in `.env` turns the
   cache back on, as production has it.
+- `ars_merge` has 4 CPUs and up to 10 GB, not 2 and 5 GB. It merges one query
+  per CPU, and at 60 queries at once 2 were not enough.
 - ARAX's data and the pathfinder's search graph come from the Docker volume
   `arax_fast`, not from the checkout. The volume has to exist.
 
