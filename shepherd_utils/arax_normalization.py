@@ -19,7 +19,7 @@ the query's mode:
   for a query node without one, the query graph interpreter).
 
 The mode is ``parameters.arax_node_normalization`` when the query sets it to
-one of those, else ``settings.arax_node_normalization``. It is set for the
+one of those, else ``settings.arax_node_normalization`` (``query_nodes``). It is set for the
 duration of a query by the ``arax`` worker (``query_mode``); outside a query
 (the server's ``/entity`` lookups, for example) it is ``on``.
 

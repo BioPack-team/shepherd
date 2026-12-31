@@ -17,9 +17,9 @@ worker's settings, CPU and memory limits:
 
 ```sh
 cp benchmarks/arax/savings/queries.example.json queries.json   # then put your CURIEs in
-docker compose run --rm -v "$PWD":/repo -w /repo -e PYTHONPATH=/repo arax \
+docker compose run --rm -v .:/repo -w /repo -e PYTHONPATH=/repo arax \
     python benchmarks/arax/savings/run.py queries.json --out savings_results
-docker compose run --rm -v "$PWD":/repo -w /repo arax \
+docker compose run --rm -v .:/repo -w /repo arax \
     python benchmarks/arax/savings/report.py savings_results --csv savings_results/runs.csv \
     > savings_results/report.md
 ```
@@ -79,9 +79,9 @@ and queries or variants can be added to an existing result later.
   worker's prewarmed pool children are (ARAX imported and instrumented), then
   does what `arax_query_task` does for a query, except the database read and
   write (`child.py`).
-- **Variants.** `baseline` is the worker as it is, the Node Normalizer on
-  (`parameters.arax_node_normalization`). Then each other Node Normalizer
-  mode: `query_nodes` and `off`.
+- **Variants.** `baseline` is the worker as it is, the Node Normalizer in
+  `query_nodes` mode (`parameters.arax_node_normalization`). Then each other
+  Node Normalizer mode: `on` and `off`.
 - **Retriever on tape.** A recording proxy (`tape_proxy.py`) stands in front
   of Retriever. The first run of a query (a discarded warm-up, which also
   loads the databases' pages) records each answer and how long it took; every
@@ -132,7 +132,7 @@ says so.
 - One query at a time. What a change does for many concurrent queries (CPU
   seconds are the better guide there) is not measured.
 - It measures Shepherd's port of ARAX, not the ARAX service.
-- Every run is a new process, so it pays what a pool child pays only on its
-  first query (building the Biolink toolkit, about 2-3 s).
+- Every run is a new process, set up as a prewarmed pool child is, so it has
+  nothing cached from earlier queries.
 - A query whose Retriever answers are replayed doesn't load Retriever, so
   Retriever's own behaviour under load is not part of the times.
