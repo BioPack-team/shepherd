@@ -297,6 +297,10 @@ class Settings(BaseSettings):
         "ExplainableDTD_v1.0-{version}-all_with_paths.db"
     )
     arax_explainable_dtd_url: str = ""
+    # xCRG's fixed TF edges (shepherd_utils/arax_xcrg_tf_store.py). Built from
+    # one version of Retriever's graph, which it records; optional.
+    arax_xcrg_tf_edges_sqlite_filename: str = "xcrg_tf_edges_v1.0_{version}.sqlite"
+    arax_xcrg_tf_edges_url: str = ""
     arax_autocomplete_sqlite_filename: str = "autocomplete_v1.0_{version}.sqlite"
     arax_autocomplete_url: str = ""
     arax_fda_approved_drugs_filename: str = "fda_approved_drugs_v1.0.pickle"

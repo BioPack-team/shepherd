@@ -210,7 +210,7 @@ def test_connect_xcrg_calls_package_and_updates_response(monkeypatch):
     monkeypatch.setattr(ARAX_connect, "get_curie_ngd_path", lambda: "sqlite:/tmp/xcrg-ngd.sqlite")
     monkeypatch.setattr(ARAX_connect, "get_curie_to_pmids_path", lambda: "sqlite:/tmp/xcrg-pmids.sqlite")
     monkeypatch.setattr(ARAX_connect, "get_current_arax_biolink_version", lambda: "4.3.2")
-    monkeypatch.setattr(ARAX_connect.xcrg, "run_query", mock_run_query)
+    monkeypatch.setattr(ARAX_connect.arax_xcrg_compact, "run_query", mock_run_query)
 
     response = ARAXConnect().apply(response, {"action": "xcrg"})
 
@@ -354,7 +354,7 @@ def test_gene_object_connect_xcrg_calls_package_and_updates_response(monkeypatch
     monkeypatch.setattr(ARAX_connect, "get_curie_ngd_path", lambda: "sqlite:/tmp/xcrg-ngd.sqlite")
     monkeypatch.setattr(ARAX_connect, "get_curie_to_pmids_path", lambda: "sqlite:/tmp/xcrg-pmids.sqlite")
     monkeypatch.setattr(ARAX_connect, "get_current_arax_biolink_version", lambda: "4.3.2")
-    monkeypatch.setattr(ARAX_connect.xcrg, "run_query", mock_run_query)
+    monkeypatch.setattr(ARAX_connect.arax_xcrg_compact, "run_query", mock_run_query)
 
     response = ARAXConnect().apply(response, {"action": "xcrg"})
 

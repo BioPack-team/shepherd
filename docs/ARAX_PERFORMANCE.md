@@ -108,6 +108,96 @@ collector change alone:
 | MVP1, medium | 460 | 3,500 | 9.7 | 8.8 | 4.5 | 3.1 |
 | MVP1, large | 500 | 5,370 | 32.2 | 23.3 | 18.6 | 10.2 |
 
+## MVP2 on plain dicts, and the TF edge file (DEC-42, DEC-43)
+
+Two later changes, on top of all of the above. They were measured against it,
+so "before" here is "after" in the table above.
+
+- **Plain dicts (DEC-42).** After the changes above, most of an MVP2 query's CPU
+  time was still spent turning Retriever's answers into the package's objects,
+  and those into ARAX's. `shepherd_utils/arax_xcrg_compact.py` follows the
+  package's steps on the parsed JSON itself and copies only what the 500 kept
+  answers need. It also sends xCRG's 7 lookups at once.
+- **The TF edge file (DEC-43).** Of the 7 lookups, the 6 through transcription
+  factors fetch the same half of their edges for every query. With those on
+  disk, a query makes 3 small lookups.
+
+| Query | Edges in the answer | Wall time: before | Plain dicts | With the TF file | CPU time: before | Plain dicts | With the TF file | Memory: before | Plain dicts | With the TF file |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `mvp2-chem-decreased-medium` | 14,979 | 14.2 s | 5.0 s | 4.1 s | 10.2 s | 3.4 s | 2.8 s | 1,280 MB | 1,052 MB | 693 MB |
+| `mvp2-chem-increased-small` | 7,239 | 10.2 s | 3.8 s | 3.1 s | 6.2 s | 2.3 s | 1.7 s | 919 MB | 765 MB | 491 MB |
+| `mvp2-chem-increased-large` | 14,460 | 14.2 s | 4.9 s | 4.0 s | 10.3 s | 3.4 s | 2.6 s | 1,253 MB | 1,089 MB | 657 MB |
+| `mvp2-decreased-large` | 23,187 | 20.5 s | 6.0 s | 4.8 s | 16.3 s | 4.5 s | 3.3 s | 2,016 MB | 1,371 MB | 847 MB |
+| `mvp2-increased-small` | 1,633 | 9.0 s | 2.8 s | 2.7 s | 5.3 s | 1.4 s | 1.3 s | 861 MB | 355 MB | 355 MB |
+| `mvp2-increased-medium` | 16,120 | 22.1 s | 5.6 s | 4.1 s | 18.2 s | 4.0 s | 2.8 s | 1,845 MB | 1,252 MB | 698 MB |
+| `mvp2-increased-large` | 29,174 | 24.7 s | 7.6 s | 5.3 s | 20.6 s | 5.9 s | 3.9 s | 2,477 MB | 1,661 MB | 917 MB |
+
+Seven real queries, each run in a new process, two at a time on 4 CPUs, medians
+of 3, with Retriever's answers replayed after the time each took when it was
+recorded. A new process adds about 2 s to every run that a worker's child pays
+only on its first query.
+
+What changes in an answer:
+
+- Tied answers are now ordered by CURIE. xCRG gives many answers the same score,
+  so tied ones can change places, also across the cut at 500 results. The score
+  an answer ends up with is its rank, so that changes with its place. Of the
+  seven queries, one (`mvp2-increased-small`) had answers that moved: 39 of its
+  500, each among answers tied with it.
+- With the TF file, generated ids of edges and support graphs differ, because
+  they hash the order of an answer's evidence. The answers, their order, their
+  scores and their evidence don't.
+
+The TF file needs Gandalf v1.0.0 or later behind Retriever, both for building
+it and for the queries. Earlier versions dropped the edges found through a
+subclass when a direct edge joined the same two nodes
+(ranking-agent/gandalf@92ee82b5d), so an answer could differ by a supporting
+edge.
+
+### Shipping the TF file
+
+It is one of ARAX's data files, `xcrg_tf_edges_v1.0_<tier>.sqlite` in
+`ARAX_DBS_DIR`, about 220 MB. The `arax` worker fetches it at startup from
+`ARAX_DBS_BASE_URL` (or `ARAX_XCRG_TF_EDGES_URL`). If it isn't there, the worker
+logs a warning and MVP2 queries make all 7 lookups. **It is not published
+yet.** Build it for each release of the graph, against the Retriever that
+serves it:
+
+```
+python -m shepherd_utils.arax_xcrg_tf_store build \
+    xcrg_tf_edges_v1.0_tier0-20260928.sqlite --retriever URL
+```
+
+or, with Compose, before the worker starts:
+
+```
+docker compose run --rm arax python -m shepherd_utils.arax_xcrg_tf_store build arax_dbs/xcrg_tf_edges_v1.0_tier0-20260928.sqlite --retriever URL
+```
+
+The build fails, and leaves no file, if any lookup is incomplete, if Retriever
+doesn't say which graph it answered from, or if that changes during the build.
+
+A file from another graph would give wrong answers, so it records what it was
+built from and every query compares:
+
+| Recorded | Compared with |
+|---|---|
+| Graph version | `data_release_versions.translator_kg` in each of the query's Retriever responses |
+| `catrax-xcrg` version, which decides an edge's score | The installed one |
+| TF list | The query's, which has to be covered |
+
+If anything differs, the query makes all of its lookups and a warning says why.
+That process then leaves the file alone for 10 minutes, so that not every query
+spends three lookups finding out. A graph update without a new file therefore
+makes MVP2 slower, not wrong. One gap is Retriever's: it caches the version it
+reports, so for a short time after the graph is replaced it can name the old
+one.
+
+Queries read the file in thousands of small pieces, which is slow over a
+network drive or a Windows drive mounted in WSL2. So at startup the worker
+copies it to the container's own disk and reads it through once. If copying
+fails, queries read the file in `ARAX_DBS_DIR`.
+
 ## How it was measured
 
 `benchmarks/arax/savings` (2026-12-10, 14 CPUs, catrax-xcrg 1.0.1.dev2), on
@@ -150,6 +240,8 @@ On its `arax.query` span:
 | `arax.process.cgroup.*` | Where the container has cgroup v2 files: time throttled at its CPU limit, time stalled on CPU, IO or memory, and its memory use and limit |
 
 ## Where the time goes now
+
+(Measured before DEC-42 and DEC-43.)
 
 In the largest MVP2 query after the changes (15.9 s), about 5 s is waiting
 on Retriever and most of the rest is still inside xCRG, chiefly building its

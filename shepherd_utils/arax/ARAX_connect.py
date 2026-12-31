@@ -17,7 +17,9 @@
 #     message's query graph and the query's parameters (xcrg_query), not the whole message: the port's
 #     message may hold the empty auxiliary_graphs 2.0 forbids, which the package rejects
 #   - before xcrg.run_query, shepherd_utils.arax_xcrg_patches.install() replaces the package's hot functions
-#     with faster ones (DEC-37)
+#     with faster ones (DEC-37). An inferred query doesn't go through xcrg.run_query: Shepherd's own
+#     implementation of it runs (arax_xcrg_compact, DEC-42), with the TF edge file when there is one for
+#     Retriever's graph (arax_xcrg_tf_store, DEC-43)
 #   - TRAPI 2.0: convert_to_trapi builds one NodeBinding per qnode and one PathBinding per path (ids) in a plain
 #     Analysis (no PathfinderAnalysis), and AuxiliaryGraph(edges) without attributes; an aux graph without edges is
 #     left out, with its path-binding ids and any analysis/result left empty. The cached-result path no longer
@@ -43,7 +45,7 @@ from datetime import timedelta
 
 import requests
 import xcrg
-from shepherd_utils import arax_xcrg_patches
+from shepherd_utils import arax_raw_message, arax_xcrg_compact, arax_xcrg_patches, arax_xcrg_tf_store
 from shepherd_utils.config import settings
 from shepherd_utils.arax.RTXConfiguration import RTXConfiguration
 from pathfinder.Pathfinder import Pathfinder
@@ -147,6 +149,7 @@ class ARAXConnect:
         self.response = None
         self.message = None
         self.parameters = None
+        self.is_last_step = False  # Shepherd: set by ARAXQuery when no later step reads the answer
         self.allowable_actions = {
             'connect_nodes',
             'xcrg',
@@ -592,11 +595,13 @@ class ARAXConnect:
         arax_xcrg_patches.install()
         start = time.time()
         try:
-            xcrg_response = xcrg.run_query(
-                query=query,
-                config=config,
-                reporter=ARAX_XCRG_Reporter(self.response),
-            )
+            reporter = ARAX_XCRG_Reporter(self.response)
+            # Shepherd: None when the TF edge file can't answer this query
+            xcrg_response = arax_xcrg_tf_store.try_query(query, config, reporter, arax_xcrg_tf_store.file_path())
+            if xcrg_response is None and arax_xcrg_compact.supports(query):
+                xcrg_response = arax_xcrg_compact.run_query(query, config, reporter)
+            elif xcrg_response is None:
+                xcrg_response = xcrg.run_query(query=query, config=config, reporter=reporter)
         except Exception as e:
             elapsed = round(time.time() - start)
             self.response.update_query_plan(
@@ -608,7 +613,10 @@ class ARAXConnect:
             self.response.error(f"xCRG failed to generate a response. Error message is: {e}", http_status=500)
             return self.response
 
-        self.response.envelope.message = ARAXMessenger().from_dict(xcrg_response["message"])
+        if self.is_last_step:
+            self.response.envelope.message = arax_raw_message.message_from(xcrg_response["message"])
+        else:
+            self.response.envelope.message = ARAXMessenger().from_dict(xcrg_response["message"])
         self.response.envelope.schema_version = xcrg_response.get("schema_version")
         self.response.envelope.biolink_version = xcrg_response.get("biolink_version")
         self.response.total_results_count = len(xcrg_response["message"].get("results") or [])

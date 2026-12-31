@@ -30,7 +30,8 @@ Rules for this directory:
   `Path_Finder/utility.py`. Their headers say so.
 - **xCRG is upstream's package.** `connect(action=xcrg)` runs the PyPI
   package `catrax-xcrg` at the version upstream ARAX `trapi2.0` pins (DEC-25;
-  it replaced the vendored copy of DEC-21). Its known bugs are tracked in
+  it replaced the vendored copy of DEC-21). Inferred queries run Shepherd's
+  faster version of the same steps, built on the package (DEC-42, DEC-43). Its known bugs are tracked in
   Shepherd's issues and pinned as strict xfails in `tests/unit/arax/test_xcrg.py`.
 
 Parity tests are in `tests/unit/arax/`: `test_expand_parity.py` (Expand) and

@@ -55,7 +55,10 @@ from shepherd_utils.data_download import (
     ARAX_CURIE_TO_PMIDS,
     ARAX_EXPLAINABLE_DTD,
     ARAX_FDA_APPROVED_DRUGS,
+    ARAX_XCRG_TF_EDGES,
     arax_biolink_cache_path,
+    arax_db_path,
+    copy_to_local_disk,
     ensure_arax_dbs,
     ensure_arax_pathfinder_dbs,
 )
@@ -927,6 +930,40 @@ async def kp_cache_refresh_loop(loop, logger: logging.Logger) -> None:
         await asyncio.sleep(max(1.0, interval - (time.monotonic() - started)))
 
 
+def ensure_tf_edges(logger: logging.Logger) -> None:
+    """Fetch xCRG's TF edge file (DEC-43). MVP2 is slower without it, not
+    wrong, so a release that doesn't have one doesn't stop the worker.
+
+    Then copy it to the container's own disk, where the queries look first. A
+    query reads up to 29,000 scattered pieces of it, which took over two
+    minutes from a Windows drive mounted in WSL2, where nothing stays cached.
+    And read it through once, which leaves it in the system's page cache: from
+    a disk that had gone cold, the first query waited over 4 s for 26 MB."""
+    try:
+        ensure_arax_dbs([ARAX_XCRG_TF_EDGES], logger)
+        path = arax_db_path(ARAX_XCRG_TF_EDGES)
+        try:
+            started = time.monotonic()
+            path = copy_to_local_disk(ARAX_XCRG_TF_EDGES)
+            logger.info(
+                f"xCRG's TF edge file is ready at {path} "
+                f"({time.monotonic() - started:.1f}s)"
+            )
+        except OSError as e:
+            logger.warning(
+                f"xCRG's TF edge file could not be copied to local disk, so "
+                f"queries read it from {path}: {e}"
+            )
+        with open(path, "rb", buffering=0) as f:
+            while f.read(1 << 22):
+                pass
+    except Exception as e:
+        logger.warning(
+            f"xCRG's TF edge file could not be fetched, so MVP2 queries ask "
+            f"Retriever for those edges: {type(e).__name__}: {e}"
+        )
+
+
 async def poll_for_tasks():
     """On initialization, poll indefinitely for available tasks."""
     # First run: fetch the data files ARAX's actions read (DEC-6). No-ops once
@@ -938,6 +975,7 @@ async def poll_for_tasks():
     ensure_arax_pathfinder_dbs(LOGGER)
     if settings.arax_internal_default:
         ensure_arax_dbs(ARAX_WORKER_DBS, LOGGER)
+        ensure_tf_edges(LOGGER)
     else:
         LOGGER.info(
             "ARAX_INTERNAL_DEFAULT is false; skipping the in-process ARAX data "

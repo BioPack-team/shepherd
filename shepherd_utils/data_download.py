@@ -36,6 +36,7 @@ unaffected.
 
 import logging
 import os
+import shutil
 import tarfile
 import tempfile
 import urllib.error
@@ -462,6 +463,8 @@ ARAX_EXPLAINABLE_DTD = "explainable_dtd"  # Infer (xDTD) scores, paths, mappings
 ARAX_AUTOCOMPLETE = "autocomplete"  # UI node-name autocomplete
 ARAX_FDA_APPROVED_DRUGS = "fda_approved_drugs"  # Expand's FDA-approval constraint
 ARAX_COHD = "cohd"  # overlay_clinical_info
+# xCRG's fixed TF edges. Optional: xCRG asks Retriever for them without it
+ARAX_XCRG_TF_EDGES = "xcrg_tf_edges"
 
 # name -> (filename-template setting, per-file URL override setting)
 _ARAX_DB_SETTINGS = {
@@ -479,6 +482,10 @@ _ARAX_DB_SETTINGS = {
         "arax_fda_approved_drugs_url",
     ),
     ARAX_COHD: ("arax_cohd_db_filename", "arax_cohd_url"),
+    ARAX_XCRG_TF_EDGES: (
+        "arax_xcrg_tf_edges_sqlite_filename",
+        "arax_xcrg_tf_edges_url",
+    ),
 }
 ARAX_DB_NAMES = tuple(_ARAX_DB_SETTINGS)
 
@@ -510,6 +517,40 @@ def arax_db_path(name: str) -> str:
     the workers use it to know what to open, so the two can never disagree.
     """
     return os.path.join(settings.arax_dbs_dir, arax_db_filename(name))
+
+
+def arax_local_path(name: str) -> str:
+    """Where ``copy_to_local_disk`` puts ARAX data file ``name``."""
+    return os.path.join(tempfile.gettempdir(), "arax_dbs", arax_db_filename(name))
+
+
+def copy_to_local_disk(name: str) -> str:
+    """Copy ARAX data file ``name`` from ``arax_dbs_dir`` to the container's own
+    disk and return the copy's path. For a file read in thousands of small
+    pieces, which is slow over a network drive or a mounted Windows one. An
+    up-to-date copy (same size and time) is kept; an outdated one is removed
+    first, so that it isn't used if copying fails."""
+    source, target = arax_db_path(name), arax_local_path(name)
+    wanted = os.stat(source)
+    try:
+        found = os.stat(target)
+        if (found.st_size, int(found.st_mtime)) == (
+            wanted.st_size,
+            int(wanted.st_mtime),
+        ):
+            return target
+        os.remove(target)
+    except FileNotFoundError:
+        pass
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    part = f"{target}.{os.getpid()}.part"
+    try:
+        shutil.copy2(source, part)
+        os.replace(part, target)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+    return target
 
 
 def arax_biolink_cache_path() -> str:
