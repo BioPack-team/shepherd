@@ -322,6 +322,7 @@ def main() -> None:
     serialized = decompress_frame(blob).decode() if blob else ""
     answer = json.loads(serialized) if serialized else {}
     if arax_experiments.on("xcrg_compact"):
+        from shepherd_utils import arax_xcrg_tf_store
         from shepherd_utils.arax_xcrg_compact import timings
     else:
         timings = {}
@@ -337,6 +338,7 @@ def main() -> None:
         "answer": answer_summary(answer),
         "answer_bytes": len(serialized),
         "compact_timings": dict(timings),
+        "tf_file_unused": bool(arax_xcrg_tf_store._leave_until),
     }
     with gzip.open(args.out, "wt") as f:
         json.dump(run, f)

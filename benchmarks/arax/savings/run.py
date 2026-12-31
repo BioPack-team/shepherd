@@ -208,6 +208,8 @@ def describe(run: dict) -> str:
         text += f"  ({tape['misses']} new Retriever requests)"
     if tape.get("errors"):
         text += f"  ({tape['errors']} Retriever requests FAILED)"
+    if run.get("tf_file_unused"):
+        text += "  (xCRG's TF file was NOT used)"
     if run.get("error"):
         text += f"  ERROR {run['error']}"
     return text

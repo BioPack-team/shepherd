@@ -202,7 +202,9 @@ def graph(mocker):
 def store(graph, tmp_path):
     path = str(tmp_path / "tf.sqlite")
     built = asyncio.run(
-        arax_xcrg_tf_store.build(path, "http://retriever.test/query", graph.tfs)
+        arax_xcrg_tf_store.build(
+            path, "http://retriever.test/query", arax_xcrg_tf_store.package_tfs()
+        )
     )
     assert built["pairs"] > 100
     assert built["graph_version"] == graph.version
@@ -309,12 +311,26 @@ def test_a_file_for_another_graph_is_not_used(
     assert _try(databases, store)["message"]["results"]
 
 
-@pytest.mark.parametrize("name", ["format", "xcrg_version", "tf_list"])
+def test_a_pinned_gene_that_is_a_tf_uses_the_file(
+    databases, graph, store
+):  # noqa: F811
+    query = _queries()["gene"]
+    query["message"]["query_graph"]["nodes"]["gene"]["ids"] = [graph.tfs[3]]
+    answer = arax_xcrg_tf_store.try_query(
+        query, package_case._config(databases), xcrg.Stub_Reporter(), store
+    )
+    assert answer["message"]["results"]
+    assert len(graph.requests) == 3
+
+
+@pytest.mark.parametrize(
+    "name, value", [("format", "0"), ("xcrg_version", "0"), ("tf_list", '["X:1"]')]
+)
 def test_a_file_built_with_something_else_is_not_used(
-    databases, graph, store, name
+    databases, graph, store, name, value
 ):  # noqa: F811
     con = sqlite3.connect(store)
-    con.execute("UPDATE meta SET value = 'another' WHERE key = ?", (name,))
+    con.execute("UPDATE meta SET value = ? WHERE key = ?", (value, name))
     con.commit()
     con.close()
     assert _try(databases, store) is None

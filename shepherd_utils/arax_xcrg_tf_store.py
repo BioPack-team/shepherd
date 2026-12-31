@@ -23,7 +23,6 @@ of its lookups (``arax_xcrg_compact``).
 
 import argparse
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -31,14 +30,14 @@ import sqlite3
 import time
 import uuid
 from copy import deepcopy
-from importlib import metadata
+from importlib import metadata, resources
 
 import httpx
 import numpy as np
 import orjson
 import zstandard
 from xcrg import ngd
-from xcrg.constants import TF_QNODE_ID
+from xcrg.constants import DEFAULT_TF_FILE, TF_QNODE_ID
 from xcrg.context import Run_Context
 from xcrg.models import DIRECTION_TEMPLATES, Direction
 from xcrg.queries import build_one_hop_query
@@ -66,13 +65,16 @@ def graph_version(response: dict) -> str | None:
     return (response.get("data_release_versions") or {}).get("translator_kg")
 
 
-def _built_with(tf_ids) -> dict:
+def _built_with() -> dict:
     """What, besides the graph, a file has to have been built with."""
-    return {
-        "format": FORMAT,
-        "xcrg_version": metadata.version("catrax-xcrg"),
-        "tf_list": hashlib.sha256(json.dumps(sorted(tf_ids)).encode()).hexdigest(),
-    }
+    return {"format": FORMAT, "xcrg_version": metadata.version("catrax-xcrg")}
+
+
+def package_tfs() -> list[str]:
+    """The TFs xCRG goes through. A query's list is shorter: it leaves out TP53,
+    and the pinned gene when that is a TF."""
+    with resources.files("xcrg.resources").joinpath(DEFAULT_TF_FILE).open() as f:
+        return json.load(f)["tf"]
 
 
 def _hop_query(hop, direction, tf_ids, other: dict, submitter="infores:arax") -> dict:
@@ -247,7 +249,8 @@ async def build(path: str, retriever_url: str, tf_ids, batch=20, at_once=2) -> d
     facts = {
         "graph_version": version,
         "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        **_built_with(tf_ids),
+        "tf_list": json.dumps(sorted(tf_ids)),
+        **_built_with(),
     }
     con.executemany("INSERT INTO meta VALUES (?, ?)", facts.items())
     con.execute("INSERT INTO edge_keys SELECT key, id FROM edges")
@@ -322,11 +325,13 @@ def _open(path: str, tf_ids) -> tuple[sqlite3.Connection, str]:
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
         facts = dict(con.execute("SELECT key, value FROM meta"))
-        for name, value in _built_with(tf_ids).items():
+        for name, value in _built_with().items():
             if facts.get(name) != value:
                 raise Unusable(f"it was built with another {name}: {facts.get(name)}")
+        if missing := set(tf_ids) - set(json.loads(facts["tf_list"])):
+            raise Unusable(f"it lacks {len(missing)} TFs: {sorted(missing)[:3]}")
         return con, facts["graph_version"]
-    except (sqlite3.Error, KeyError) as e:
+    except (sqlite3.Error, KeyError, ValueError) as e:
         con.close()
         raise Unusable(f"it can't be read: {type(e).__name__}: {e}") from e
     except Unusable:
@@ -543,14 +548,8 @@ def _main() -> None:
     parser.add_argument("path")
     parser.add_argument("--retriever", required=True)
     args = parser.parse_args()
-    from importlib import resources
-
-    from xcrg.constants import DEFAULT_TF_FILE
-
-    with resources.files("xcrg.resources").joinpath(DEFAULT_TF_FILE).open() as f:
-        tf_ids = json.load(f)["tf"]
     started = time.perf_counter()
-    built = asyncio.run(build(args.path, args.retriever, tf_ids))
+    built = asyncio.run(build(args.path, args.retriever, package_tfs()))
     print(built, f"{time.perf_counter() - started:.0f} s", os.path.getsize(args.path))
 
 

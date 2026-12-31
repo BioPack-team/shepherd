@@ -74,7 +74,7 @@ from, and every query compares:
 |---|---|
 | Graph version | `data_release_versions.translator_kg` in each of the query's Retriever responses |
 | `catrax-xcrg` version, which decides an edge's score | The installed one |
-| TF list | The query's |
+| TF list | The query's, which has to be covered (it leaves out TP53, and the pinned gene when that is a TF) |
 
 If anything differs, or the file is missing or unreadable, the query makes all
 of its lookups as if there were no file, and a warning says why. That process
