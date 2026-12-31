@@ -1,6 +1,7 @@
 """Aragorn ARA Pathfinder module."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -17,8 +18,11 @@ import orjson
 import numpy as np
 
 from shepherd_utils.config import settings
-from shepherd_utils.cpu import resolve_pool_workers
-from shepherd_utils.data_download import ensure_pathfinder_search_graph
+from shepherd_utils.cpu import available_cpu_count, resolve_pool_workers
+from shepherd_utils.data_download import (
+    ensure_pathfinder_path_graph,
+    ensure_pathfinder_search_graph,
+)
 from shepherd_utils.db import (
     get_message,
     get_message_sync,
@@ -26,16 +30,25 @@ from shepherd_utils.db import (
     save_response_sync,
 )
 from shepherd_utils.lookups import submit_lookups, wait_for_callbacks
-from shepherd_utils.logger import QueryLogger, get_query_handler, get_worker_logger
+from shepherd_utils.logger import (
+    QueryLogger,
+    get_query_handler,
+    get_worker_logger,
+    ingest_query_logs,
+    pool_task_logger,
+    take_callback_logs,
+)
 from shepherd_utils.otel import setup_tracer
 from shepherd_utils.process_pool import ProcessPoolManager, prewarm
+from shepherd_utils.query_errors import QueryError
 from shepherd_utils.shared import (
     run_poll_loop,
     filter_kgraph_orphans,
     lookup_wait_seconds,
+    merge_kgraph,
     run_task_lifecycle,
 )
-from shepherd_utils.trapi import make_binding
+from shepherd_utils.trapi import make_binding, operation_parameters
 
 # Queue name
 STREAM = "aragorn.pathfinder"
@@ -49,16 +62,42 @@ LOGGER = get_worker_logger(STREAM)
 # The backbone's pair graph as a CSR (offsets, neighbors, weights) plus its node
 # CURIEs in index order, written by generate_pathfinder_resources_from_graph.py.
 SEARCH_GRAPH_DIR = settings.pathfinder_search_graph_dir
-MAX_PATHS = 12000
+MAX_PATHS = settings.pathfinder_max_paths
 SEARCH_BUDGET_SEC = 5.0
 MIDDLE_CHUNK = 4096
 SOURCE = "infores:shepherd-aragorn"
 ONTOLOGY_PREDICATES = {"biolink:subclass_of", "biolink:superclass_of"}
 
+# The search graph with everything the reranker reads beside it
+# (shepherd_utils/aragorn_path_graph.py). With one, a query scores its paths
+# before looking anything up, and looks up only the ones it keeps.
+PATH_GRAPH_DIR = settings.pathfinder_path_graph_dir
+# The workflow the aragorn worker gives a pathfinder query, which the path graph
+# answers in one step. Any other one runs its steps one by one, as without it.
+WHOLE_WORKFLOW = [
+    "aragorn.pathfinder",
+    "score_paths",
+    "sort_results_score",
+    "filter_analyses_top_n",
+    "filter_kgraph_orphans",
+    "aragorn.pathfinder",
+]
+# Paths looked up beyond the ones kept, in case a hop has lost its edges since
+# the path graph was built
+SPARE_PATHS = 50
+# The most CPUs one scoring run uses; more gain little.
+MAX_SCORE_THREADS = 4
+
 # Set up in poll_for_tasks.
 NODE_CURIES: list[str] = []
 NODE_INDEX: dict[str, int] = {}
 POOL: Optional[ProcessPoolManager] = None
+# Searches and scores on the path graph; None without one.
+SCORE_POOL: Optional[ProcessPoolManager] = None
+# Queries searching and scoring, or waiting to
+_scoring = 0
+# Per-child: the path graph and its reranker, loaded on first use.
+_path_graph = None
 # Per-child CSR, memory-mapped on first use so the pool children share one copy.
 _search_graphs: dict = {}
 
@@ -287,6 +326,8 @@ def build_paths(message, plan, logger: logging.Logger):
         return list(dict.fromkeys(found)), None
 
     category = plan["intermediate_category"]
+    # The node paths' scores, where the path graph gave them
+    scores = plan.get("scores")
     analyses = []
     seen = set()
     dropped = Counter()
@@ -317,12 +358,14 @@ def build_paths(message, plan, logger: logging.Logger):
             continue
         aux_id = f"p_{index}"
         aux_graphs[aux_id] = {"edges": edge_ids}
-        analyses.append(
-            {
-                "resource_id": SOURCE,
-                "path_bindings": {plan["path_key"]: make_binding([aux_id])},
-            }
-        )
+        analysis = {
+            "resource_id": SOURCE,
+            "path_bindings": {plan["path_key"]: make_binding([aux_id])},
+        }
+        if scores is not None:
+            # The direct edge scores 1, as in score_paths
+            analysis["score"] = scores[index - 1] if index else 1.0
+        analyses.append(analysis)
     logger.info(
         f"Built {len(analyses)} paths from {len(edges)} edges; dropped "
         f"{dropped.total()} with a hop that has no edges {dict(dropped)}."
@@ -367,6 +410,227 @@ def build_paths_task(response_id: str, plan: dict, log_level: int) -> list[dict]
         return query_log_handler.drain()
     finally:
         logger.removeHandler(query_log_handler)
+
+
+# --- answering from the path graph -------------------------------------------
+
+
+def _load_path_graph():
+    """This child's path graph and reranker, loaded once."""
+    global _path_graph
+    if _path_graph is None:
+        import torch
+
+        from shepherd_utils.aragorn_path_graph import PathGraph
+
+        torch.set_num_threads(1)
+        graph = PathGraph(PATH_GRAPH_DIR)
+        _path_graph = graph, graph.load_model()
+    return _path_graph
+
+
+def _warm_path_graph() -> None:
+    """Pool warmup: load the path graph, and search and score once so that
+    everything is compiled before the first query."""
+    from shepherd_utils.aragorn_path_graph import search_and_score
+
+    graph, model = _load_path_graph()
+    busiest = np.argsort(-np.diff(graph.offsets))[:2].tolist()
+    if len(busiest) == 2:
+        search_and_score(graph, model, *busiest, 1000, None, 1)
+
+
+def path_graph_search(source, target, max_paths):
+    """Process-pool entrypoint: ``search_paths`` on the path graph, for a
+    workflow that scores its paths itself."""
+    from shepherd_utils.aragorn_path_graph import search
+
+    graph, _ = _load_path_graph()
+    paths = search(graph, source, target, max_paths)
+    found = [
+        nodes[: hops + 1]
+        for nodes, hops in zip(paths.nodes.tolist(), paths.hops.tolist())
+    ]
+    return found, len(found)
+
+
+def path_graph_answer(source, target, max_paths, category, keep, threads):
+    """Process-pool entrypoint: the best paths as node indexes, their scores,
+    and how many were scored."""
+    from shepherd_utils.aragorn_path_graph import search_and_score
+
+    graph, model = _load_path_graph()
+    paths, scores, scored = search_and_score(
+        graph, model, source, target, max_paths, category, keep, threads
+    )
+    found = [
+        nodes[: hops + 1]
+        for nodes, hops in zip(paths.nodes.tolist(), paths.hops.tolist())
+    ]
+    return found, scores.tolist(), scored
+
+
+@contextlib.contextmanager
+def score_threads():
+    """How many threads this query's scoring should use: all of them while it
+    is alone, and its share of them otherwise. Four queries on a thread each
+    take fewer CPU-seconds than one after another on four."""
+    global _scoring
+    _scoring += 1
+    try:
+        yield max(1, min(MAX_SCORE_THREADS, available_cpu_count() // _scoring))
+    finally:
+        _scoring -= 1
+
+
+def analyses_wanted(task) -> Optional[int]:
+    """How many paths the query's workflow keeps, or None where it is not the
+    one the path graph answers whole."""
+    workflow = json.loads(task[1].get("workflow") or "null") or []
+    if [operation.get("id") for operation in workflow] != WHOLE_WORKFLOW:
+        return None
+    if operation_parameters(workflow[2]).get("ascending_or_descending") == "ascending":
+        return None
+    return operation_parameters(workflow[3]).get("max_analyses", 500)
+
+
+async def fetch_edges(lookups: list[dict], timeout: float) -> list[bytes]:
+    """Every lookup's answer, as Retriever sent it. A lookup that fails fails
+    the query: without its edges every path would be dropped."""
+
+    async def fetch(client, lookup):
+        response = await client.post(
+            settings.sync_kg_retrieval_url,
+            content=orjson.dumps(lookup),
+            headers={"Content-Type": "application/json"},
+        )
+        response.raise_for_status()
+        return response.content
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            return await asyncio.gather(*(fetch(client, each) for each in lookups))
+    except httpx.HTTPError as e:
+        raise QueryError(
+            f"A lookup to the retrieval service failed: {type(e).__name__}",
+            status_code=502,
+        ) from e
+
+
+def merge_answers(answers: list[bytes], query_graph: dict, logger):
+    """One message holding every lookup's edges, nodes and support graphs, and
+    the log entries that came with them."""
+    logs: list[dict] = []
+    kgraph = {"nodes": {}, "edges": {}}
+    aux_graphs: dict = {}
+    for number, answer in enumerate(answers, 1):
+        response = orjson.loads(answer)
+        logs += take_callback_logs(
+            response, f"lookup {number}", logger.getEffectiveLevel(), logger
+        )
+        message = response.get("message") or {}
+        found = message.get("knowledge_graph") or {}
+        merge_kgraph(
+            kgraph,
+            {"nodes": found.get("nodes") or {}, "edges": found.get("edges") or {}},
+            SOURCE,
+            logger,
+        )
+        for aux_id, aux_graph in (message.get("auxiliary_graphs") or {}).items():
+            held = aux_graphs.setdefault(aux_id, aux_graph)
+            if held is not aux_graph:
+                held["edges"] = list(dict.fromkeys(held["edges"] + aux_graph["edges"]))
+    message = {
+        "query_graph": query_graph,
+        "knowledge_graph": kgraph,
+        "auxiliary_graphs": aux_graphs,
+    }
+    return message, logs
+
+
+def build_answer_task(
+    response_id: str, answers: list[bytes], query_graph, plan, keep, log_level
+) -> list[dict]:
+    """Process-pool entrypoint: the finished answer from the lookups' answers,
+    saved. Returns Retriever's log records and this child's for the parent."""
+    with pool_task_logger(STREAM, log_level) as (logger, handler):
+        message, logs = merge_answers(answers, query_graph, logger)
+        build_paths(message, plan, logger)
+        for result in message["results"]:
+            # Best first already: the direct edge, then by score
+            del result["analyses"][keep:]
+        response = {"message": message}
+        filter_kgraph_orphans(response, logger)
+        save_response_sync(response_id, response)
+        return logs + handler.drain()
+
+
+async def answer_from_path_graph(
+    task, query_graph, plan, parameters, keep, logger: logging.Logger
+) -> str:
+    """The whole answer in one step: search and score, look up the kept paths'
+    edges in full, build and save. The workflow ends here."""
+    response_id = task[1]["response_id"]
+    loop = asyncio.get_running_loop()
+    source, target = plan["source"], plan["target"]
+    plan["node_paths"], plan["scores"] = [], []
+    if source in NODE_INDEX and target in NODE_INDEX:
+        with tracer.start_as_current_span("aragorn.pathfinder.search") as span:
+            started = time.monotonic()
+            with score_threads() as threads:
+                found, plan["scores"], scored = await SCORE_POOL.run(
+                    loop,
+                    path_graph_answer,
+                    NODE_INDEX[source],
+                    NODE_INDEX[target],
+                    MAX_PATHS,
+                    plan["intermediate_category"],
+                    keep + SPARE_PATHS,
+                    threads,
+                )
+            span.set_attribute("paths", scored)
+        plan["node_paths"] = [[NODE_CURIES[node] for node in path] for path in found]
+        logger.info(
+            f"Scored {scored} paths and kept {len(found)} in "
+            f"{time.monotonic() - started:.2f}s."
+        )
+    else:
+        logger.warning(
+            f"{source} or {target} is not in the path graph; "
+            "looking up the direct edge only."
+        )
+    lookups = edge_lookups(
+        plan["node_paths"],
+        source,
+        target,
+        {
+            "timeout": parameters["timeout"],
+            "tiers": [settings.default_data_tier],
+            "tier_fallback": False,
+            "exclude_results": True,
+        },
+    )
+    with tracer.start_as_current_span("aragorn.pathfinder.lookup"):
+        started = time.monotonic()
+        answers = await fetch_edges(lookups, lookup_wait_seconds(parameters))
+        logger.info(
+            f"{len(lookups)} edge lookups took {time.monotonic() - started:.2f}s."
+        )
+    with tracer.start_as_current_span("aragorn.pathfinder.build_paths"):
+        entries = await POOL.run(
+            loop,
+            build_answer_task,
+            response_id,
+            answers,
+            query_graph,
+            plan,
+            keep,
+            logger.getEffectiveLevel(),
+        )
+    ingest_query_logs(logger, entries)
+    # Everything after this step is done too.
+    task[1]["workflow"] = json.dumps([{"id": STREAM}])
+    return json.dumps({})
 
 
 async def shadowfax(task, logger: logging.Logger) -> str:
@@ -429,6 +693,23 @@ async def shadowfax(task, logger: logging.Logger) -> str:
     source = qgraph["nodes"][qpath["subject"]]["ids"][0]
     target = qgraph["nodes"][qpath["object"]]["ids"][0]
 
+    plan = {
+        "source": source,
+        "target": target,
+        "path_key": path_key,
+        "subject_key": qpath["subject"],
+        "object_key": qpath["object"],
+        "intermediate_category": (
+            intermediate_categories[0] if intermediate_categories else None
+        ),
+    }
+    if SCORE_POOL is not None:
+        keep = analyses_wanted(task)
+        if keep is not None:
+            return await answer_from_path_graph(
+                task, qgraph, plan, parameters, keep, logger
+            )
+
     lookup_parameters = {
         "timeout": parameters["timeout"],
         "tiers": [settings.default_data_tier],
@@ -443,14 +724,19 @@ async def shadowfax(task, logger: logging.Logger) -> str:
     node_paths = []
     if source in NODE_INDEX and target in NODE_INDEX:
         with tracer.start_as_current_span("aragorn.pathfinder.search") as span:
-            paths, middles = await POOL.run(
-                asyncio.get_running_loop(),
-                search_paths,
-                SEARCH_GRAPH_DIR,
-                NODE_INDEX[source],
-                NODE_INDEX[target],
-                MAX_PATHS,
-            )
+            ends = NODE_INDEX[source], NODE_INDEX[target]
+            if SCORE_POOL is not None:
+                paths, middles = await SCORE_POOL.run(
+                    asyncio.get_running_loop(), path_graph_search, *ends, MAX_PATHS
+                )
+            else:
+                paths, middles = await POOL.run(
+                    asyncio.get_running_loop(),
+                    search_paths,
+                    SEARCH_GRAPH_DIR,
+                    *ends,
+                    MAX_PATHS,
+                )
             span.set_attribute("paths", len(paths))
         node_paths = [[NODE_CURIES[node] for node in path] for path in paths]
         logger.info(
@@ -476,17 +762,7 @@ async def shadowfax(task, logger: logging.Logger) -> str:
         query_id, response_id, lookup_wait_seconds(parameters), logger
     )
 
-    plan = {
-        "source": source,
-        "target": target,
-        "node_paths": node_paths,
-        "path_key": path_key,
-        "subject_key": qpath["subject"],
-        "object_key": qpath["object"],
-        "intermediate_category": (
-            intermediate_categories[0] if intermediate_categories else None
-        ),
-    }
+    plan["node_paths"] = node_paths
     with tracer.start_as_current_span("aragorn.pathfinder.build_paths"):
         entries = await POOL.run(
             asyncio.get_running_loop(),
@@ -512,9 +788,35 @@ async def process_task(task, parent_ctx, logger: logging.Logger, limiter):
     await run_task_lifecycle(STREAM, GROUP, task, parent_ctx, logger, limiter, _run)
 
 
-async def poll_for_tasks():
-    """On initialization, poll indefinitely for available tasks."""
-    global NODE_CURIES, NODE_INDEX, POOL
+def load_nodes_from_path_graph() -> None:
+    """The path graph's nodes, its arrays read into the page cache, and the
+    pool that searches it."""
+    global NODE_CURIES, NODE_INDEX, SCORE_POOL
+    from shepherd_utils.aragorn_path_graph import PathGraph
+
+    graph = PathGraph(PATH_GRAPH_DIR)
+    NODE_CURIES = graph.curies()
+    NODE_INDEX = {curie: index for index, curie in enumerate(NODE_CURIES)}
+    started = time.monotonic()
+    graph.read_through()
+    LOGGER.info(
+        f"{STREAM}: path graph over {len(NODE_CURIES)} nodes (release "
+        f"{graph.config.get('release')}), read in {time.monotonic() - started:.1f}s."
+    )
+    # A run for each CPU at most, on fewer threads the more there are
+    # (score_threads).
+    SCORE_POOL = ProcessPoolManager(
+        max(1, available_cpu_count()),
+        max_tasks_per_child=settings.pool_max_tasks_per_child,
+        name="aragorn.pathfinder scoring pool",
+        task_timeout=settings.pool_task_timeout_sec,
+        warmup=prewarm(_warm_path_graph),
+    )
+
+
+def load_nodes_from_search_graph() -> None:
+    """The search graph's nodes, and its arrays read into the page cache."""
+    global NODE_CURIES, NODE_INDEX
     # In the parent, before any pool child maps the files.
     ensure_pathfinder_search_graph(LOGGER)
     NODE_CURIES = (Path(SEARCH_GRAPH_DIR) / "nodes.txt").read_text().splitlines()
@@ -530,6 +832,15 @@ async def poll_for_tasks():
         f"{STREAM}: search graph over {len(NODE_CURIES)} nodes, read in "
         f"{seconds:.1f}s."
     )
+
+
+async def poll_for_tasks():
+    """On initialization, poll indefinitely for available tasks."""
+    global POOL
+    if ensure_pathfinder_path_graph(LOGGER):
+        load_nodes_from_path_graph()
+    else:
+        load_nodes_from_search_graph()
     # The search and the path building are CPU-bound; the waits between them
     # are not, so more tasks run than there are pool workers.
     max_workers = resolve_pool_workers(TASK_LIMIT, LOGGER)

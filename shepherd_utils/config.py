@@ -358,6 +358,15 @@ class Settings(BaseSettings):
 
     pathfinder_embeddings_dir: str = "/app/pathfinder_embeddings"
     pathfinder_search_graph_dir: str = "/app/pathfinder_search_graph"
+    # How many paths, cheapest first, aragorn_pathfinder has scored. Scoring time
+    # is close to proportional to it; what fewer cost in answer quality is for a
+    # benchmark on real queries to say.
+    pathfinder_max_paths: int = 12000
+    # Optional: the search graph with everything the reranker reads beside it,
+    # built by scripts/build_aragorn_path_graph.py. When the directory holds one,
+    # aragorn_pathfinder scores its paths before looking up any edge, and needs
+    # neither the search graph above nor score_paths.
+    pathfinder_path_graph_dir: str = "/app/pathfinder_path_graph"
 
     # First-run data downloads for local docker compose development. When set,
     # the worker fetches a ``.tar.gz`` from this URL on startup (if the LMDB
@@ -368,6 +377,7 @@ class Settings(BaseSettings):
     omnicorp_lmdb_url: str = ""
     pathfinder_embeddings_url: str = ""
     pathfinder_search_graph_url: str = ""
+    pathfinder_path_graph_url: str = ""
 
     # Socket timeout (seconds) for those startup dataset downloads. This bounds
     # each individual blocking socket operation -- the connect and every

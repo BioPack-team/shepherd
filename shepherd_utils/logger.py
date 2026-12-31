@@ -7,6 +7,9 @@ import os
 from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from typing import Any
+
+from .config import settings
 
 
 def trapi_log_level(levelno: int) -> str:
@@ -221,6 +224,69 @@ def ingest_query_logs(logger: logging.Logger, entries) -> None:
     handler = get_query_handler(logger)
     if handler is not None and entries:
         handler.ingest(entries)
+
+
+def take_callback_logs(
+    callback_response: dict[str, Any],
+    callback_id: str,
+    log_level: int,
+    logger: logging.Logger,
+) -> list[dict]:
+    """Take the log entries a subservice returned with its callback message.
+
+    The KG retrieval services report what they did -- which KPs they called,
+    what timed out, why an edge came back empty -- in the TRAPI ``logs`` list of
+    the response they post back to ``/callback``. Merging only ever builds a
+    fresh message, so those entries used to be dropped on the floor and never
+    reached the query's log list. Lift them out here so the caller can fold them
+    in alongside the merge's own records.
+
+    Each entry is tagged with the callback id it arrived under, the same
+    ``[callback_id]`` prefix the lookup worker and the callback handler use.
+    One query fans out into many retrievals whose logs all land in one list, so
+    the tag is what ties a line back to the retrieval that emitted it -- and
+    joins it to the dispatch and merge lines on either side.
+
+    The field is removed from the callback message itself: the merged
+    response's logs are added from the log store when the query finishes, so a
+    leftover list here would show up twice in that payload (the direct-lookup
+    path returns the callback message as the accumulator verbatim).
+
+    Entries below the query's requested ``log_level`` are dropped, matching what
+    the rest of the pipeline persists.
+    """
+    logs = callback_response.pop("logs", None)
+    if not logs:
+        return []
+    if not isinstance(logs, list):
+        logger.warning(
+            f"Callback {callback_id} returned a non-list 'logs' field; ignoring it."
+        )
+        return []
+    entries = []
+    for log in logs:
+        if not isinstance(log, dict):
+            # Not a TRAPI LogEntry, but there's still something a human wrote in
+            # there -- keep it rather than silently dropping it.
+            entries.append({"message": f"[{callback_id}] {log}", "level": "INFO"})
+            continue
+        # An entry whose level we don't recognize (or that has none) isn't
+        # filtered -- we can't tell how loud it is, so we keep it.
+        level = LOG_LEVELS.get(str(log.get("level", "")).upper())
+        if level is not None and level < log_level:
+            continue
+        message = log.get("message")
+        log["message"] = f"[{callback_id}] {message}" if message else f"[{callback_id}]"
+        entries.append(log)
+    max_logs = settings.merge_max_callback_logs
+    if max_logs > 0 and len(entries) > max_logs:
+        dropped = len(entries) - max_logs
+        entries = entries[:max_logs]
+        logger.warning(
+            f"Callback {callback_id} returned {dropped} log entries beyond the "
+            f"{max_logs}-entry cap; the rest were dropped."
+        )
+    return entries
 
 
 def get_logging_config():

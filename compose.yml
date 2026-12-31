@@ -530,8 +530,10 @@ services:
     init: true
     environment:
       <<: *postgres_budget
-    cpus: 1
-    mem_limit: 5g
+    # With a path graph it scores its paths itself: up to 4 queries at a time,
+    # one on all 4 CPUs while it is alone. Without one, 1 CPU is enough.
+    cpus: 4
+    mem_limit: 10g
     platform: linux/amd64
     build:
       context: .
@@ -552,6 +554,9 @@ services:
       # the worker downloads + extracts the search graph into this mount on
       # startup (see README "Worker data (LMDB / sqlite) downloads").
       - ./pathfinder_search_graph:/app/pathfinder_search_graph
+      # Optional, and then all it needs: README "The aragorn pathfinder's path
+      # graph"
+      - ./pathfinder_path_graph:/app/pathfinder_path_graph
       - ./pathfinder_embeddings:/app/pathfinder_embeddings
   aragorn_omnicorp:
     container_name: aragorn_omnicorp

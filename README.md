@@ -115,6 +115,7 @@ commit to git (they're gitignored and volume-mounted from the host):
 - **`aragorn_omnicorp`** → `./omnicorp_lmdb/` (`curies.lmdb`, `shared_counts.lmdb`, and optionally `shared_counts.csr`, see below)
 - **`aragorn_graphenrich`** → `./graphenrich/` (`graphenrich.duckdb`)
 - **`score_paths`** → `./pathfinder_embeddings/` (a directory-style LMDB)
+- **`aragorn_pathfinder`** → `./pathfinder_search_graph/` (`offsets.npy`, `neighbors.npy`, `weights.npy`, `nodes.txt`), or `./pathfinder_path_graph/`, see below
 - **`arax_pathfinder`** → `./arax_pathfinder_dbs/` (`curie_ngd_v1.0_<tier-version>.sqlite`, `tier0-info-for-overlay_v1.0_<tier-version>.sqlite`, `general_concepts.json`)
 - **arax** (the in-process ARAX port) → `./arax_dbs/` (`curie_to_pmids_v1.0_<tier-version>.sqlite`, `ExplainableDTD_v1.0-<tier-version>-all_with_paths.db`, `fda_approved_drugs_v1.0.pickle`, `COHDdatabase_v1.0_KG2.8.0.db`), plus the arax_pathfinder sqlite dbs in `./arax_pathfinder_dbs/`. The server's ARAX API fetches `autocomplete_v1.0_<tier-version>.sqlite` into the same `./arax_dbs/` (and keeps its meta-KG backups there). The arax worker also caches the Biolink model and ARAX's Biolink lookup map in `./arax_dbs/biolink/`, built at startup so it survives restarts (`ARAX_BIOLINK_CACHE_DIR` moves it).
 
@@ -131,6 +132,25 @@ PATHFINDER_EMBEDDINGS_URL=https://example.org/path/pathfinder_embeddings.tar.gz
 
 The archive for each dataset should contain the expected files at its top level: `curies.lmdb` and
 `shared_counts.lmdb` for omnicorp, `data.mdb` (and `lock.mdb`) for the embeddings.
+
+**The aragorn pathfinder's path graph.** `aragorn_pathfinder` finds its paths in
+`./pathfinder_search_graph/`, looks up the edges of up to 12,000 of them, and `score_paths` scores those.
+With a path graph in `./pathfinder_path_graph/` it answers in one step instead: everything the reranker
+reads about a hop is in the file, so it scores the paths first and looks up edges only for the ones it
+keeps. The search and the scores are the same; only the order of the work changes. Build it once per graph
+release, from the search graph, the embeddings and the KGX files they were built from:
+
+```sh
+python scripts/build_aragorn_path_graph.py --search-graph pathfinder_search_graph \
+    --embeddings pathfinder_embeddings --nodes nodes.jsonl --edges edges.jsonl \
+    --release <graph release> --out pathfinder_path_graph
+```
+
+Or set `PATHFINDER_PATH_GRAPH_URL` to a `.tar.gz` of one. The worker then needs no search graph. It uses
+the path graph for the default Aragorn pathfinder workflow; with any other workflow it only searches it,
+and the steps run one by one. To go back, empty the directory and unset the URL. The path graph, the
+embeddings and Retriever should be on the same release: a kept path whose hop Retriever no longer has is
+dropped, and the log says how many were. `benchmarks/aragorn_pathfinder/` has the measurements.
 
 **The omnicorp shared counts as a CSR file.** `aragorn_omnicorp` reads its shared counts from
 `shared_counts.csr` instead of `shared_counts.lmdb` when that file is there. It holds the same pairs in
