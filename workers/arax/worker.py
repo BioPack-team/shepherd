@@ -491,10 +491,29 @@ def prepare_pool_child(prewarmed: bool = False) -> bool:
     return True
 
 
+def warm_query_checks() -> None:
+    """Load what checking a child's first query otherwise loads: the Biolink
+    model's qualifiers (a YAML parse), and the NodeSynonymizer's and xCRG's
+    Biolink toolkits (another each, and a download). About two seconds."""
+    from types import SimpleNamespace
+
+    from xcrg import Stub_Reporter, biolink
+
+    from shepherd_utils.arax import ARAX_query
+    from shepherd_utils.arax.NodeSynonymizer import node_synonymizer
+
+    node_synonymizer.get_bmt_toolkit()
+    ARAX_query._get_valid_biolink_predicates()
+    ARAX_query._get_valid_biolink_qualifier_types()
+    biolink.get_bmt_toolkit(SimpleNamespace(reporter=Stub_Reporter()))
+    biolink.get_valid_aspect_qualifiers()
+
+
 def _warm_pool_child() -> None:
     """Pool prewarm hook (``ProcessPoolManager(warmup=...)``)."""
     try:
         prepare_pool_child(prewarmed=True)
+        warm_query_checks()
     except Exception as e:
         # The first query then does the setup, and its trace shows it
         logging.warning(f"arax pool child warmup failed: {type(e).__name__}: {e}")

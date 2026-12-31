@@ -242,6 +242,7 @@ def main() -> None:
 
     setup_started = time.perf_counter()
     instrument_arax(http_clients=True)
+    worker.warm_query_checks()  # a child's prewarm, or its first query
     try:
         from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 
