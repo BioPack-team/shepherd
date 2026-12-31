@@ -390,7 +390,7 @@ def xcrg(monkeypatch):
             },
         }
 
-    monkeypatch.setattr(connect_module.xcrg, "run_query", fake_run_query)
+    monkeypatch.setattr(connect_module.arax_xcrg_compact, "run_query", fake_run_query)
     return calls
 
 
@@ -471,7 +471,7 @@ def test_an_empty_xcrg_answer_is_neither_stored_nor_reused(
         xcrg.append((query, config))
         return {"message": {"query_graph": query["message"]["query_graph"]}}
 
-    monkeypatch.setattr(connect_module.xcrg, "run_query", empty)
+    monkeypatch.setattr(connect_module.arax_xcrg_compact, "run_query", empty)
     response = _response(XCRG_QG)
     ARAXConnect().apply(response, {"action": "xcrg"})
     assert any(
@@ -518,7 +518,7 @@ def test_xcrg_failure_is_a_500(monkeypatch):
     def boom(query, config, reporter):
         raise RuntimeError("no TFs")
 
-    monkeypatch.setattr(connect_module.xcrg, "run_query", boom)
+    monkeypatch.setattr(connect_module.arax_xcrg_compact, "run_query", boom)
     response = _response(XCRG_QG)
     ARAXConnect().apply(response, {"action": "xcrg"})
     assert response.status == "ERROR"

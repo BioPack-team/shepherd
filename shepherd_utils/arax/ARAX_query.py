@@ -54,6 +54,7 @@
 #     mapped to kp_timeout (DEC-29a)
 #   - from upstream trapi2.0 (6098d6ec, #2913): the NodeSynonymizer debug line logs
 #     resolve_name_resolver_url(), not the NAME_RESOLVER_URL fallback
+#   - connect() is told when it is the plan's last step (ARAXConnect.is_last_step, DEC-42)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import copy
 import sys
@@ -246,7 +247,9 @@ def finalize_trapi2_envelope(envelope, parameters=None):
             if analysis.edge_bindings or analysis.path_bindings:
                 analyses.append(analysis)
         result.analyses = analyses or None
-    if message.knowledge_graph is not None and message.knowledge_graph.edges:
+    # (a raw graph's edges are dicts: Shepherd's save prunes them the same way)
+    if (message.knowledge_graph is not None and message.knowledge_graph.edges
+            and not getattr(message.knowledge_graph, "raw", False)):
         for edge in message.knowledge_graph.edges.values():
             if edge.qualifiers is not None and not edge.qualifiers:
                 edge.qualifiers = None
@@ -1012,7 +1015,7 @@ class ARAXQuery:
             action_stats = { }
             actions = result.data['actions']
             action = None
-            for action in actions:
+            for i, action in enumerate(actions):
                 # Note: This logging message is keyed off to provide progress updates to the RTX front-end.
                 response.info(f"Processing action '{action['command']}' with parameters {action['parameters']}")
 
@@ -1066,6 +1069,8 @@ class ARAXQuery:
                         response.debug(f"After filtering, there are {len(response.envelope.message.results)} results")
 
                     elif action['command'] == 'connect':
+                        # Shepherd: xCRG's answer stays plain dicts when no later step reads it
+                        connect.is_last_step = i + 1 == len(actions) or actions[i + 1]['command'] == 'return'
                         connect.apply(response, action['parameters'])
 
                     elif action['command'] == 'return':
