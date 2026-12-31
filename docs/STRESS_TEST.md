@@ -2,8 +2,8 @@
 
 Not for merging. It is the ARAX experiments branch
 (`claude/vibrant-mayer-8qctiy`, which contains #287) with the pathfinder's
-search graph and entry worker (#299) and BTE's template changes (#293) merged
-in. Everything is on by default in `compose.yml`; its comments that say
+search graph and entry worker (#299), BTE's template changes (#293) and the fix
+for ARS queries that stay Running (`claude/gifted-brahmagupta-j34j0n`) merged in. Everything is on by default in `compose.yml`; its comments that say
 THROWAWAY BRANCH mark what differs from the pull requests:
 
 - `arax_lookup` runs ARAX in Shepherd, with all 12 switches, the Node
@@ -29,10 +29,11 @@ THROWAWAY BRANCH mark what differs from the pull requests:
    docker compose run --rm --no-deps --user root -v .:/repo arax_lookup sh -c "cp -r /repo/arax_pathfinder_search_graph /fast/ && chmod -R 777 /fast"
    ```
 
-3. Start, and check that everything is really in use:
+3. Start, and check that everything is really in use. Without `--profile ars`
+   the ARS workers are not rebuilt and keep running their old code:
 
    ```
-   docker compose up -d --build
+   docker compose --profile ars up -d --build
    python scripts/stress_preflight.py
    ```
 
@@ -54,3 +55,12 @@ docker compose logs --since 10m arax_lookup arax_pathfinder bte_lookup | grep -i
 
 `arax_lookup` answers 4 queries at a time (its 4 CPUs) and `arax_pathfinder` 6.
 More than that wait in the queue.
+
+For queries sent through the ARS, the watchdog says when it had to move one on:
+
+```
+docker compose --profile ars logs --since 30m ars_watchdog
+```
+
+`Stalled parents: {'completed': 2}` means two queries had lost the event that
+finishes them. `woken` means responses were still waiting to be merged.
