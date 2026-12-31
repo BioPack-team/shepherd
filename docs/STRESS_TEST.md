@@ -64,3 +64,14 @@ docker compose --profile ars logs --since 30m ars_watchdog
 
 `Stalled parents: {'completed': 2}` means two queries had lost the event that
 finishes them. `woken` means responses were still waiting to be merged.
+
+A full Redis used to evict the 45-second merge locks first, so that two workers
+merged the same query (`its merge counts disagree (merge_count=5 orig_count=3)`).
+On this branch a lock outlives every payload, and `ars_merge` records nothing
+once it lost its lock. Whether Redis filled up during the test:
+
+```
+docker compose exec shepherd_broker redis-cli -a supersecretpassword --no-auth-warning info stats
+```
+
+`evicted_keys` above 0 means it did. It starts again from 0 when Redis restarts.
