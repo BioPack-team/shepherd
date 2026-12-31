@@ -106,6 +106,18 @@ def load_reranker(txn):
             "the embeddings LMDB holds SAPBERT's vectors (pathfinder "
             "embeddings version 1), not the model's tokens; serve version 2"
         )
+    if not hasattr(torch.jit, "load"):
+        # torch 2.16 removed the torch.jit frontend, so a TorchScript archive
+        # can no longer be loaded from Python at all -- torch.load refuses one
+        # too. requirements.txt caps torch below 2.16 for exactly this; say so
+        # rather than leaving the bare AttributeError from the line below.
+        raise RuntimeError(
+            f"torch {torch.__version__} has no torch.jit.load: it dropped "
+            "TorchScript, which is the format the embeddings LMDB holds the "
+            "reranker in. Install torch<2.16 (see "
+            "workers/score_paths/requirements.txt), or rebuild the embeddings "
+            "with a reranker exported through torch.export"
+        )
     model = torch.jit.load(io.BytesIO(blob), map_location="cpu")
     model.eval()
     config["length_scale"] = {

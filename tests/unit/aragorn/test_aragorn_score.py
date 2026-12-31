@@ -1,8 +1,17 @@
 import copy
 import logging
 
+import pytest
+
 from tests.helpers.generate_messages import response_1
-from workers.aragorn_score.worker import aragorn_score
+from workers.aragorn_score.worker import aragorn_score, settings
+
+
+@pytest.fixture(autouse=True)
+def _python_scorer(monkeypatch):
+    """These test the Python Ranker; the Rust scorer is the default (and its
+    own tests are in test_aragorn_scorer_modes.py)."""
+    monkeypatch.setattr(settings, "aragorn_scorer", "python")
 
 
 def test_aragorn_ranker_loads_scores_and_saves(mocker):

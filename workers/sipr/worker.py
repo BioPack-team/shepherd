@@ -9,6 +9,7 @@ from copy import deepcopy
 from typing import Optional
 
 import httpx
+import orjson
 import networkx as nx
 
 from shepherd_utils.config import settings
@@ -220,10 +221,13 @@ async def run_trapi(query, logger, timeout: float = MAX_QUERY_TIME):
         async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.post(
                 settings.sync_kg_retrieval_url,
-                json=query,
+                content=orjson.dumps(query),
+                headers={"Content-Type": "application/json"},
             )
         response.raise_for_status()
-        return response.json()
+        # orjson, not httpx's stdlib ``.json()``: several times faster on a
+        # large retrieval answer, which is parsed on the event loop.
+        return orjson.loads(response.content)
     except Exception as e:
         logger.error(f"Failed to get a good response from kg retrieval: {str(e)}")
         raise

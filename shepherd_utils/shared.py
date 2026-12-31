@@ -19,7 +19,6 @@ from opentelemetry.trace import Status, StatusCode
 
 from .broker import (
     add_task,
-    broker_client,
     broker_health,
     get_task,
     mark_task_as_complete,
@@ -42,60 +41,13 @@ from .logger import (
 )
 from .reclaim import reclaim_orphaned
 from .query_errors import QueryError, error_status
-from .response_limit import fail_response_too_large
+from .response_limit import fail_response_too_large, get_too_large_reason
 from .trapi import binding_ids, edge_support_graphs
 from .task_deadline import (
     TIMEOUT_STATUS,
     carry_deadline,
     seconds_overdue,
 )
-
-# Cap each per-stream duration queue so a stopped monitor can't OOM the broker.
-# 10k entries per stream is well above what we'd accumulate in a 30s drain
-# window even at peak load.
-_DURATION_QUEUE_CAP = 10000
-
-
-def _duration_key(stream: str) -> str:
-    return f"monitor:task_durations:{stream}"
-
-
-async def _record_task_duration(
-    stream: str,
-    started_at_str: str,
-    logger: logging.Logger,
-) -> None:
-    """Push ``ms_elapsed`` onto the per-stream duration list for the monitor."""
-    if not started_at_str:
-        return
-    try:
-        duration_ms = max(0, int((time.time() - float(started_at_str)) * 1000))
-    except (TypeError, ValueError):
-        return
-    try:
-        pipe = broker_client.pipeline()
-        pipe.lpush(_duration_key(stream), str(duration_ms))
-        pipe.ltrim(_duration_key(stream), 0, _DURATION_QUEUE_CAP - 1)
-        await pipe.execute()
-    except Exception as e:
-        logger.debug(f"Failed to record task duration for {stream}: {e}")
-
-
-async def record_task_duration(
-    stream: str,
-    task: Tuple[str, dict],
-    logger: logging.Logger,
-) -> None:
-    """Report a finished task's latency to the monitor.
-
-    ``wrap_up_task`` / ``handle_task_failure`` do this for the standard
-    workers. Workers that hand-roll their lifecycle and ACK directly
-    (finish_query, merge_message, the ars.* workers) call this after their
-    ACK, or they never show up in the monitor's per-worker latency charts.
-    """
-    fields = task[1] if len(task) > 1 and isinstance(task[1], dict) else {}
-    await _record_task_duration(stream, fields.get("_started_at", ""), logger)
-
 
 setup_logging()
 
@@ -977,9 +929,10 @@ async def wrap_up_task(
         raise_on_failure=True,
     )
 
-    await mark_task_as_complete(stream, group, task[0], logger)
+    await mark_task_as_complete(
+        stream, group, task[0], logger, started_at=task[1].get("_started_at", "")
+    )
     await save_logs(task[1]["response_id"], logger)
-    await _record_task_duration(stream, task[1].get("_started_at", ""), logger)
 
 
 async def handle_task_failure(
@@ -1030,9 +983,10 @@ async def handle_task_failure(
         )
         await save_logs(task[1]["response_id"], logger)
         return
-    await mark_task_as_complete(stream, group, task[0], logger)
+    await mark_task_as_complete(
+        stream, group, task[0], logger, started_at=task[1].get("_started_at", "")
+    )
     await save_logs(task[1]["response_id"], logger)
-    await _record_task_duration(stream, task[1].get("_started_at", ""), logger)
 
 
 # Proxy tracer: resolves to whatever provider the worker process set up via
@@ -1058,8 +1012,20 @@ async def _guard_response_size(
     callbacks cleared, CRITICAL log) and the error re-raised so the lifecycle
     routes the task to ``finish_query``, which records ``RESPONSE_TOO_LARGE``.
 
-    A cap of 0 (the default) disables the check without touching the
-    datastore.
+    A response already discarded is stopped here too, by its marker rather
+    than its size. The discard leaves a small tombstone in the big response's
+    place, which sails through the size check below, so every operation left
+    in the workflow used to run its whole job over an empty message -- a
+    too-large query's logs showed omnicorp, scoring, sorting and filtering all
+    running after the discard, as though the error had been shrugged off.
+    There is nothing left for them to do: the marker is permanent, and
+    ``finish_query`` ends the query with ``RESPONSE_TOO_LARGE`` whatever status
+    this failure carries. ``finish_query`` and ``merge_message`` have their own
+    lifecycles and never reach this guard, so nothing that still has work to do
+    is stopped by the marker.
+
+    A cap of 0 disables both checks without touching the datastore: nothing
+    can have been discarded under a cap that was never set.
     """
     if settings.max_response_size_bytes <= 0:
         return
@@ -1068,6 +1034,16 @@ async def _guard_response_size(
     query_id = fields.get("query_id")
     if not response_id or not query_id:
         return
+    discarded = await get_too_large_reason(response_id)
+    if discarded is not None:
+        logger.warning(
+            f"Response {response_id} was discarded as too large ({discarded}); "
+            f"skipping {stream} and finishing the query."
+        )
+        raise ResponseTooLargeError(
+            f"{stream}: response {response_id} was already discarded as too "
+            f"large ({discarded})"
+        )
     try:
         await enforce_response_size_limit(response_id, logger)
     except ResponseTooLargeError as e:
@@ -1124,8 +1100,9 @@ async def stop_task_for_finished_query(
         f"{stream}: query {fields.get('query_id')} has already finished; "
         f"stopping task {task[0]} without handing the query on ({error})."
     )
-    await mark_task_as_complete(stream, group, task[0], logger)
-    await _record_task_duration(stream, fields.get("_started_at", ""), logger)
+    await mark_task_as_complete(
+        stream, group, task[0], logger, started_at=fields.get("_started_at", "")
+    )
 
 
 async def run_task_lifecycle(
@@ -1389,12 +1366,19 @@ def merge_kgraph(og_message, new_message, source, logger: logging.Logger):
         if existing is None:
             og_edges[key] = value
             sources = value.get("sources")
-            if sources and not is_support_edge(value):
-                # Append the aggregator source if it isn't already present.
-                # Avoids the heavy combine_unique_dicts hashing for what is
-                # almost always a 3-element list.
-                if aggregator_source not in sources:
-                    sources.append(aggregator_source)
+            # Append the aggregator source if it isn't already present.
+            # Avoids the heavy combine_unique_dicts hashing for what is
+            # almost always a 3-element list. The presence check goes first:
+            # it is the cheap one, and it settles every edge of a graph
+            # being re-adopted (merge_message re-adopts its accumulated graph
+            # each pass), so the attribute scan in is_support_edge only runs
+            # for edges that may need the source.
+            if (
+                sources
+                and aggregator_source not in sources
+                and not is_support_edge(value)
+            ):
+                sources.append(aggregator_source)
             continue
         # Overlapping edge: merge attributes and sources. Same as for nodes,
         # read optional fields with .get() rather than subscripting. The

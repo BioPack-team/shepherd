@@ -1135,7 +1135,7 @@ async def load_message_compressed(
     if is_child:
         if delivered is None:
             return None
-        return await asyncio.to_thread(zstandard.compress, delivered)
+        return await asyncio.to_thread(shepherd_db.compress_blob, delivered)
     try:
         blob = await shepherd_db.data_db_client.get(str(message_id))
         if blob is not None:
@@ -1155,7 +1155,7 @@ async def load_message_compressed(
         return stored
     try:
         raw = await asyncio.to_thread(_decompress_payload_bytes, stored)
-        return await asyncio.to_thread(zstandard.compress, raw)
+        return await asyncio.to_thread(shepherd_db.compress_blob, raw)
     except Exception as e:
         logger.error(f"Undecodable durable payload for {message_id}: {e}")
         return None

@@ -28,6 +28,7 @@ try:
     import torch  # noqa: F401
 except ImportError:
     _torch = types.ModuleType("torch")
+    _torch.__version__ = "2.15.0"
     _torch.int64 = np.int64
     _torch.from_numpy = np.asarray
     _torch.full = lambda shape, value, dtype=None: np.full(shape, value, dtype=dtype)
@@ -251,6 +252,25 @@ def test_load_reranker(mocker):
         "embed_dim": 4,
         "token_dim": 2,
     }
+
+
+def test_load_reranker_says_what_a_torch_without_torchscript_means(monkeypatch):
+    """torch 2.16 dropped torch.jit, and with it every Python way of loading
+    the TorchScript archive the LMDB holds. Say which torch and what to do,
+    not `AttributeError: module 'torch.jit' has no attribute 'load'`."""
+    monkeypatch.delattr(scorer.torch.jit, "load", raising=False)
+    txn = FakeTxn(
+        {
+            scorer.MODEL_KEY: b"model bytes",
+            scorer.CONFIG_KEY: json.dumps(
+                {"length_scale": {"2": [0.5, 2]}, "embed_dim": 4, "token_dim": 2}
+            ).encode(),
+        }
+    )
+
+    with pytest.raises(RuntimeError, match="no torch.jit.load") as caught:
+        scorer.load_reranker(txn)
+    assert "torch<2.16" in str(caught.value)
 
 
 def test_load_reranker_refuses_sapbert_vectors(mocker):

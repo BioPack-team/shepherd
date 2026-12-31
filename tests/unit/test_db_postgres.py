@@ -12,7 +12,7 @@ the postgres path uses an in-process fake.
 import asyncio
 import logging
 import time
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from psycopg import OperationalError
@@ -389,13 +389,14 @@ async def test_initialize_db_skips_upgrades_when_indexes_present(mocker):
     """The pre-flight catalog check short-circuits the common case: when every
     upgrade index already exists, no advisory lock is taken and no DDL runs, so
     a whole fleet booting at once doesn't queue on one lock for a no-op."""
-    # +4: the ARS schema marker index (idx_ars_message_ref), the ARS
+    # +5: the ARS schema marker index (idx_ars_message_ref), the ARS
     # response-cache marker (idx_ars_response_cache_source), the ARS
-    # registry-retirement marker (idx_ars_message_agent) and the payload
-    # marker (idx_ars_message_stored) joined the pre-flight set when those
+    # registry-retirement marker (idx_ars_message_agent), the payload
+    # marker (idx_ars_message_stored) and the retained-rows marker
+    # (idx_ars_message_retained) joined the pre-flight set when those
     # upgrades were added to startup.
     mock_conn, mock_pool = _install_pool_mock(
-        mocker, cursor_fetchone=(len(db._SCHEMA_UPGRADES) + 4,)
+        mocker, cursor_fetchone=(len(db._SCHEMA_UPGRADES) + 5,)
     )
     await db.initialize_db()
     assert mock_pool.open.called
@@ -433,14 +434,68 @@ async def test_initialize_db_retries_schema_upgrades(mocker):
     assert sleep.await_count == 1
 
 
-# --- check_connection -----------------------------------------------------
+# --- pool checkout ---------------------------------------------------------
+
+
+def test_pool_checkout_pings_only_idle_connections():
+    """The pool's check/reset/configure hooks are the idle-only ones."""
+    assert db.pool._check is db.check_idle_connection
+    assert db.pool._reset is db._mark_idle
+    assert db.pool._configure is db._mark_idle
 
 
 @pytest.mark.asyncio
-async def test_check_connection_executes_select_one():
-    mock_conn = AsyncMock()
-    await db.check_connection(mock_conn)
-    mock_conn.execute.assert_awaited_once_with("SELECT 1")
+async def test_a_connection_back_from_use_moments_ago_is_not_pinged(
+    mocker, monkeypatch
+):
+    monkeypatch.setattr(db.settings, "postgres_pool_check_idle_sec", 30.0)
+    ping = mocker.patch.object(
+        db.AsyncConnectionPool, "check_connection", new_callable=AsyncMock
+    )
+    conn = MagicMock()
+    await db._mark_idle(conn)
+    await db.check_idle_connection(conn)
+    ping.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_connection_idle_past_the_threshold_is_pinged(mocker, monkeypatch):
+    monkeypatch.setattr(db.settings, "postgres_pool_check_idle_sec", 30.0)
+    ping = mocker.patch.object(
+        db.AsyncConnectionPool, "check_connection", new_callable=AsyncMock
+    )
+    conn = MagicMock()
+    setattr(conn, db._IDLE_SINCE, time.monotonic() - 31)
+    await db.check_idle_connection(conn)
+    ping.assert_awaited_once_with(conn)
+
+
+@pytest.mark.asyncio
+async def test_a_connection_with_no_idle_stamp_is_pinged(mocker):
+    """Defensive: a connection the hooks never saw is checked, not trusted."""
+    ping = mocker.patch.object(
+        db.AsyncConnectionPool, "check_connection", new_callable=AsyncMock
+    )
+    conn = MagicMock(spec=[])
+    await db.check_idle_connection(conn)
+    ping.assert_awaited_once_with(conn)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ping_propagates_so_the_pool_replaces_the_connection(
+    mocker, monkeypatch
+):
+    monkeypatch.setattr(db.settings, "postgres_pool_check_idle_sec", 0.0)
+    mocker.patch.object(
+        db.AsyncConnectionPool,
+        "check_connection",
+        new_callable=AsyncMock,
+        side_effect=OperationalError("terminating connection"),
+    )
+    conn = MagicMock()
+    await db._mark_idle(conn)
+    with pytest.raises(OperationalError):
+        await db.check_idle_connection(conn)
 
 
 # --- ARS registry retirement -------------------------------------------------

@@ -7,10 +7,10 @@ saved in ascending order of their best analysis's score.
 
 There are two implementations of the scorer:
 
-- **Python**: the `Ranker` in `worker.py`. This is the reference and the
-  default.
+- **Python**: the `Ranker` in `worker.py`. This is the reference, and the
+  fallback for a message the Rust scorer can't score.
 - **Rust**: `rust/`, built into the worker image as the `aragorn_score_rs`
-  Python module. It's about 10x faster at scoring and agrees with the Python
+  Python module. This is the default. It's about 10x faster at scoring and agrees with the Python
   scorer to about 1e-9 (1e-13 on well-conditioned graphs). It never decodes
   the message in Python: the stored
   blob goes in, and the scored blob comes out.
@@ -21,8 +21,8 @@ There are two implementations of the scorer:
 
 | value | what runs | what's saved |
 |---|---|---|
-| `python` (default) | the Python `Ranker` | Python's scores |
-| `rust` | the Rust scorer; Python for any message it can't score | Rust's scores |
+| `rust` (default) | the Rust scorer; Python for any message it can't score | Rust's scores |
+| `python` | the Python `Ranker` | Python's scores |
 | `shadow` | Python, then Rust on the same input | Python's scores |
 
 In `rust` mode, a message the Rust scorer can't score at all is scored by

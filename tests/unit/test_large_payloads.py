@@ -73,6 +73,49 @@ async def test_the_response_route_serves_the_stored_bytes(redis_mock, monkeypatc
     assert list(body)[-1] == "logs"
 
 
+async def test_the_sync_query_route_serves_the_stored_bytes(redis_mock, monkeypatch):
+    """/query used to decode the finished response and re-encode it on the
+    server's event loop; an OK one is now wrapped as stored, like /response."""
+    from shepherd_server.base_routes import ARATargetEnum, run_sync_query
+
+    from .test_callback_size_limit import _make_request
+
+    await db.save_response("resp-1", {"message": {"results": []}}, logger)
+    monkeypatch.setattr(
+        base_routes, "run_query", AsyncMock(return_value=("q-1", "resp-1", logger))
+    )
+    row = [None] * 12
+    row[7], row[9], row[10] = "resp-1", "COMPLETED", "OK"
+    monkeypatch.setattr(base_routes, "wait_for_query", AsyncMock(return_value=row))
+    monkeypatch.setattr(
+        base_routes,
+        "get_logs",
+        AsyncMock(return_value=[{"message": "hi", "level": "INFO"}]),
+    )
+    real = base_routes.get_message
+    raw_flags = []
+
+    async def _spy(message_id, _logger, raw=False):
+        raw_flags.append(raw)
+        return await real(message_id, _logger, raw=raw)
+
+    monkeypatch.setattr(base_routes, "get_message", _spy)
+    query = {"message": {}, "parameters": {"log_level": "DEBUG"}}
+
+    response = await run_sync_query(
+        ARATargetEnum.ARAGORN, _make_request(orjson.dumps(query), {})
+    )
+
+    assert response.status_code == 200
+    assert raw_flags == [True]  # never decoded into a Python tree
+    body = orjson.loads(response.body)
+    assert body["schema_version"]
+    assert body["parameters"] == {"log_level": "DEBUG"}
+    assert body["message"] == {"results": []}
+    assert "status" not in body
+    assert list(body)[-1] == "logs"
+
+
 async def test_an_unknown_response_is_404(redis_mock):
     """#182: a missing id raised KeyError out of the route as a 500."""
     response = await base_routes.get_query_response("no-such-response")

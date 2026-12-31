@@ -104,7 +104,7 @@ def _tail_frame(
     list is assembled from them as they are."""
     head = orjson.dumps({"status": status, "description": description})
     logs = b"[" + b",".join(bytes(entry) for entry in log_entries) + b"]"
-    return zstandard.compress(head[:-1] + b',"logs":' + logs + b"}")
+    return shepherd_db.compress_blob(head[:-1] + b',"logs":' + logs + b"}")
 
 
 async def _build(
@@ -122,7 +122,7 @@ async def _build(
     except Exception as e:
         logger.warning(f"Archiving {response_id} without its query: {e}")
     if not query_blob or bytes(query_blob[:4]) != ZSTD_MAGIC:
-        query_blob = zstandard.compress(_NULL)
+        query_blob = shepherd_db.compress_blob(_NULL)
     log_entries: List[bytes] = []
     try:
         log_entries = await shepherd_db.logs_db_client.lrange(response_id, 0, -1)
