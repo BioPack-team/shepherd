@@ -657,6 +657,7 @@ qedge, with creative-treats widening.
 | `fda_approved_drugs_v1.0.pickle` (tier0-20260408) | EXP-24 | Download set up (`arax` worker); placeholder URL (DEC-6) |
 | `autocomplete_v1.0_<tier>.sqlite` | AUX-02 | Download set up (server); placeholder URL (DEC-6) |
 | `general_concepts.json` | FKG-11, CON-02 | Yes: vendored in the ARAX library at the pinned commit. `arax.pathfinder` still reads GitHub `master` (C-7) |
+| `xcrg_tf_edges_v1.0_<tier>.sqlite` (Shepherd's; built by `shepherd_utils/arax_xcrg_tf_store.py`) | XCR-* | Optional, behind `ARAX_EXPERIMENTS=xcrg_tf_store`; not published yet (`docs/ARAX_EXPERIMENTS.md`) |
 | `transcription_factors.json` (bundled in the catrax-xcrg package, DEC-25) | XCR-03 | n/a |
 | Biolink 4.4.4 YAML / BiolinkHelper pickle (DEC-32; 4.2.5 upstream @ 9485431) | BL-* | Yes |
 

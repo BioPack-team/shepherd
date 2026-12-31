@@ -198,7 +198,9 @@ the real files are published; a single file can be pointed elsewhere with its ow
 (`ARAX_CURIE_TO_PMIDS_URL`, `ARAX_EXPLAINABLE_DTD_URL`, `ARAX_AUTOCOMPLETE_URL`,
 `ARAX_FDA_APPROVED_DRUGS_URL`, `ARAX_COHD_URL`), and each filename can be changed with its
 `ARAX_*_FILENAME` setting. COHD stays on its KG2.8.0 build and the FDA pickle has no tier version, so
-`ARAX_TIER_VERSION` does not affect those two. The two databases the pathfinder already downloads
+`ARAX_TIER_VERSION` does not affect those two. xCRG's TF edge file
+(`xcrg_tf_edges_v1.0_<tier-version>.sqlite`, `ARAX_XCRG_TF_EDGES_URL`) is optional and only fetched when it
+is switched on; see `docs/ARAX_EXPERIMENTS.md`. The two databases the pathfinder already downloads
 (`curie_ngd`, `tier0-info-for-overlay`) are not duplicated here; ARAX workers that need them use
 `arax_pathfinder_sqlite_paths()`. The deployment notes below apply to `ARAX_DBS_DIR` in the same way.
 

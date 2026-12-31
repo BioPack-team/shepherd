@@ -8,15 +8,15 @@ column) and lose its switch.
 ```
 ARAX_EXPERIMENTS=xcrg_compact,raw_message,fast_save,xcrg_parallel   # MVP2
 ARAX_EXPERIMENTS=xcrg_tf_store,raw_message,fast_save                # MVP2, with the TF file
-ARAX_XCRG_TF_STORE=/path/tf_store.sqlite                            # ... which is here
+ARAX_XCRG_TF_STORE=/path/tf_edges.sqlite                            # ... if not in ARAX_DBS_DIR
 ARAX_EXPERIMENTS=fast_save,lite_models,lazy_attributes,shared_normalizer,filter_once,fast_ranker,fast_ngd,fast_pairs  # lookup, MVP1
 ```
 
 | Switch | What it does | Answer | Long-term home |
 |---|---|---|---|
 | `xcrg_compact` | xCRG on plain dicts instead of pydantic objects (`shepherd_utils/arax_xcrg_compact.py`) | Identical | `catrax-xcrg` |
-| `xcrg_parallel` | With `xcrg_compact`: all 7 of xCRG's lookups at once, not 1, then 3, then 3 | Identical | `catrax-xcrg` |
-| `xcrg_tf_store` | xCRG with its fixed TF edges on disk (`shepherd_utils/arax_xcrg_tf_store.py`) | Not always identical: see below | A file built with each graph release, or a Gandalf route |
+| `xcrg_parallel` | With `xcrg_compact`: all 7 of xCRG's lookups at once, not 1, then 3, then 3. Retriever can take it (2026-12-31) | Identical | `catrax-xcrg` |
+| `xcrg_tf_store` | xCRG with its fixed TF edges on disk (`shepherd_utils/arax_xcrg_tf_store.py`) | Not always identical: see below | A file shipped with each ARAX release (decided 2026-12-31) |
 | `raw_message` | xCRG's finished answer is not converted to ARAX objects and back | Identical | ARAX port |
 | `lite_models` | ARAX's generated models share one schema per class | Identical | ARAX port |
 | `lazy_attributes` | With `lite_models`: an edge's attributes stay dicts until they are read | Identical | ARAX port |
@@ -49,12 +49,42 @@ edges.
 - `NCBIGene:1956` and `NCBIGene:7124`: one answer lacks one supporting edge.
   Gandalf leaves it out when it is asked for one hop on its own.
 
-**Not ready for production.** The file describes one version of the graph. It has to be built again when the
-graph is, and nothing checks that yet:
+Swapping answers whose scores are exactly equal was accepted on 2026-12-31.
+
+## Shipping the TF file
+
+The file is one of ARAX's release files, `xcrg_tf_edges_v1.0_<tier>.sqlite` in
+`ARAX_DBS_DIR`. The `arax` worker fetches it at startup from
+`ARAX_DBS_BASE_URL` (or `ARAX_XCRG_TF_EDGES_URL`) when `xcrg_tf_store` is on.
+It is about 220 MB. Build it against the Retriever that serves the release's
+graph:
 
 ```
-python -m shepherd_utils.arax_xcrg_tf_store build PATH --retriever URL
+python -m shepherd_utils.arax_xcrg_tf_store build \
+    xcrg_tf_edges_v1.0_tier0-20260928.sqlite --retriever URL
 ```
+
+The build fails, and leaves no file, if any lookup is incomplete, if Retriever
+doesn't say which graph it answered from, or if that changes during the build.
+
+It has to describe the graph being queried, so it records what it was built
+from, and every query compares:
+
+| Recorded | Compared with |
+|---|---|
+| Graph version | `data_release_versions.translator_kg` in each of the query's Retriever responses |
+| `catrax-xcrg` version, which decides an edge's score | The installed one |
+| TF list | The query's |
+
+If anything differs, or the file is missing or unreadable, the query makes all
+of its lookups as if there were no file, and a warning says why. That process
+then leaves the file alone for 10 minutes, so the check doesn't cost each query
+three lookups. So a graph update without a new file makes MVP2 slower, not
+wrong. The tier in the file's name is not part of the check: Retriever's
+version and ARAX's tier are set separately.
+
+One gap is Retriever's: it reports the version from metadata it caches, so for
+a short time after the graph is replaced it can name the old one.
 
 ## Measuring
 
