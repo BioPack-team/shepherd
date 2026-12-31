@@ -1,0 +1,84 @@
+# ARAX performance experiments
+
+Switches that make the in-process ARAX port faster, on top of the changes in
+`docs/ARAX_PERFORMANCE.md`. **All are off by default.** They exist to be
+measured; each one that is kept should move to its long-term home (last
+column) and lose its switch.
+
+```
+ARAX_EXPERIMENTS=xcrg_compact,raw_message,fast_save,xcrg_parallel   # MVP2
+ARAX_EXPERIMENTS=xcrg_tf_store,raw_message,fast_save                # MVP2, with the TF file
+ARAX_XCRG_TF_STORE=/path/tf_store.sqlite                            # ... which is here
+ARAX_EXPERIMENTS=fast_save,lite_models,lazy_attributes,shared_normalizer,filter_once,fast_ranker,fast_ngd,fast_pairs  # lookup, MVP1
+```
+
+| Switch | What it does | Answer | Long-term home |
+|---|---|---|---|
+| `xcrg_compact` | xCRG on plain dicts instead of pydantic objects (`shepherd_utils/arax_xcrg_compact.py`) | Identical | `catrax-xcrg` |
+| `xcrg_parallel` | With `xcrg_compact`: all 7 of xCRG's lookups at once, not 1, then 3, then 3 | Identical | `catrax-xcrg` |
+| `xcrg_tf_store` | xCRG with its fixed TF edges on disk (`shepherd_utils/arax_xcrg_tf_store.py`) | Not always identical: see below | A file built with each graph release, or a Gandalf route |
+| `raw_message` | xCRG's finished answer is not converted to ARAX objects and back | Identical | ARAX port |
+| `lite_models` | ARAX's generated models share one schema per class | Identical | ARAX port |
+| `lazy_attributes` | With `lite_models`: an edge's attributes stay dicts until they are read | Identical | ARAX port |
+| `fast_save` | The response, and the KP cache entry, are encoded once with orjson | Identical | Shepherd |
+| `shared_normalizer` | One Node Normalizer cache per query, not per `NodeSynonymizer` | Identical | ARAX port |
+| `filter_once` | General concepts are looked for once per node, not per edge | Identical | ARAX upstream |
+| `fast_ranker` | Two-node results are scored from their edge weights, without networkx | Identical | ARAX upstream |
+| `fast_pairs` | NGD's own Resultify run stops at the results; about 0.4 s on the largest MVP1 query, nothing on smaller ones | Identical | ARAX upstream |
+| `fast_ngd` | NGD neighbor lists are parsed with orjson, PMID sets made on demand; about 30 MB less memory, no measurable time | Identical | ARAX upstream |
+| `fast_resultify` | Result graphs are copied without `deepcopy`; no measurable gain | Identical | None: drop it |
+
+One change has no switch: pool children load the Biolink model's qualifiers
+and the two Biolink toolkits ahead of their first query (`warm_query_checks`
+in `workers/arax/worker.py`). It takes about two seconds off that query.
+
+"Identical" means the whole stored response is the same, with timestamps
+masked, for every query measured. The package sums an answer's score in the
+order of a Python set, so the measurements fix `PYTHONHASHSEED`; without it
+the last digits of a score differ between two runs of the same code.
+
+## What the TF store changes in an answer
+
+It was compared by content on seven MVP2 queries, 500 answers each. Generated
+ids differ in all of them, because support graph ids hash the order of their
+edges.
+
+- Four queries: the same answers in the same places with the same evidence.
+- `NCBIGene:2645`: four answers at the 500 cut-off are replaced by four others
+  with exactly the same score. 500 answers share 218 distinct scores.
+- `NCBIGene:1956` and `NCBIGene:7124`: one answer lacks one supporting edge.
+  Gandalf leaves it out when it is asked for one hop on its own.
+
+**Not ready for production.** The file describes one version of the graph. It has to be built again when the
+graph is, and nothing checks that yet:
+
+```
+python -m shepherd_utils.arax_xcrg_tf_store build PATH --retriever URL
+```
+
+## Measuring
+
+```
+python benchmarks/arax/savings/run.py queries.json --out DIR --repeats 3 \
+    --retriever-latency 1 --keep-answers --experiments A,B A,B,C
+python benchmarks/arax/savings/load.py --queries DIR/queries --tape DIR/tape \
+    --only mvp2-increased-large --copies 5 --workers 4
+```
+
+`run.py` alternates the versions, each in a new, warmed process, and compares
+every answer with the first version's. Compare only within one invocation: the
+same code has differed by up to 20% between two of them. `load.py` gives a pool of
+processes a queue of queries and reports queries per minute.
+
+## Tried, and not worth pursuing
+
+- **Rust, or edges kept as bytes.** On a 71.5 MB answer with 29,174 edges,
+  parsing the edges takes 0.22 s and splicing their bytes into the response
+  saves 0.03 s more. With the provenance edits, at most about 0.4 s of 3.6 s.
+- **The TF store joined on the TF alone.** Edges found on a gene were paired
+  with edges found on one of its isoforms, which gave 19-25 answers per query
+  evidence that a two-hop lookup doesn't. It joins on the node actually used.
+
+Results and recommendations: the report "Making the ARAX worker faster"
+(https://claude.ai/artifact/JGabykY6rmq8qbG6TTDaZ4; private to its owner
+unless shared).
