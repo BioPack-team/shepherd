@@ -36,6 +36,7 @@ import os
 import sys
 from typing import Union, Iterable, cast, Optional, DefaultDict, Any
 import collections.abc
+from shepherd_utils import arax_experiments
 from shepherd_utils.arax.ARAX_response import ARAXResponse
 
 __author__ = 'Stephen Ramsey and Amy Glen'
@@ -1191,7 +1192,9 @@ def _get_results_for_kg_by_qg(kg: KnowledgeGraph,              # all nodes *must
                                                                        edge_keys_by_subject_collapsed, edge_keys_by_object_collapsed,
                                                                        edge_keys_by_node_pair_collapsed,
                                                                        ignore_edge_direction, log,
-                                                                       base_result_graphs=copy.deepcopy(result_graphs_required))
+                                                                       base_result_graphs=[_copy_result_graph(g) for g in result_graphs_required]
+                                                                       if arax_experiments.on("fast_resultify")
+                                                                       else copy.deepcopy(result_graphs_required))
                 log.debug(f"Created {len(result_graphs_for_option_group)} option group {option_group_id} result graphs")
             option_group_results_dict[option_group_id] = result_graphs_for_option_group
 
@@ -1424,6 +1427,12 @@ def _create_new_empty_result_graph() -> dict[str, DefaultDict[Any, set[Any]]]:
 
 
 def _copy_result_graph(result_graph: dict[str, DefaultDict[str, set[str]]]) -> dict[str, DefaultDict[str, set[str]]]:
+    if arax_experiments.on("fast_resultify"):
+        # Shepherd: what deepcopy does for these dicts of sets of strings. It rebuilds each
+        # set from a list of its members, which decides the order the copy iterates in.
+        return {part: collections.defaultdict(members.default_factory,
+                                              {key: set(list(ids)) for key, ids in members.items()})
+                for part, members in result_graph.items()}
     result_graph_copy = copy.deepcopy(result_graph)
     return result_graph_copy
 

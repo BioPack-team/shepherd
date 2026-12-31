@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from shepherd_utils import arax_experiments, arax_fast_steps, arax_normalization
-from shepherd_utils.arax import ARAX_ranker
+from shepherd_utils.arax import ARAX_ranker, ARAX_resultify
 from shepherd_utils.arax.ARAX_response import ARAXResponse
 from shepherd_utils.arax.Filter_KG.remove_nodes import RemoveNodes
 from shepherd_utils.arax.NodeSynonymizer.node_synonymizer import NodeSynonymizer
@@ -242,3 +242,26 @@ def test_fast_ngd_reads_the_same_values_and_papers(enable):
     expected = looked_up()
     assert len({value for value, _ in expected}) > 20
     assert looked_up("fast_ngd") == expected
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_a_result_graph_s_copy_is_what_deepcopy_makes(enable, seed):
+    rng = random.Random(seed)
+    graph = ARAX_resultify._create_new_empty_result_graph()
+    for part, key in [("nodes", "n0"), ("nodes", "n1"), ("edges", "e0")]:
+        ids = {f"X:{rng.randrange(10**6)}" for _ in range(rng.randrange(1, 200))}
+        for gone in rng.sample(sorted(ids), len(ids) // 2):
+            ids.remove(gone)  # a set that has shrunk iterates in another order
+        graph[part][key] = ids
+
+    enable()
+    expected = ARAX_resultify._copy_result_graph(graph)
+    enable("fast_resultify")
+    copied = ARAX_resultify._copy_result_graph(graph)
+
+    def in_order(g):
+        return {p: {k: list(v) for k, v in members.items()} for p, members in g.items()}
+
+    assert copied == graph and in_order(copied) == in_order(expected)
+    assert copied["nodes"]["missing"] == set() and "missing" not in graph["nodes"]
+    assert copied["nodes"]["n0"] is not graph["nodes"]["n0"]
