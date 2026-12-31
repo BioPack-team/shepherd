@@ -127,6 +127,12 @@ graph's nodes and edges (subject, predicate, object). Timestamps are ignored.
 When the baseline's own runs differ from each other, a variant's difference
 says so.
 
+## When the times look wrong
+
+`python benchmarks/arax/savings/where.py savings_results mvp2-increased-large`
+prints each saved run's steps, switches on or off, and checks how fast this
+machine's CPU and the TF edge file's disk are. It runs no query.
+
 ## Limits
 
 - One query at a time. What a change does for many concurrent queries (CPU
