@@ -6,6 +6,7 @@
 #     the qedge's EdgeBinding.ids (1.x appended an EdgeBinding(id=...) to the qedge's list), in the same order
 #   - from upstream trapi2.0 (b5d02852): node bindings read with .get() in get_node_pairs_to_overlay and
 #     _bind_overlay_edges (a result with no binding for a qnode contributes no curies instead of raising KeyError)
+#   - get_node_pairs_to_overlay's own Resultify run stops at the results (DEC-46)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 # This file contains utilities/helper functions for general use within the Overlay module
 import itertools
@@ -41,6 +42,7 @@ def get_node_pairs_to_overlay(subject_qnode_key: str, object_qnode_key: str, que
 
     # Compute results using Resultify so we can see which nodes appear in the same results
     resultifier = ARAXResultify()
+    resultifier.results_only = True  # Shepherd: this message is thrown away
     sub_response = ARAXResponse()
     sub_response.envelope = Response()
     sub_response.envelope.message = Message()

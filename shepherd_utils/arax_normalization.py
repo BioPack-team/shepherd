@@ -19,7 +19,7 @@ the query's mode:
   for a query node without one, the query graph interpreter).
 
 The mode is ``parameters.arax_node_normalization`` when the query sets it to
-one of those, else ``settings.arax_node_normalization``. It is set for the
+one of those, else ``settings.arax_node_normalization`` (``query_nodes``). It is set for the
 duration of a query by the ``arax`` worker (``query_mode``); outside a query
 (the server's ``/entity`` lookups, for example) it is ``on``.
 
@@ -32,6 +32,7 @@ import sys
 from collections import defaultdict
 from typing import Iterator, Optional
 
+from shepherd_utils import arax_fast_steps
 from shepherd_utils.config import settings
 from shepherd_utils.trapi import query_parameters
 
@@ -92,7 +93,8 @@ def query_mode(query: Optional[dict]) -> Iterator[str]:
     reset()
     _mode = resolve_mode(query)
     try:
-        yield _mode
+        with arax_fast_steps.query_cache():
+            yield _mode
     finally:
         _mode = "on"
 

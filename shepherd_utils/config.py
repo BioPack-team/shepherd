@@ -248,7 +248,7 @@ class Settings(BaseSettings):
     # knowledge-graph nodes, "on" for the query's own ids and names). A query's
     # parameters.arax_node_normalization overrides it; see
     # shepherd_utils/arax_normalization.py.
-    arax_node_normalization: str = "on"
+    arax_node_normalization: str = "query_nodes"
     # Where the ARAX port's BiolinkHelper caches the Biolink model and its
     # lookup map (must be writable; upstream writes next to its own source
     # file). Empty means {arax_dbs_dir}/biolink, on the mounted data volume, so

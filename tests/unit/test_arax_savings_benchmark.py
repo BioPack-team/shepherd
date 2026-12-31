@@ -22,8 +22,8 @@ import tape_proxy  # noqa: E402
 
 def test_the_variants_are_the_node_normalizer_modes():
     assert savings_run.variants() == {
-        "baseline": {"node_normalization": "on"},
-        "node_normalization=query_nodes": {"node_normalization": "query_nodes"},
+        "baseline": {"node_normalization": "query_nodes"},
+        "node_normalization=on": {"node_normalization": "on"},
         "node_normalization=off": {"node_normalization": "off"},
     }
 
@@ -204,9 +204,7 @@ def test_the_report_gives_each_changes_saving_and_answer():
     runs = {
         "mvp1/large": {
             "baseline": [_run(w, 8000, answer) for w in (10000, 10200, 9900)],
-            "node_normalization=query_nodes": [
-                _run(7000, 5000, answer) for _ in range(3)
-            ],
+            "node_normalization=on": [_run(7000, 5000, answer) for _ in range(3)],
             "node_normalization=off": [_run(9950, 8000, other) for _ in range(3)],
         }
     }
@@ -216,16 +214,14 @@ def test_the_report_gives_each_changes_saving_and_answer():
     assert "| mvp1/large | 1 | 1 | 10.0 | 8.0 | 500 |" in text
     # each change, with a saving inside the baseline's spread marked
     assert (
-        "| `node_normalization=query_nodes` | 3 | 7.0 | 5.0 | 500 | 3.0 (30%) | 3.0 (38%) | identical |"
+        "| `node_normalization=on` | 3 | 7.0 | 5.0 | 500 | 3.0 (30%) | 3.0 (38%) | identical |"
         in text
     )
     assert (
         "| `node_normalization=off` | 3 | 9.9 | 8.0 | 500 | ~0.1 (0%) | ~0.0 (0%) | 1 scores differ, by up to 0.1 |"
         in text
     )
-    assert (
-        "| `node_normalization=query_nodes` | 3.0 (30%) | 3.0 (38%) | 1 of 1 |" in text
-    )
+    assert "| `node_normalization=on` | 3.0 (30%) | 3.0 (38%) | 1 of 1 |" in text
     assert "| `node_normalization=off` | 0.1 (0%) | 0.0 (0%) | 0 of 1 |" in text
     # every query's baseline over its steps
     assert (

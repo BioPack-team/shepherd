@@ -56,8 +56,8 @@ def variants() -> dict[str, dict]:
     """name -> what the run changes: its Node Normalizer mode
     (``parameters.arax_node_normalization``). The baseline is the worker's
     default."""
-    out = {BASELINE: {"node_normalization": "on"}}
-    for mode in ("query_nodes", "off"):
+    out = {BASELINE: {"node_normalization": "query_nodes"}}
+    for mode in ("on", "off"):
         out[f"node_normalization={mode}"] = {"node_normalization": mode}
     return out
 

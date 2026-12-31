@@ -11,6 +11,8 @@
 #   - from upstream trapi2.0 (b5d02852, #2904): row_data items are never None (2.0 forbids
 #     null); _make_row_data_item maps None to "" (upstream wraps it in ResultRowDataInner;
 #     the port's Result.row_data is a plain list)
+#   - results are scored by arax_fast_steps.graph_scores: the same three scores, without networkx for
+#     two-node results (DEC-46)
 # See docs/ARAX_PORT_BASELINE.md and shepherd_utils/arax/README.md.
 import math
 import os
@@ -25,6 +27,7 @@ import re
 
 
 from typing import Union, Dict, Callable
+from shepherd_utils import arax_fast_steps
 from shepherd_utils.arax.ARAX_response import ARAXResponse
 from shepherd_utils.arax.query_graph_info import QueryGraphInfo
 
@@ -757,14 +760,10 @@ and [frobenius norm](https://en.wikipedia.org/wiki/Matrix_norm#Frobenius_norm).
         kg_edge_id_to_edge = self.kg_edge_id_to_edge
         kg_edge_id_to_edge = self.kg_edge_id_to_edge
 
-        ranks_list = list(map(_quantile_rank_list,
-                              map(lambda scorer_func: _score_result_graphs_by_networkx_graph_scorer(kg_edge_id_to_edge,
-                                                                                                    qg_nx,
-                                                                                                    results,
-                                                                                                    scorer_func),
-                                  [_score_networkx_graphs_by_max_flow,
-                                   _score_networkx_graphs_by_longest_path,
-                                   _score_networkx_graphs_by_frobenius_norm])))
+        # Shepherd: the max-flow, longest-path and Frobenius-norm scores without networkx where possible
+        ranks_list = [_quantile_rank_list(scores) for scores in
+                      arax_fast_steps.graph_scores(kg_edge_id_to_edge, message.query_graph, results,
+                                                   sys.modules[__name__])]
 
         result_scores = sum(ranks_list)/float(len(ranks_list))
 

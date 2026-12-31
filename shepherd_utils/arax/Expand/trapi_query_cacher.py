@@ -47,6 +47,7 @@ import aiohttp
 import requests
 from typing import cast, Any, Collection
 
+import orjson
 import redis
 import zstandard
 
@@ -90,7 +91,13 @@ def response_key(query_hash: str) -> str:
 
 
 def _encode(obj: Any) -> bytes:
-    return zstandard.compress(json.dumps(obj).encode())
+    # Shepherd: orjson where it can (DEC-44). It rejects what only json accepts
+    # (such as a number that isn't a string as a key), and json then decides.
+    try:
+        data = orjson.dumps(obj)
+    except TypeError:
+        data = json.dumps(obj).encode()
+    return zstandard.compress(data)
 
 
 def _decode(blob: bytes) -> Any:

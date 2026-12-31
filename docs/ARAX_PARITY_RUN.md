@@ -132,6 +132,9 @@ and log texts and timestamps.
 
 ## 4. Node normalization: can the calls go?
 
+(Since DEC-47 the default is `query_nodes`: they are gone for knowledge-graph
+nodes. Set `on` to compare with ARAX call for call.)
+
 The port's Node Normalizer calls take seconds on large answers (DEC-34).
 Two ways to measure whether ARAX needs them:
 
@@ -162,7 +165,7 @@ over all cases into `normalization.md` (and `normalization.json`) under
 
 ```bash
 python scripts/arax_compare.py \
-    --upstream http://localhost:5439/arax --upstream-params '{"arax_internal": true}' \
+    --upstream http://localhost:5439/arax --upstream-params '{"arax_internal": true, "arax_node_normalization": "on"}' \
     --port-params '{"arax_node_normalization": "off"}' --no-expected \
     --out responses/nodenorm-off
 ```
