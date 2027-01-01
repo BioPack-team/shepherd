@@ -53,6 +53,11 @@ services:
   # profile-disabled service before resolving `additional_contexts`, and then
   # every image that builds on it fails with "declares unknown service
   # shepherd_base as additional contexts".)
+  #
+  # No service sets `platform`: everything builds for the host's own
+  # architecture (amd64, or arm64 on an Apple Silicon Mac). Pinning one service
+  # doesn't pin the base it is built on, so an image could mix the two --
+  # aragorn_score's amd64 Rust wheel then failed to install on an arm64 base.
   shepherd_base:
     image: shepherd_base
     build:
@@ -66,7 +71,6 @@ services:
     container_name: shepherd_server
     cpus: 3
     mem_limit: 5g
-    platform: linux/amd64
     environment:
       <<: *postgres_budget
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-supersecretpassw0rd}
@@ -251,7 +255,6 @@ services:
       <<: *postgres_budget
     cpus: 2
     mem_limit: 5g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/merge_message/Dockerfile
@@ -274,7 +277,6 @@ services:
       <<: *postgres_budget
     cpus: 1
     mem_limit: 5g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/sort_results_score/Dockerfile
@@ -296,7 +298,6 @@ services:
       <<: *postgres_budget
     cpus: 1
     mem_limit: 5g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/filter_results_top_n/Dockerfile
@@ -318,7 +319,6 @@ services:
       <<: *postgres_budget
     cpus: 1
     mem_limit: 5g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/filter_kgraph_orphans/Dockerfile
@@ -339,7 +339,6 @@ services:
     init: true
     cpus: 1
     mem_limit: 5g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/finish_query/Dockerfile
@@ -414,7 +413,6 @@ services:
     init: true
     environment:
       <<: *postgres_budget
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/example_ara/Dockerfile
@@ -434,7 +432,6 @@ services:
     init: true
     environment:
       <<: *postgres_budget
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/example_lookup/Dockerfile
@@ -454,7 +451,6 @@ services:
     init: true
     environment:
       <<: *postgres_budget
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/example_score/Dockerfile
@@ -479,7 +475,6 @@ services:
       <<: *postgres_budget
     cpus: 1
     mem_limit: 1g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/aragorn/Dockerfile
@@ -499,7 +494,6 @@ services:
     init: true
     cpus: 1
     mem_limit: 1g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/aragorn_lookup/Dockerfile
@@ -534,7 +528,6 @@ services:
     # one on all 4 CPUs while it is alone. Without one, 1 CPU is enough.
     cpus: 4
     mem_limit: 10g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/aragorn_pathfinder/Dockerfile
@@ -584,7 +577,6 @@ services:
       # Broker-wedge self-heal window (default 300s). Lower it, then
       # `docker compose stop shepherd_broker`, to see the worker exit + restart.
       # BROKER_UNHEALTHY_EXIT_SEC: "30"
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/aragorn_omnicorp/Dockerfile
@@ -614,7 +606,6 @@ services:
     # (default 1GB) on top of the query and response it holds; 2 children and
     # the parent fit in 4g.
     mem_limit: 4g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/aragorn_graphenrich/Dockerfile
@@ -648,7 +639,6 @@ services:
       ARAGORN_SHADOW_DUMP_DIR: ${ARAGORN_SHADOW_DUMP_DIR:-}
     cpus: 4
     mem_limit: 10g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/aragorn_score/Dockerfile
@@ -681,7 +671,6 @@ services:
       POOL_TASK_TIMEOUT_SEC: "900"
       # Node Normalizer calls: on / off / compare / query_nodes (DEC-34, docs/ARAX_PARITY_RUN.md)
       ARAX_NODE_NORMALIZATION: "on"
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/arax/Dockerfile
@@ -765,7 +754,6 @@ services:
       <<: *postgres_budget
     cpus: 1
     mem_limit: 1g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/bte/Dockerfile
@@ -786,7 +774,6 @@ services:
     init: true
     cpus: 1
     mem_limit: 1g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/bte_lookup/Dockerfile
@@ -817,7 +804,6 @@ services:
       <<: *postgres_budget
     cpus: 1
     mem_limit: 2g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/sipr/Dockerfile

@@ -188,3 +188,16 @@ def test_worker_images_start_with_python_worker_py(dockerfile):
     assert steps[-1] == 'CMD ["python", "worker.py"]'
     assert f"COPY ./workers/{name} ." in steps, f"{name}'s image has no /app/worker.py"
     assert (dockerfile.parent / "worker.py").is_file()
+
+
+def test_compose_builds_every_image_for_one_architecture():
+    """A service pinned to a platform still gets shepherd_base built for the
+    host's, so on an arm64 Mac aragorn_score's amd64 Rust wheel met an arm64
+    Python ("not a supported wheel on this platform")."""
+    services = yaml.safe_load((REPO / "compose.yml").read_text())["services"]
+    pinned = [
+        name
+        for name, service in services.items()
+        if "platform" in service or "platforms" in (service.get("build") or {})
+    ]
+    assert pinned == []
