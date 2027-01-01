@@ -96,7 +96,8 @@ POOL: Optional[ProcessPoolManager] = None
 SCORE_POOL: Optional[ProcessPoolManager] = None
 # Queries searching and scoring, or waiting to
 _scoring = 0
-# Per-child: the path graph and its reranker, loaded on first use.
+# Per-child: the path graph, its reranker and, for the rankings that use them,
+# its hop scores, loaded on first use.
 _path_graph = None
 # Per-child CSR, memory-mapped on first use so the pool children share one copy.
 _search_graphs: dict = {}
@@ -416,7 +417,8 @@ def build_paths_task(response_id: str, plan: dict, log_level: int) -> list[dict]
 
 
 def _load_path_graph():
-    """This child's path graph and reranker, loaded once."""
+    """This child's path graph, reranker and hop scores (None for a ranking
+    that uses none), loaded once."""
     global _path_graph
     if _path_graph is None:
         import torch
@@ -425,19 +427,22 @@ def _load_path_graph():
 
         torch.set_num_threads(1)
         graph = PathGraph(PATH_GRAPH_DIR)
-        _path_graph = graph, graph.load_model()
+        hops = None
+        if settings.pathfinder_ranking != "reranker":
+            from shepherd_utils.aragorn_hop_scores import HopScores
+
+            hops = HopScores(graph.directory / "hop_scores", graph)
+        _path_graph = graph, graph.load_model(), hops
     return _path_graph
 
 
 def _warm_path_graph() -> None:
     """Pool warmup: load the path graph, and search and score once so that
     everything is compiled before the first query."""
-    from shepherd_utils.aragorn_path_graph import search_and_score
-
-    graph, model = _load_path_graph()
+    graph, _, _ = _load_path_graph()
     busiest = np.argsort(-np.diff(graph.offsets))[:2].tolist()
     if len(busiest) == 2:
-        search_and_score(graph, model, *busiest, 1000, None, 1)
+        path_graph_answer(*busiest, 1000, None, 1, 1)
 
 
 def path_graph_search(source, target, max_paths):
@@ -445,7 +450,7 @@ def path_graph_search(source, target, max_paths):
     workflow that scores its paths itself."""
     from shepherd_utils.aragorn_path_graph import search
 
-    graph, _ = _load_path_graph()
+    graph, _, _ = _load_path_graph()
     paths = search(graph, source, target, max_paths)
     found = [
         nodes[: hops + 1]
@@ -457,11 +462,21 @@ def path_graph_search(source, target, max_paths):
 def path_graph_answer(source, target, max_paths, category, keep, threads):
     """Process-pool entrypoint: the best paths as node indexes, their scores,
     and how many were scored."""
-    from shepherd_utils.aragorn_path_graph import search_and_score
+    from shepherd_utils.aragorn_hop_scores import rank
 
-    graph, model = _load_path_graph()
-    paths, scores, scored = search_and_score(
-        graph, model, source, target, max_paths, category, keep, threads
+    graph, model, hops = _load_path_graph()
+    paths, scores, scored = rank(
+        settings.pathfinder_ranking,
+        graph,
+        model,
+        hops,
+        source,
+        target,
+        max_paths,
+        settings.pathfinder_survivors,
+        category,
+        keep,
+        threads,
     )
     found = [
         nodes[: hops + 1]
@@ -799,6 +814,11 @@ def load_nodes_from_path_graph() -> None:
     NODE_INDEX = {curie: index for index, curie in enumerate(NODE_CURIES)}
     started = time.monotonic()
     graph.read_through()
+    if settings.pathfinder_ranking != "reranker":
+        from shepherd_utils.aragorn_hop_scores import HopScores
+
+        HopScores(graph.directory / "hop_scores", graph).read_through()
+        LOGGER.info(f"{STREAM}: ranking paths by {settings.pathfinder_ranking}.")
     LOGGER.info(
         f"{STREAM}: path graph over {len(NODE_CURIES)} nodes (release "
         f"{graph.config.get('release')}), read in {time.monotonic() - started:.1f}s."

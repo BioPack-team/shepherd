@@ -152,6 +152,9 @@ and the steps run one by one. To go back, empty the directory and unset the URL.
 embeddings and Retriever should be on the same release: a kept path whose hop Retriever no longer has is
 dropped, and the log says how many were. `benchmarks/aragorn_pathfinder/` has the measurements.
 
+Experimental: `PATHFINDER_RANKING` ranks the paths by a stored score per hop, alone or before the
+reranker. It needs a model trained for it; see `benchmarks/aragorn_pathfinder/BAKEOFF.md`.
+
 **The omnicorp shared counts as a CSR file.** `aragorn_omnicorp` reads its shared counts from
 `shared_counts.csr` instead of `shared_counts.lmdb` when that file is there. It holds the same pairs in
 about a third of the space, and a query's lookups cost one read per distinct node rather than one page

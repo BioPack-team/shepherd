@@ -408,7 +408,7 @@ def route(mocker, release, graph):
         )
 
     mocker.patch("httpx.AsyncClient.post", post)
-    mocker.patch.object(worker, "_path_graph", (graph, SumModel()))
+    mocker.patch.object(worker, "_path_graph", (graph, SumModel(), None))
     mocker.patch.object(worker, "NODE_CURIES", release.curies)
     mocker.patch.object(
         worker, "NODE_INDEX", {c: i for i, c in enumerate(release.curies)}

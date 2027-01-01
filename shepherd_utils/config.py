@@ -362,6 +362,19 @@ class Settings(BaseSettings):
     # is close to proportional to it; what fewer cost in answer quality is for a
     # benchmark on real queries to say.
     pathfinder_max_paths: int = 12000
+    # Experimental, with a path graph only: what ranks its paths, one of RANKINGS
+    # in shepherd_utils/aragorn_hop_scores.py. All but "reranker" need the
+    # hop_scores directory benchmarks/aragorn_pathfinder/bakeoff.py puts in the
+    # path graph's. ``survivors`` is how many paths hop scores pass on to the
+    # reranker, in the rankings that use both.
+    pathfinder_ranking: Literal[
+        "reranker",
+        "hybrid",
+        "additive",
+        "additive_search",
+        "additive_search_reranked",
+    ] = "reranker"
+    pathfinder_survivors: int = 1000
     # Optional: the search graph with everything the reranker reads beside it,
     # built by scripts/build_aragorn_path_graph.py. When the directory holds one,
     # aragorn_pathfinder scores its paths before looking up any edge, and needs
