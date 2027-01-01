@@ -5,6 +5,8 @@ import contextlib
 import json
 import logging
 import os
+import platform
+import resource
 import time
 import uuid
 from collections import Counter, defaultdict
@@ -461,10 +463,14 @@ def path_graph_search(source, target, max_paths):
 
 def path_graph_answer(source, target, max_paths, category, keep, threads):
     """Process-pool entrypoint: the best paths as node indexes, their scores,
-    and how many were scored."""
+    how many were scored, and for the log the seconds the run took and the
+    pages it read from disk. Any number of those means the path graph was not
+    in memory, which makes a run many times slower."""
     from shepherd_utils.aragorn_hop_scores import rank
 
     graph, model, hops = _load_path_graph()
+    started = time.monotonic()
+    reads = resource.getrusage(resource.RUSAGE_SELF).ru_majflt
     paths, scores, scored = rank(
         settings.pathfinder_ranking,
         graph,
@@ -482,7 +488,8 @@ def path_graph_answer(source, target, max_paths, category, keep, threads):
         nodes[: hops + 1]
         for nodes, hops in zip(paths.nodes.tolist(), paths.hops.tolist())
     ]
-    return found, scores.tolist(), scored
+    reads = resource.getrusage(resource.RUSAGE_SELF).ru_majflt - reads
+    return found, scores.tolist(), scored, time.monotonic() - started, reads
 
 
 @contextlib.contextmanager
@@ -593,7 +600,7 @@ async def answer_from_path_graph(
         with tracer.start_as_current_span("aragorn.pathfinder.search") as span:
             started = time.monotonic()
             with score_threads() as threads:
-                found, plan["scores"], scored = await SCORE_POOL.run(
+                found, plan["scores"], scored, ran, reads = await SCORE_POOL.run(
                     loop,
                     path_graph_answer,
                     NODE_INDEX[source],
@@ -603,11 +610,15 @@ async def answer_from_path_graph(
                     keep + SPARE_PATHS,
                     threads,
                 )
+            took = time.monotonic() - started
             span.set_attribute("paths", scored)
+            span.set_attribute("waited_seconds", took - ran)
+            span.set_attribute("disk_reads", reads)
         plan["node_paths"] = [[NODE_CURIES[node] for node in path] for path in found]
         logger.info(
-            f"Scored {scored} paths and kept {len(found)} in "
-            f"{time.monotonic() - started:.2f}s."
+            f"Scored {scored} paths and kept {len(found)} in {took:.2f}s: waited "
+            f"{took - ran:.2f}s, then ran for {ran:.2f}s on {threads} thread(s) "
+            f"with {reads} reads from disk."
         )
     else:
         logger.warning(
@@ -821,7 +832,8 @@ def load_nodes_from_path_graph() -> None:
         LOGGER.info(f"{STREAM}: ranking paths by {settings.pathfinder_ranking}.")
     LOGGER.info(
         f"{STREAM}: path graph over {len(NODE_CURIES)} nodes (release "
-        f"{graph.config.get('release')}), read in {time.monotonic() - started:.1f}s."
+        f"{graph.config.get('release')}), read in {time.monotonic() - started:.1f}s; "
+        f"{available_cpu_count()} CPU(s), {platform.machine()}."
     )
     # A run for each CPU at most, on fewer threads the more there are
     # (score_threads).

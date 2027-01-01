@@ -152,6 +152,12 @@ and the steps run one by one. To go back, empty the directory and unset the URL.
 embeddings and Retriever should be on the same release: a kept path whose hop Retriever no longer has is
 dropped, and the log says how many were. `benchmarks/aragorn_pathfinder/` has the measurements.
 
+It should take a second or two a query. If it takes much longer, see where the time goes on that machine:
+
+```sh
+docker exec -i aragorn_pathfinder python - < benchmarks/aragorn_pathfinder/diagnose.py
+```
+
 Experimental: `PATHFINDER_RANKING` ranks the paths by a stored score per hop, alone or before the
 reranker. It needs a model trained for it; see `benchmarks/aragorn_pathfinder/BAKEOFF.md`.
 
