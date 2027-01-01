@@ -15,6 +15,7 @@ Costs are scores negated, so as in the path graph the cheapest comes first.
 """
 
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -332,8 +333,9 @@ def rank(
     threads: int = 1,
 ):
     """``path_graph.search_and_score`` by any of ``RANKINGS``: the ``keep``
-    best paths, their scores, and how many were considered. ``survivors`` is
-    how many the reranker sees after hop scores have chosen."""
+    best paths, their scores, how many were considered, and the seconds the
+    search took. ``survivors`` is how many the reranker sees after hop scores
+    have chosen."""
     if ranking == "reranker":
         return path_graph.search_and_score(
             graph, model, source, target, max_paths, category, keep, threads
@@ -343,12 +345,15 @@ def rank(
     allowed = graph.in_category(category)
     reranked = ranking in ("hybrid", "additive_search_reranked")
     chosen = max(survivors, keep) if reranked else keep
+    started = time.monotonic()
     if ranking.startswith("additive_search"):
         paths = search(hops, source, target, chosen, allowed)
+        searched = time.monotonic() - started
         considered = len(paths)
         scores = -paths.cost
     else:
         paths = path_graph.search(graph, source, target, max_paths, allowed)
+        searched = time.monotonic() - started
         if len(paths):
             paths = paths.take(path_graph.walkable(graph, paths))
         considered = len(paths)
@@ -356,7 +361,8 @@ def rank(
         best = np.argsort(-scores, kind="stable")[:chosen]
         paths, scores = paths.take(best), scores[best]
     if not reranked:
-        return paths, 1.0 / (1.0 + np.exp(-scores.astype(np.float64))), considered
+        scores = 1.0 / (1.0 + np.exp(-scores.astype(np.float64)))
+        return paths, scores, considered, searched
     scores = path_graph.score(graph, paths, model, threads)
     best = np.argsort(-scores, kind="stable")[:keep]
-    return paths.take(best), scores[best], considered
+    return paths.take(best), scores[best], considered, searched

@@ -463,15 +463,15 @@ def path_graph_search(source, target, max_paths):
 
 def path_graph_answer(source, target, max_paths, category, keep, threads):
     """Process-pool entrypoint: the best paths as node indexes, their scores,
-    how many were scored, and for the log the seconds the run took and the
-    pages it read from disk. Any number of those means the path graph was not
+    how many were scored, and for the log the seconds the run took, those of
+    the search, and the pages read from disk. Any number of those means the path graph was not
     in memory, which makes a run many times slower."""
     from shepherd_utils.aragorn_hop_scores import rank
 
     graph, model, hops = _load_path_graph()
     started = time.monotonic()
     reads = resource.getrusage(resource.RUSAGE_SELF).ru_majflt
-    paths, scores, scored = rank(
+    paths, scores, scored, searched = rank(
         settings.pathfinder_ranking,
         graph,
         model,
@@ -489,7 +489,8 @@ def path_graph_answer(source, target, max_paths, category, keep, threads):
         for nodes, hops in zip(paths.nodes.tolist(), paths.hops.tolist())
     ]
     reads = resource.getrusage(resource.RUSAGE_SELF).ru_majflt - reads
-    return found, scores.tolist(), scored, time.monotonic() - started, reads
+    ran = time.monotonic() - started
+    return found, scores.tolist(), scored, (ran, searched, reads)
 
 
 @contextlib.contextmanager
@@ -600,7 +601,7 @@ async def answer_from_path_graph(
         with tracer.start_as_current_span("aragorn.pathfinder.search") as span:
             started = time.monotonic()
             with score_threads() as threads:
-                found, plan["scores"], scored, ran, reads = await SCORE_POOL.run(
+                found, plan["scores"], scored, spent = await SCORE_POOL.run(
                     loop,
                     path_graph_answer,
                     NODE_INDEX[source],
@@ -611,14 +612,17 @@ async def answer_from_path_graph(
                     threads,
                 )
             took = time.monotonic() - started
+            ran, searched, reads = spent
             span.set_attribute("paths", scored)
             span.set_attribute("waited_seconds", took - ran)
+            span.set_attribute("searched_seconds", searched)
             span.set_attribute("disk_reads", reads)
         plan["node_paths"] = [[NODE_CURIES[node] for node in path] for path in found]
         logger.info(
             f"Scored {scored} paths and kept {len(found)} in {took:.2f}s: waited "
-            f"{took - ran:.2f}s, then ran for {ran:.2f}s on {threads} thread(s) "
-            f"with {reads} reads from disk."
+            f"{took - ran:.2f}s, searched for {searched:.2f}s, then scored for "
+            f"{ran - searched:.2f}s on {threads} thread(s), with {reads} reads "
+            "from disk."
         )
     else:
         logger.warning(

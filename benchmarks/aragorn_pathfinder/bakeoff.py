@@ -369,7 +369,7 @@ def compare(args):
             took = []
             for _ in range(args.repeats):
                 started = time.perf_counter()
-                paths, _, _ = run(entry, source, target)
+                paths, *_ = run(entry, source, target)
                 took.append(time.perf_counter() - started)
             answers[entry[0]] = paths, min(took)
         if len(answers["current"][0]) < KEEP:

@@ -29,6 +29,7 @@ one from either end)::
 import json
 import os
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -373,13 +374,15 @@ def search_and_score(
     graph: PathGraph, model, source, target, max_paths, category, keep, threads=1
 ):
     """The ``keep`` best-scoring of the ``max_paths`` cheapest paths, best
-    first, their scores, and how many were scored."""
+    first, their scores, how many were scored, and the seconds the search took."""
+    started = time.monotonic()
     paths = search(graph, source, target, max_paths, graph.in_category(category))
+    searched = time.monotonic() - started
     if len(paths):
         paths = paths.take(walkable(graph, paths))
     scores = score(graph, paths, model, threads)
     best = np.argsort(-scores, kind="stable")[:keep]
-    return paths.take(best), scores[best], len(paths)
+    return paths.take(best), scores[best], len(paths), searched
 
 
 # --- score -------------------------------------------------------------------

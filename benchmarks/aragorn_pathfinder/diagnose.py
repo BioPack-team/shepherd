@@ -4,9 +4,14 @@ Run it inside the worker's container, from the host, without rebuilding it:
 
     docker exec -i aragorn_pathfinder python - < benchmarks/aragorn_pathfinder/diagnose.py
 
-It makes no request and changes nothing. Two CURIEs as arguments (after the
-``-``) time that query; otherwise it times the graph's two busiest nodes.
+It makes no request and changes nothing. It times the graph's two busiest nodes,
+which are easy: a hub's edges are mostly too dear to read. To time a real query,
+give its two CURIEs after the ``-``. Last, it runs the query in a child process
+set up as the worker's are; one that takes over 3 seconds prints what every
+thread of it is doing, every 3 seconds.
 """
+
+import asyncio
 
 import os
 import platform
@@ -20,6 +25,36 @@ import torch
 from shepherd_utils import aragorn_path_graph as path_graph
 from shepherd_utils.config import settings
 from shepherd_utils.cpu import available_cpu_count
+
+# Run in the child, by ``exec``: a function from a script read from stdin cannot
+# be sent there. ``worker`` is the worker's own module, in the image's /app.
+IN_CHILD = """
+import faulthandler, sys, time
+import worker
+from shepherd_utils import aragorn_path_graph as path_graph
+
+seconds = {}
+
+def timing(name):
+    run = getattr(path_graph, name)
+    def timed(*args, **kwargs):
+        started = time.perf_counter()
+        try:
+            return run(*args, **kwargs)
+        finally:
+            seconds[name] = time.perf_counter() - started
+    setattr(path_graph, name, timed)
+    return run
+
+plain = timing("search"), timing("score")
+faulthandler.dump_traceback_later(3, repeat=True)
+started = time.perf_counter()
+worker.path_graph_answer(SOURCE, TARGET, MAX_PATHS, None, 550, THREADS)
+took = time.perf_counter() - started
+faulthandler.cancel_dump_traceback_later()
+path_graph.search, path_graph.score = plain
+print(f"  {took:6.2f}s: search {seconds['search']:.2f}s, score {seconds['score']:.2f}s", flush=True)
+"""
 
 
 def first_line(path, starts=""):
@@ -82,6 +117,13 @@ def main():
         ends = [curies.index(curie) for curie in sys.argv[1:3]]
     else:
         ends = np.argsort(-np.diff(graph.offsets))[:2].tolist()
+    for node in ends:
+        print(
+            f"node {node:<8} {graph.offsets[node + 1] - graph.offsets[node]:,} "
+            "neighbors, "
+            f"{path_graph._work(graph.offsets, graph.neighbors, graph.weights, node, np.inf):,}"
+            " two-hop entries"
+        )
     _, seconds, _ = timed(lambda: path_graph.search(graph, *ends, 10))
     print(f"\nfirst search, compiling if need be: {seconds:.2f}s\n")
 
@@ -111,6 +153,31 @@ def main():
     for threads in (1, 2, 4):
         _, seconds, _ = timed(lambda: path_graph.score(graph, some, model, threads))
         print(f"  {threads} thread(s) {seconds:6.2f}s")
+
+    print("\nin a child process like the worker's:", flush=True)
+    asyncio.run(in_child(ends, min(4, cpus)))
+
+
+async def in_child(ends, threads):
+    import worker
+
+    # A child re-runs the parent's script, which stdin is not
+    sys.modules["__main__"].__dict__.pop("__file__", None)
+    from shepherd_utils.process_pool import ProcessPoolManager, prewarm
+
+    pool = ProcessPoolManager(
+        1, name="diagnosis", warmup=prewarm(worker._warm_path_graph)
+    )
+    code = IN_CHILD
+    for name, value in (
+        ("SOURCE", ends[0]),
+        ("TARGET", ends[1]),
+        ("MAX_PATHS", settings.pathfinder_max_paths),
+        ("THREADS", threads),
+    ):
+        code = code.replace(name, str(value))
+    for _ in range(3):
+        await pool.run(asyncio.get_running_loop(), exec, code, {})
 
 
 main()

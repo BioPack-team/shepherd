@@ -345,12 +345,12 @@ def test_in_category(graph):
 
 
 def test_search_and_score_keeps_the_best(graph):
-    paths, scores, scored = path_graph.search_and_score(
+    paths, scores, scored, _ = path_graph.search_and_score(
         graph, SumModel(), 0, 1, 10_000, None, 10
     )
     assert len(paths) == len(scores) == 10 < scored
     assert scores.tolist() == sorted(scores.tolist(), reverse=True)
-    _, every, _ = path_graph.search_and_score(
+    _, every, *_ = path_graph.search_and_score(
         graph, SumModel(), 0, 1, 10_000, None, 10_000
     )
     assert every[:10].tolist() == scores.tolist()
@@ -458,7 +458,7 @@ async def test_the_whole_answer_in_one_step(route, release, graph):
     scores = [a["score"] for a in result["analyses"]]
     assert len(scores) == 5
     assert scores == sorted(scores, reverse=True)
-    _, best, _ = path_graph.search_and_score(
+    _, best, *_ = path_graph.search_and_score(
         graph, SumModel(), 0, 1, worker.MAX_PATHS, None, 5
     )
     direct = 1 in release.adjacency[0]

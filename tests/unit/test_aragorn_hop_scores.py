@@ -148,13 +148,13 @@ def test_rankings(graph, hops):  # noqa: F811
     judged = path_graph.score(graph, cheapest, SumModel())
     assert len(cheapest) > 8
 
-    paths, scores, considered = rank("additive", graph, hops)
+    paths, scores, considered, _ = rank("additive", graph, hops)
     best = np.argsort(-sums)[:5]
     assert path_tuples(paths) == path_tuples(cheapest.take(best))
     np.testing.assert_allclose(scores, 1 / (1 + np.exp(-sums[best])), rtol=1e-6)
     assert considered == len(cheapest)
 
-    paths, scores, _ = rank("hybrid", graph, hops, survivors=7)
+    paths, scores, *_ = rank("hybrid", graph, hops, survivors=7)
     passed = np.argsort(-sums)[:7]
     best = passed[np.argsort(-judged[passed])][:5]
     assert path_tuples(paths) == path_tuples(cheapest.take(best))
@@ -165,9 +165,9 @@ def test_rankings(graph, hops):  # noqa: F811
     assert path_tuples(every[0]) == path_tuples(alone[0])
 
     found = hop_scores.search(hops, 0, 2, 10)
-    paths, scores, _ = rank("additive_search", graph, hops)
+    paths, scores, *_ = rank("additive_search", graph, hops)
     assert path_tuples(paths) == path_tuples(found)[:5]
-    paths, scores, _ = rank("additive_search_reranked", graph, hops, survivors=10)
+    paths, scores, *_ = rank("additive_search_reranked", graph, hops, survivors=10)
     assert set(path_tuples(paths)) <= set(path_tuples(found))
     assert scores.tolist() == sorted(scores.tolist(), reverse=True)
 
@@ -178,7 +178,7 @@ def test_rankings(graph, hops):  # noqa: F811
 @pytest.mark.parametrize("ranking", hop_scores.RANKINGS)
 def test_every_ranking_keeps_to_the_category(graph, hops, ranking):  # noqa: F811
     disease = graph.in_category("biolink:Disease")
-    paths, _, _ = rank(ranking, graph, hops, category="biolink:Disease")
+    paths, *_ = rank(ranking, graph, hops, category="biolink:Disease")
     assert len(paths)
     for path in path_tuples(paths):
         assert disease[list(path[1:-1])].any()
@@ -200,7 +200,7 @@ async def test_the_worker_answers_by_the_ranking_it_is_set_to(
     monkeypatch.setattr(worker, "_path_graph", (graph, SumModel(), hops))
     done = await route.run("X:0", "X:2")
     (result,) = done.saved["results"]
-    _, best, _ = rank(ranking, graph, hops, keep=5 + worker.SPARE_PATHS)
+    _, best, *_ = rank(ranking, graph, hops, keep=5 + worker.SPARE_PATHS)
     scores = [a["score"] for a in result["analyses"]]
     direct = scores[0] == 1.0
     assert scores == ([1.0] if direct else []) + best.tolist()[: 5 - direct]
