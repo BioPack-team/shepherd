@@ -352,7 +352,8 @@ def rank(
         considered = len(paths)
         scores = -paths.cost
     else:
-        paths = path_graph.search(graph, source, target, max_paths, allowed)
+        paths = path_graph.search(graph, source, target, max_paths)
+        paths = path_graph.through(paths, allowed)
         searched = time.monotonic() - started
         if len(paths):
             paths = paths.take(path_graph.walkable(graph, paths))

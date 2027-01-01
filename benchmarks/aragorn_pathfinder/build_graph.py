@@ -14,6 +14,8 @@ from common import load_toolkit
 from current import phrase_token
 from reranker import SCALAR_NAMES
 
+from shepherd_utils.aragorn_path_graph import FORMAT
+
 
 def main():
     import scorer
@@ -106,6 +108,7 @@ def main():
     (out / "config.json").write_text(
         json.dumps(
             {
+                "format": FORMAT,
                 "token_dim": args.width,
                 "scalar_names": SCALAR_NAMES,
                 "length_scale": {str(n): [0.0, 1.0] for n in (1, 2, 3, 4)},

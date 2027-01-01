@@ -63,6 +63,8 @@ FILES = (
     "model.pt",
     "config.json",
 )
+# Of what the files hold; 2 reads a node's category as Retriever serves it
+FORMAT = 2
 N_HOPS_SCALE = 8.0
 # First hops looked at to estimate how much a bound would read
 SAMPLED_HOPS = 2000
@@ -96,6 +98,12 @@ class PathGraph:
             array = np.load(self.directory / f"{name}.npy", mmap_mode="r")
             setattr(self, name, np.asarray(array))
         self.config = json.loads((self.directory / "config.json").read_text())
+        if self.config.get("format") != FORMAT:
+            raise RuntimeError(
+                f"{self.directory} was built by another version of "
+                "scripts/build_aragorn_path_graph.py, which read some nodes "
+                "differently; build it again"
+            )
         self.config["length_scale"] = {
             int(length): tuple(scale)
             for length, scale in self.config["length_scale"].items()
@@ -197,12 +205,9 @@ def _legs(offsets, neighbors, weights, start, far, cap):
 
 
 @numba.njit(nogil=True, cache=True)
-def _combine(one_s, two_s, via_s, one_t, two_t, via_t, allowed):
+def _combine(one_s, two_s, via_s, one_t, two_t, via_t):
     """Each node's cheapest loopless path with it in the middle: the node, the
-    cost and which legs (3 * source's + target's; 0 one hop, 1 and 2 two).
-
-    ``allowed`` (empty: every node) must hold one of the intermediates.
-    """
+    cost and which legs (3 * source's + target's; 0 one hop, 1 and 2 two)."""
     n = len(one_s)
     middle = np.empty(n, np.int32)
     cost = np.empty(n, np.float32)
@@ -224,13 +229,6 @@ def _combine(one_s, two_s, via_s, one_t, two_t, via_t, allowed):
                     best, chosen = total, 3 * i + j
         if chosen < 0:
             continue
-        if len(allowed) and not allowed[m]:
-            i, j = chosen // 3, chosen % 3
-            if not (
-                (i > 0 and allowed[via_s[m, i - 1]])
-                or (j > 0 and allowed[via_t[m, j - 1]])
-            ):
-                continue
         middle[found], cost[found], pick[found] = m, best, chosen
         found += 1
     return middle[:found], cost[:found], pick[:found]
@@ -311,7 +309,7 @@ def _assemble(source, target, middle, cost, pick, from_s, from_t) -> Paths:
     return Paths(nodes, slots, backward, hops, cost).take(np.sort(first))
 
 
-def search(graph: PathGraph, source: int, target: int, max_paths: int, allowed=None):
+def search(graph: PathGraph, source: int, target: int, max_paths: int):
     """The ``max_paths`` cheapest paths, one for each node they are centred on.
 
     The same paths as searching every two-hop leg, for less reading. A first
@@ -323,7 +321,6 @@ def search(graph: PathGraph, source: int, target: int, max_paths: int, allowed=N
     ends = (source, target)
     if source == target or any(offsets[end] == offsets[end + 1] for end in ends):
         return no_paths()
-    allowed = np.zeros(0, bool) if allowed is None else allowed
     cheapest = [float(weights[offsets[end]]) for end in ends]
     everything = [_work(offsets, neighbors, weights, end, np.inf) for end in ends]
 
@@ -350,7 +347,7 @@ def search(graph: PathGraph, source: int, target: int, max_paths: int, allowed=N
                 caps,
             )
         middle, cost, pick = _combine(
-            from_s[0], from_s[2], from_s[3], from_t[0], from_t[2], from_t[3], allowed
+            from_s[0], from_s[2], from_s[3], from_t[0], from_t[2], from_t[3]
         )
         # Three-hop paths come up twice
         keep = min(len(cost), 2 * max_paths)
@@ -373,13 +370,25 @@ def search(graph: PathGraph, source: int, target: int, max_paths: int, allowed=N
     return within(np.inf).take(slice(max_paths))
 
 
+def through(paths: Paths, allowed) -> Paths:
+    """The paths with an ``allowed`` node between their ends; all of them where
+    it is None."""
+    if allowed is None:
+        return paths
+    between = paths.nodes[:, 1:4]
+    inside = np.arange(1, 4) < paths.hops[:, None]
+    return paths.take((allowed[between] & inside).any(axis=1))
+
+
 def search_and_score(
     graph: PathGraph, model, source, target, max_paths, category, keep, threads=1
 ):
     """The ``keep`` best-scoring of the ``max_paths`` cheapest paths, best
-    first, their scores, how many were scored, and the seconds the search took."""
+    first, less those without a node of ``category``, their scores, how many were scored, and the seconds the search took.
+    """
     started = time.monotonic()
-    paths = search(graph, source, target, max_paths, graph.in_category(category))
+    paths = search(graph, source, target, max_paths)
+    paths = through(paths, graph.in_category(category))
     searched = time.monotonic() - started
     if len(paths):
         paths = paths.take(walkable(graph, paths))

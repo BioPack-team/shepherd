@@ -36,7 +36,13 @@ import build_aragorn_path_graph as builder  # noqa: E402
 logger = logging.getLogger(__name__)
 WIDTH = 6
 CATEGORIES = [
-    ["biolink:Gene", "biolink:BiologicalEntity", "biolink:NamedThing"],
+    # The deepest of these is SmallMolecule; Retriever serves Gene
+    [
+        "biolink:BiologicalEntity",
+        "biolink:Gene",
+        "biolink:NamedThing",
+        "biolink:SmallMolecule",
+    ],
     ["biolink:SmallMolecule", "biolink:NamedThing"],
     ["biolink:Disease", "biolink:NamedThing"],
 ]
@@ -118,12 +124,15 @@ def release(tmp_path_factory):
         ).encode(),
     }
     for curie in curies[:-1]:  # the last has no vector
-        store[scorer.lmdb_key(scorer.NODE, curie)] = np.float32(
-            np.frombuffer(vector(), np.float32).astype(np.float16)
+        # In sixteenths, so a node's token is exact in float16
+        store[scorer.lmdb_key(scorer.NODE, curie)] = (
+            np.round(np.frombuffer(vector(), np.float32) * 16) / 16
         ).tobytes()
         store[scorer.lmdb_key(scorer.NODE_CONTEXT, curie)] = vector(4)
-    for found in CATEGORIES:  # zeros, so a node's token is float16 already
-        store[scorer.lmdb_key(scorer.CATEGORY, found[0])] = bytes(4 * WIDTH)
+    for i, name in enumerate(("Gene", "SmallMolecule", "Disease")):
+        store[scorer.lmdb_key(scorer.CATEGORY, f"biolink:{name}")] = np.full(
+            WIDTH, i, np.float32
+        ).tobytes()
     for edge in edges[:-1:2]:
         store[scorer.edge_context_key(edge["subject"], edge["object"])] = vector(5)
 
@@ -225,20 +234,73 @@ def test_search_between_unconnected_nodes_is_empty(tmp_path):
         assert len(path_graph.search(graph, source, target, 10)) == 0
 
 
-def test_search_keeps_to_the_allowed_nodes_before_it_counts(tmp_path):
-    """The limit is on paths through an allowed node, not on paths of which
-    some then turn out to be."""
+def test_through_drops_the_cheapest_paths_without_an_allowed_node(tmp_path):
+    """The limit is on paths, of which some then go through an allowed node, as
+    for a workflow that scores its paths itself."""
     random_graph(tmp_path, 60, 400, seed=2)
     graph = from_csr(tmp_path)
-    allowed = np.arange(60) % 7 == 0
-    every, _ = search_paths(str(tmp_path), 1, 2, 10_000)
-    expected = [p for p in every if any(allowed[n] for n in p[1:-1])]
-    assert 10 < len(expected) < len(every)
-    found = path_tuples(path_graph.search(graph, 1, 2, 10, allowed))
-    assert found == expected[:10]
+    paths = path_graph.search(graph, 1, 2, 40)
+    allowed = np.arange(60) % 7 == 1  # which the source, node 1, is too
+    expected = [p for p in path_tuples(paths) if any(allowed[n] for n in p[1:-1])]
+    assert 0 < len(expected) < len(paths)
+    assert path_tuples(path_graph.through(paths, allowed)) == expected
+    assert path_graph.through(paths, None) is paths
 
 
 # --- the build and the scores ------------------------------------------------
+
+
+# A protein-coding gene's list as the KGX release has it
+GENE_AND_PROTEIN = (
+    "biolink:BiologicalEntity",
+    "biolink:Gene",
+    "biolink:GeneOrGeneProduct",
+    "biolink:NamedThing",
+    "biolink:Polypeptide",
+    "biolink:Protein",
+)
+
+
+class Biolink:
+    """Of gene and protein, the protein is the deeper class."""
+
+    below = {
+        "biolink:NamedThing": set(GENE_AND_PROTEIN),
+        "biolink:BiologicalEntity": set(GENE_AND_PROTEIN) - {"biolink:NamedThing"},
+        "biolink:GeneOrGeneProduct": {"biolink:Gene", "biolink:Protein"},
+        "biolink:Polypeptide": {"biolink:Polypeptide", "biolink:Protein"},
+    }
+
+    def get_descendants(self, category, formatted):
+        assert formatted
+        if category == "biolink:Unknown":
+            raise ValueError("not a valid biolink component")
+        return sorted(self.below.get(category, {category}))
+
+
+@pytest.mark.parametrize(
+    "categories, served",
+    [
+        (GENE_AND_PROTEIN, ("biolink:Gene",)),
+        (GENE_AND_PROTEIN[::-1], ("biolink:Protein",)),
+        (("biolink:NamedThing",), ("biolink:NamedThing",)),
+        ((), ()),
+        (("biolink:Unknown", "biolink:Gene"), ("biolink:Unknown",)),
+    ],
+)
+def test_a_node_reads_as_the_category_retriever_serves(categories, served):
+    assert builder.served_category(Biolink(), categories) == served
+
+
+def test_a_path_graph_of_another_format_is_refused(tmp_path, graph):
+    for name in path_graph.FILES:
+        (tmp_path / name).symlink_to(graph.directory / name)
+    config = json.loads((graph.directory / "config.json").read_text())
+    del config["format"]
+    (tmp_path / "config.json").unlink()
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    with pytest.raises(RuntimeError, match="build it again"):
+        path_graph.PathGraph(tmp_path)
 
 
 def trapi_edges(release):
@@ -270,7 +332,14 @@ def test_scores_are_the_ones_score_paths_gives(release, graph):
             pair = frozenset((edge["subject"], edge["object"]))
             by_pair.setdefault(pair, []).append(edge_id)
     kgraph = {
-        "nodes": {n["id"]: {"categories": n["category"]} for n in release.nodes},
+        "nodes": {
+            n["id"]: {
+                "categories": list(
+                    builder.served_category(score_tests.BMT, tuple(n["category"]))
+                )
+            }
+            for n in release.nodes
+        },
         "edges": edges,
     }
     compared = refused = 0

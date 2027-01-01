@@ -37,6 +37,10 @@ sys.path[:0] = [str(REPO), str(REPO / "workers" / "score_paths")]
 
 import scorer  # noqa: E402
 
+# shepherd_utils/aragorn_path_graph.py reads this one only. Not imported from it,
+# which would need numba here.
+FORMAT = 2
+
 
 def log(message: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
@@ -148,6 +152,21 @@ def word_sets(bmt, sets, statements):
     return ids, list(phrases)
 
 
+def served_category(bmt, categories: tuple) -> tuple:
+    """The one category Retriever gives a node of these in a dehydrated answer,
+    which is what ``score_paths`` reads: the first listed that has none more
+    specific listed with it. For a protein-coding gene that is Gene, where the
+    deepest of them is Protein."""
+    for category in categories:
+        try:
+            below = set(bmt.get_descendants(category, formatted=True)) - {category}
+        except ValueError:  # not in this Biolink release
+            below = set()
+        if not below & set(categories):
+            return (category,)
+    return categories[:1]
+
+
 def node_arrays(txn, config, bmt, curies, nodes, index, out: Path):
     """Write the nodes' tokens, context and categories; returns which nodes
     the embeddings hold."""
@@ -164,7 +183,7 @@ def node_arrays(txn, config, bmt, curies, nodes, index, out: Path):
     for found, i in lists.items():
         try:
             name = (
-                scorer.most_specific_category(bmt, found)
+                scorer.most_specific_category(bmt, served_category(bmt, found))
                 if found
                 else "biolink:NamedThing"
             )
@@ -265,6 +284,7 @@ def build(search_graph: Path, txn, bmt, nodes, edges, out: Path, release=None) -
 
     shutil.copy(search_graph / "nodes.txt", out / "nodes.txt")
     (out / "model.pt").write_bytes(txn.get(scorer.MODEL_KEY))
+    config["format"] = FORMAT
     config["release"] = release or config.get("release")
     (out / "config.json").write_text(json.dumps(config))
     forward = np.load(out / "slot_phrases.npy", mmap_mode="r")

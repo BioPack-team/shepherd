@@ -105,6 +105,11 @@ class FakeBmt:
     def is_mixin(self, name):
         return name in self.mixins
 
+    def get_descendants(self, name, formatted):
+        """NamedThing and BiologicalEntity are over every other class."""
+        over = ("biolink:NamedThing", "biolink:BiologicalEntity")
+        return [name, *(set(self.depths) - set(over) if name in over else ())]
+
 
 BMT = FakeBmt()
 

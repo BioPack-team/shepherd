@@ -137,7 +137,7 @@ The archive for each dataset should contain the expected files at its top level:
 `./pathfinder_search_graph/`, looks up the edges of up to 12,000 of them, and `score_paths` scores those.
 With a path graph in `./pathfinder_path_graph/` it answers in one step instead: everything the reranker
 reads about a hop is in the file, so it scores the paths first and looks up edges only for the ones it
-keeps. The search and the scores are the same; only the order of the work changes. Build it once per graph
+keeps. The search and the scores are meant to be the same; only the order of the work changes. Build it once per graph
 release, from the search graph, the embeddings and the KGX files they were built from:
 
 ```sh
@@ -150,7 +150,8 @@ Or set `PATHFINDER_PATH_GRAPH_URL` to a `.tar.gz` of one. The worker then needs 
 the path graph for the default Aragorn pathfinder workflow; with any other workflow it only searches it,
 and the steps run one by one. To go back, empty the directory and unset the URL. The path graph, the
 embeddings and Retriever should be on the same release: a kept path whose hop Retriever no longer has is
-dropped, and the log says how many were. `benchmarks/aragorn_pathfinder/` has the measurements.
+dropped, and the log says how many were. A path graph built before a change to what it holds is refused
+when the worker starts, with a message to build it again. `benchmarks/aragorn_pathfinder/` has the measurements.
 
 It should take a second or two a query. If it takes much longer, see where the time goes on that machine:
 
