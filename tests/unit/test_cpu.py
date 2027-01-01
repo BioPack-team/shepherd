@@ -6,6 +6,10 @@ node that over-provisioned the pool, running many large-message children at once
 and OOM-killing the pod. These cover the cgroup-aware replacement.
 """
 
+import os
+
+import pytest
+
 import shepherd_utils.cpu as cpu
 from shepherd_utils.cpu import POOL_WORKERS_ENV, resolve_pool_workers
 
@@ -59,3 +63,22 @@ def test_resolve_pool_workers_never_below_one(monkeypatch):
     monkeypatch.delenv(POOL_WORKERS_ENV, raising=False)
     monkeypatch.setattr(cpu, "available_cpu_count", lambda: 1)
     assert resolve_pool_workers(10) == 1
+
+
+@pytest.mark.parametrize(
+    "machine, already, expected",
+    [
+        ("aarch64", None, str(cpu.MATMUL_MIN_DIM)),
+        ("arm64", None, str(cpu.MATMUL_MIN_DIM)),
+        ("aarch64", "4", "4"),
+        ("x86_64", None, None),
+    ],
+)
+def test_small_matmuls_skip_onednn_on_arm_only(monkeypatch, machine, already, expected):
+    # Set first so that monkeypatch restores what the call changes
+    monkeypatch.setenv(cpu.MATMUL_MIN_DIM_ENV, already or "")
+    if already is None:
+        del os.environ[cpu.MATMUL_MIN_DIM_ENV]
+    monkeypatch.setattr(cpu.platform, "machine", lambda: machine)
+    cpu.keep_small_matmuls_off_onednn()
+    assert os.environ.get(cpu.MATMUL_MIN_DIM_ENV) == expected

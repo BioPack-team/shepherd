@@ -5,14 +5,13 @@ Run it inside the worker's container, from the host, without rebuilding it:
     docker exec -i aragorn_pathfinder python - < benchmarks/aragorn_pathfinder/diagnose.py
 
 It makes no request and changes nothing. It times the graph's two busiest nodes,
-which are easy: a hub's edges are mostly too dear to read. To time a real query,
-give its two CURIEs after the ``-``. Last, it runs the query in a child process
+which are not typical: their paths are mostly short. To time a real query, give
+its two CURIEs after the ``-``. Last, it runs the query in a child process
 set up as the worker's are; one that takes over 3 seconds prints what every
-thread of it is doing, every 3 seconds.
+thread of it is doing, once.
 """
 
 import asyncio
-
 import os
 import platform
 import resource
@@ -47,7 +46,7 @@ def timing(name):
     return run
 
 plain = timing("search"), timing("score")
-faulthandler.dump_traceback_later(3, repeat=True)
+faulthandler.dump_traceback_later(3)
 started = time.perf_counter()
 worker.path_graph_answer(SOURCE, TARGET, MAX_PATHS, None, 550, THREADS)
 took = time.perf_counter() - started
@@ -117,6 +116,9 @@ def main():
         ends = [curies.index(curie) for curie in sys.argv[1:3]]
     else:
         ends = np.argsort(-np.diff(graph.offsets))[:2].tolist()
+    print(
+        f"small matmuls {os.environ.get('TORCH_MKLDNN_MATMUL_MIN_DIM', 'as torch has it')}"
+    )
     for node in ends:
         print(
             f"node {node:<8} {graph.offsets[node + 1] - graph.offsets[node]:,} "
@@ -153,6 +155,13 @@ def main():
     for threads in (1, 2, 4):
         _, seconds, _ = timed(lambda: path_graph.score(graph, some, model, threads))
         print(f"  {threads} thread(s) {seconds:6.2f}s")
+
+    print("\nscoring 1,000 paths of one length, on 1 thread:")
+    for hops, count in zip(*np.unique(paths.hops, return_counts=True)):
+        rows = np.resize(np.flatnonzero(paths.hops == hops), 1000)
+        alike = paths.take(rows)
+        _, seconds, _ = timed(lambda: path_graph.score(graph, alike, model))
+        print(f"  {hops} hops {seconds:6.2f}s ({count:,} of this query's paths)")
 
     print("\nin a child process like the worker's:", flush=True)
     asyncio.run(in_child(ends, min(4, cpus)))

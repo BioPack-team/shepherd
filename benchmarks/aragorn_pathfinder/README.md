@@ -73,6 +73,15 @@ width 128 and 2.4 GB at 256. The worker uses about 5 GB, page cache included.
 - **Smaller rerankers**, 12,000 paths on 4 threads: 128 wide with 2 layers
   0.25 s, 64 with 4 layers 0.28 s, 64 with 2 layers 0.13 s.
 
+## On ARM
+
+The reranker's attention is one tiny matrix product per path and head. On ARM
+CPUs without bf16, torch hands each to oneDNN and the Arm Compute Library, where
+paths of 3 hops or more hit a far slower routine: on an emulated Cortex-A76, 1.1 ms
+a product against 0.06 ms at 2 hops. `keep_small_matmuls_off_onednn` in
+`shepherd_utils/cpu.py` sets `TORCH_MKLDNN_MATMUL_MIN_DIM` so that torch multiplies
+them itself; scores agree to 1e-7. `diagnose.py` shows the cost per path length.
+
 ## Running it
 
 ```sh

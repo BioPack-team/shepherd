@@ -43,6 +43,8 @@ os.environ.setdefault(
 import numba  # noqa: E402
 import numpy as np  # noqa: E402
 
+from shepherd_utils.cpu import keep_small_matmuls_off_onednn  # noqa: E402
+
 ARRAYS = (
     "offsets",
     "neighbors",
@@ -121,6 +123,7 @@ class PathGraph:
     def load_model(self):
         import torch
 
+        keep_small_matmuls_off_onednn()
         model = torch.jit.load(str(self.directory / "model.pt"), map_location="cpu")
         model.eval()
         return model
