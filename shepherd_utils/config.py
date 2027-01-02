@@ -333,9 +333,9 @@ class Settings(BaseSettings):
     # the two stores agreed); empty to only log. Summarise the file with
     # scripts/omnicorp_shadow_report.py.
     omnicorp_shadow_log_path: str = "/app/logs/omnicorp_shadow.jsonl"
-    # Read the CSR file through once at worker startup (in the background) so
-    # the first queries don't pay for a cold page cache. Turn off where the
-    # file is larger than the memory the pod can spare for page cache.
+    # Read the curies LMDB, and the CSR file when it is used, through once at
+    # worker startup (in the background) so the first queries don't pay for a
+    # cold page cache. Turn off where the files are larger than the memory the pod can spare for page cache.
     omnicorp_shared_counts_warm: bool = True
 
     # aragorn.graphenrich (graph enrichment): the read-only DuckDB

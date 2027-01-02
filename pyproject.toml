@@ -11,6 +11,9 @@ dependencies = [
   "boto3~=1.35",
   "fastapi~=0.110",
   "httpx~=0.28",
+  # Reads only the parts of a big message aragorn.omnicorp needs (also a
+  # dependency of translator_tom).
+  "msgspec~=0.20",
   "opentelemetry-api==1.42.1",
   "opentelemetry-sdk==1.42.1",
   "opentelemetry-exporter-otlp==1.42.1",

@@ -6,7 +6,7 @@ Covers:
   source merge paths.
 - ``shepherd_utils.shared.validate_message`` edge with bad attribute path.
 - ``shepherd_utils.shared.get_next_operation`` corner case (single op).
-- ``workers.aragorn_omnicorp.worker`` helpers: ``create_log_entry``,
+- ``workers.aragorn_omnicorp.worker`` helpers:
   ``add_node_pmid_counts`` (default count = 0, attributes init), the
   setnode branch of ``generate_curie_pairs``, and ``add_shared_pmid_counts``
   reuse of an existing OMNICORP support graph.
@@ -18,6 +18,7 @@ import json
 import logging
 
 import numpy as np
+import orjson
 import pytest
 
 from shepherd_utils.shared import merge_kgraph, validate_message
@@ -174,24 +175,6 @@ def test_validate_message_skips_attributes_typo_field(tmp_path, monkeypatch):
 # --- aragorn_omnicorp helpers ---------------------------------------------
 
 
-def test_create_log_entry_returns_shaped_dict():
-    from workers.aragorn_omnicorp.worker import create_log_entry
-
-    entry = create_log_entry("hi", "INFO", code="X1")
-    assert entry["message"] == "hi"
-    assert entry["level"] == "INFO"
-    assert entry["code"] == "X1"
-    assert "timestamp" in entry
-
-
-def test_create_log_entry_omits_code_when_none():
-    """TRAPI 2.0 has no nulls: an absent code is an absent property."""
-    from workers.aragorn_omnicorp.worker import create_log_entry
-
-    entry = create_log_entry("hi", "WARNING")
-    assert "code" not in entry
-
-
 def test_add_node_pmid_counts_uses_zero_for_missing_curies():
     """add_node_pmid_counts attaches an attribute with value=0 to nodes whose
     curie isn't in the counts dict."""
@@ -236,7 +219,7 @@ def test_add_shared_pmid_counts_reuses_existing_omnicorp_support_graph():
     message = {
         "knowledge_graph": {"nodes": {"A": {}, "B": {}}, "edges": {}},
         "auxiliary_graphs": {
-            "OMNICORP_support_graph_existing": {"edges": [], "attributes": []},
+            "OMNICORP_support_graph_existing": {"edges": ["earlier"]},
         },
         "results": [
             {
@@ -249,16 +232,18 @@ def test_add_shared_pmid_counts_reuses_existing_omnicorp_support_graph():
             }
         ],
     }
-    add_shared_pmid_counts(message, *_one_pair(7))
+    new_edges = add_shared_pmid_counts(message, *_one_pair(7))
     sgs = message["results"][0]["analyses"][0]["support_graphs"]
     # No new OMNICORP support graph created; the existing one was reused.
     assert "OMNICORP_support_graph_existing" in sgs
     assert sum(1 for s in set(sgs) if s.startswith("OMNICORP_support_graph")) == 1
-    # The existing aux graph picked up the new co-occurrence edge.
-    assert (
-        len(message["auxiliary_graphs"]["OMNICORP_support_graph_existing"]["edges"])
-        == 1
-    )
+    # The existing aux graph kept its edge and picked up the new one.
+    aux_graphs = orjson.loads(orjson.dumps(message["auxiliary_graphs"]))
+    (new_edge_id,) = orjson.loads(b"{%b}" % new_edges)
+    assert aux_graphs["OMNICORP_support_graph_existing"]["edges"] == [
+        "earlier",
+        new_edge_id,
+    ]
 
 
 def test_add_shared_pmid_counts_skips_zero_publication_counts():
@@ -278,8 +263,7 @@ def test_add_shared_pmid_counts_skips_zero_publication_counts():
             }
         ],
     }
-    add_shared_pmid_counts(message, *_one_pair(0))
-    assert message["knowledge_graph"]["edges"] == {}
+    assert add_shared_pmid_counts(message, *_one_pair(0)) == b""
 
 
 def test_generate_curie_pairs_includes_setnode_pairings():
@@ -307,7 +291,7 @@ def test_generate_curie_pairs_includes_setnode_pairings():
         "knowledge_graph": {"edges": {}},
         "auxiliary_graphs": {},
     }
-    pairs = generate_curie_pairs(answers, qgraph_setnodes, local_ids, message)
+    pairs = generate_curie_pairs(answers, qgraph_setnodes, local_ids, message, {})
     found = {
         (curies[a], curies[b])
         for a, b in zip(pairs.first.tolist(), pairs.second.tolist())

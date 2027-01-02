@@ -5,15 +5,17 @@ Runs the worker's real pool entrypoint (``aragorn_omnicorp``) in-process, with
 the Redis load/save swapped for an in-memory blob in the same stored format
 (zstd over orjson), and times each stage:
 
-  wait_free  the wait for the previous task's message to be freed
-  load       get_message_sync: zstd decompress + orjson decode
+  load       zstd decompress
+  decode     decode_response: everything but the kgraph edges
   idempotent _already_overlaid scan
+  edge_views what the overlay needs of each kgraph edge
   curies     curie_query over every kgraph node (curies LMDB)
   pairs      generate_curie_pairs
   lookup     lookup_shared_counts (CSR or LMDB)
   node_attr  add_node_pmid_counts
   edges      add_shared_pmid_counts (co-occurrence edges + support graphs)
-  save       save_response_sync: prepare_stored_response + orjson + zstd
+  encode     encode_response: prune + orjson, with the old and new edges
+  save       zstd compress
 
 The omnicorp stores are synthetic, built for the message's own curies (so
 every node can hit) under --data-dir and reused between runs. Give a captured
@@ -135,8 +137,9 @@ def build_stores(worker, envelope, data_dir: Path, hit_rate: float, pair_rate: f
         for n, q in message["query_graph"]["nodes"].items()
         if (q.get("set_interpretation") or "BATCH") != "BATCH"
     }
+    edges = worker._decode_edge_views(orjson.dumps(message["knowledge_graph"]["edges"]))
     pairs = worker.generate_curie_pairs(
-        message.get("results") or [], setnodes, local, message
+        message.get("results") or [], setnodes, local, message, edges
     )
     a, b = omni[pairs.first], omni[pairs.second]
     keep = np.random.default_rng(0).random(len(a)) < pair_rate
@@ -172,7 +175,6 @@ def main():
     from shepherd_utils.config import settings
 
     import worker
-    import shepherd_utils.db as db
 
     envelope = load_message(args)
     blob = zstandard.compress(orjson.dumps(envelope))
@@ -191,25 +193,15 @@ def main():
     settings.omnicorp_shared_counts_csr_path = str(csr_path)
     settings.omnicorp_shared_counts_backend = "csr"
 
-    from shepherd_utils.trapi import prepare_stored_response
-
     # The Redis round trip swapped for the blob, in the same stored format.
     saved = {}
-
-    def get(_id):
-        with timed("load"):
-            return db.decode_message(blob)
-
-    def save(_id, response):
-        with timed("save.prepare"):
-            response = prepare_stored_response(response)
-        with timed("save.encode"):
-            saved["blob"] = db.encode_message(response)
-
-    worker.get_message_sync = get
-    worker.save_response_sync = save
-    if hasattr(worker, "_wait_for_release"):
-        wrap(worker, "_wait_for_release", "wait_free")
+    worker.get_blob_sync = lambda _id: blob
+    worker.save_blob_sync = lambda _id, out: saved.update(blob=out)
+    wrap(worker, "decompress_frame", "load")
+    wrap(worker, "compress_blob", "save")
+    wrap(worker, "decode_response", "decode")
+    wrap(worker, "_decode_edge_views", "edge_views")
+    wrap(worker, "encode_response", "encode")
     wrap(worker, "_already_overlaid", "idempotent")
     wrap(worker, "curie_query", "curies")
     wrap(worker, "generate_curie_pairs", "pairs")
@@ -241,16 +233,17 @@ def main():
     )
 
     stages = [
-        "wait_free",
         "load",
+        "decode",
         "idempotent",
+        "edge_views",
         "curies",
         "pairs",
         "lookup",
         "node_attr",
         "edges",
-        "save.prepare",
-        "save.encode",
+        "encode",
+        "save",
     ]
     print(
         f"\n{'stage':<14}"

@@ -45,6 +45,9 @@ PREFETCH_ALWAYS_BYTES = 256 * 1024
 #: pair per this many bytes of it; otherwise a binary search touches less.
 PREFETCH_BYTES_PER_LOOKUP = 64 * 1024
 
+#: How much of a file is read at a time to warm it.
+WARM_CHUNK_BYTES = 8 * 1024 * 1024
+
 #: ``(index_a, index_b, counts)`` arrays of equal length: a chunk of pairs.
 Chunk = Tuple[np.ndarray, np.ndarray, np.ndarray]
 
@@ -191,6 +194,42 @@ def _sort_rows(records, offsets, sort_batch: int) -> None:
         row = end_row
 
 
+def warm_file(path: str, chunk_bytes: int = WARM_CHUNK_BYTES) -> int:
+    """Read a whole file once, front to back, to fill the page cache.
+
+    Sequential, so it runs at the disk's throughput rather than one page
+    per lookup. Only worth it when the file fits in the memory the worker
+    can use for page cache. Returns the bytes read.
+    """
+    total = 0
+    with open(path, "rb", buffering=0) as f:
+        if hasattr(os, "posix_fadvise"):
+            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+        while True:
+            data = f.read(chunk_bytes)
+            if not data:
+                return total
+            total += len(data)
+
+
+def warm_file_in_background(path: str, on_done=None) -> threading.Thread:
+    """``warm_file`` on a daemon thread; ``on_done(bytes, error)`` when over."""
+
+    def _run():
+        try:
+            read = warm_file(path)
+        except Exception as error:  # the warm-up is only an optimisation
+            if on_done:
+                on_done(0, error)
+        else:
+            if on_done:
+                on_done(read, None)
+
+    thread = threading.Thread(target=_run, name="omnicorp-warm", daemon=True)
+    thread.start()
+    return thread
+
+
 class SharedCountsCSR:
     """Read-only view of a shared-counts CSR file.
 
@@ -315,36 +354,10 @@ class SharedCountsCSR:
         out[known[inside[hit]]] = (found[hit] & _COUNT_MASK).astype(np.int64)
         return out
 
-    def warm(self, chunk_bytes: int = 8 * 1024 * 1024) -> int:
-        """Read the whole file once, front to back, to fill the page cache.
-
-        Sequential, so it runs at the disk's throughput rather than one page
-        per lookup. Only worth it when the file fits in the memory the worker
-        can use for page cache. Returns the bytes read.
-        """
-        total = 0
-        with open(self.path, "rb", buffering=0) as f:
-            if hasattr(os, "posix_fadvise"):
-                os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
-            while True:
-                data = f.read(chunk_bytes)
-                if not data:
-                    return total
-                total += len(data)
+    def warm(self, chunk_bytes: int = WARM_CHUNK_BYTES) -> int:
+        """``warm_file`` for this store's file."""
+        return warm_file(self.path, chunk_bytes)
 
     def warm_in_background(self, on_done=None) -> threading.Thread:
-        """``warm()`` on a daemon thread; ``on_done(bytes, error)`` when over."""
-
-        def _run():
-            try:
-                read = self.warm()
-            except Exception as error:  # the warm-up is only an optimisation
-                if on_done:
-                    on_done(0, error)
-            else:
-                if on_done:
-                    on_done(read, None)
-
-        thread = threading.Thread(target=_run, name="omnicorp-csr-warm", daemon=True)
-        thread.start()
-        return thread
+        """``warm_file_in_background`` for this store's file."""
+        return warm_file_in_background(self.path, on_done)

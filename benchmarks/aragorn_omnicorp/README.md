@@ -66,21 +66,29 @@ python benchmarks/aragorn_omnicorp/bench_worker.py \
     --synthetic 5000 --max-paths 40 --genes 3000 --profile
 ```
 
-On the large synthetic query (4-core VM, warm page cache), the shared-count
-lookup is ~120 ms of a ~2.6 s task: the disk is not what bounds it. Where
-the time goes:
+On the large synthetic query (4-core VM, warm page cache), the time follows
+the size of the message, not the lookups. It goes from 110k edges to 516k
+(47 to 250 MiB of JSON), and as Python objects, decoding, building, encoding
+and freeing those edges was most of the task. The worker now leaves the
+existing edges as JSON text, reading only the fields it needs, and writes the
+new ones as text:
 
-| stage | before | after |
+| stage | as Python objects | as JSON text |
 |---|---|---|
-| load (zstd + orjson decode) | ~0.28 s | ~0.28 s |
-| generate_curie_pairs | ~0.37 s | ~0.37 s |
+| load: decompress + decode | ~0.26 s | ~0.19 s |
+| generate_curie_pairs | ~0.38 s | ~0.20 s |
 | shared-count lookup (CSR) | ~0.13 s | ~0.13 s |
-| co-occurrence edges (406k) | ~1.6 s | ~0.8 s |
-| save (prune + orjson + zstd) | ~0.85 s | ~0.85 s |
-| other (mostly freeing the message) | ~0.6 s | ~0.15 s |
-| **total** | **~3.9 s** | **~2.6 s** |
+| co-occurrence edges (406k) | ~0.70 s | ~0.50 s |
+| save: prune + encode + compress | ~0.42 s | ~0.23 s |
+| other (mostly freeing the message) | ~0.16 s | ~0.05 s |
+| **total** | **~2.1 s** | **~1.3 s** |
 
-The edges got faster by generating their UUIDs in one numpy batch and working
-out which support graph each goes in with numpy instead of per pair; a pool
-child now frees the finished message on a background thread after returning
-its result, and the next task waits for that before loading its own.
+The message used to be freed on a background thread so that the result could
+go back first. That did not work: clearing it is one call that never releases
+the GIL, so the result waited for it anyway.
+
+These runs have a warm page cache. Cold, the curies LMDB costs about one page
+fault per node in the message; on a 3M-curie synthetic LMDB on a local disk,
+5,000 nodes took ~230 ms cold and ~10 ms warm, and a slower disk multiplies
+the first number. The worker reads `curies.lmdb` through at startup for that
+reason (`OMNICORP_SHARED_COUNTS_WARM`).

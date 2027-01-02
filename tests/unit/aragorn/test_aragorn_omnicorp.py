@@ -11,11 +11,20 @@ import logging
 
 import lmdb
 import numpy as np
+import orjson
 import pytest
 
 from shepherd_utils.config import settings
+from shepherd_utils.db import decode_message, encode_message
 from tests.helpers.trapi import check_undelivered_response
 from workers.aragorn_omnicorp import worker
+
+
+def _overlay(message, logger, response_id=None):
+    """``worker.omnicorp_overlay`` on a decoded message."""
+    return orjson.loads(
+        worker.omnicorp_overlay(orjson.dumps(message), logger, response_id)
+    )
 
 
 def _build_curies_lmdb(path, entries):
@@ -219,7 +228,7 @@ def test_omnicorp_overlay_full_path(lmdb_envs):
     }
 
     logger = logging.getLogger(__name__)
-    out = worker.omnicorp_overlay(copy.deepcopy(in_message), logger)
+    out = _overlay(copy.deepcopy(in_message), logger)
 
     nodes = out["message"]["knowledge_graph"]["nodes"]
 
@@ -350,7 +359,7 @@ def test_omnicorp_overlay_has_no_pair_count_cutoff(lmdb_envs, monkeypatch):
     }
 
     logger = logging.getLogger(__name__)
-    out = worker.omnicorp_overlay(copy.deepcopy(in_message), logger)
+    out = _overlay(copy.deepcopy(in_message), logger)
 
     co_occurrence_edges = [
         e
@@ -413,7 +422,7 @@ def test_omnicorp_overlay_skips_zero_shared_counts(lmdb_envs):
     }
 
     logger = logging.getLogger(__name__)
-    out = worker.omnicorp_overlay(copy.deepcopy(in_message), logger)
+    out = _overlay(copy.deepcopy(in_message), logger)
 
     co_occurrence_edges = [
         e
@@ -430,8 +439,8 @@ def test_aragorn_omnicorp_loads_overlays_saves_and_preserves_workflow(
 
     ``aragorn_omnicorp`` is the function dispatched to the process pool: only
     the ``response_id`` crosses the boundary. It loads the message from Redis via
-    ``get_message_sync``, applies the overlay, and persists it with
-    ``save_response_sync`` -- the large payload never has to be passed in or
+    ``get_blob_sync``, applies the overlay, and persists it with
+    ``save_blob_sync`` -- the large payload never has to be passed in or
     returned across the process boundary. It must also strip and restore any
     top-level ``workflow`` around the overlay.
     """
@@ -452,12 +461,12 @@ def test_aragorn_omnicorp_loads_overlays_saves_and_preserves_workflow(
 
     saved = {}
     monkeypatch.setattr(
-        worker, "get_message_sync", lambda response_id: copy.deepcopy(loaded)
+        worker, "get_blob_sync", lambda response_id: encode_message(loaded)
     )
     monkeypatch.setattr(
         worker,
-        "save_response_sync",
-        lambda response_id, message: saved.update({response_id: message}),
+        "save_blob_sync",
+        lambda response_id, blob: saved.update({response_id: decode_message(blob)}),
     )
 
     entries = worker.aragorn_omnicorp("resp-1", logging.INFO)
@@ -550,9 +559,9 @@ def test_omnicorp_overlay_is_idempotent_on_rerun(lmdb_envs):
     }
 
     logger = logging.getLogger(__name__)
-    once = worker.omnicorp_overlay(copy.deepcopy(in_message), logger)
+    once = _overlay(copy.deepcopy(in_message), logger)
     # Feed the already-overlaid output back through, as a reclaim would.
-    twice = worker.omnicorp_overlay(copy.deepcopy(once), logger)
+    twice = _overlay(copy.deepcopy(once), logger)
 
     def article_counts(msg, node_id):
         return [
@@ -601,7 +610,7 @@ def test_generate_curie_pairs_dedupes_pairs_across_analyses():
     local_ids = {nid: i for i, nid in enumerate(node_ids)}
     message = {"knowledge_graph": {"edges": {}}, "auxiliary_graphs": {}}
 
-    pairs = generate_curie_pairs(answers, set(), local_ids, message)
+    pairs = generate_curie_pairs(answers, set(), local_ids, message, {})
 
     # One analysis over 50 nonset nodes => C(50, 2) = 1225 distinct pairs.
     assert len(pairs) == 1225
@@ -630,7 +639,7 @@ def test_generate_curie_pairs_skips_setnode_curies_without_omnicorp_data():
     local_ids = {c: i for i, c in enumerate(curies)}
     message = {"knowledge_graph": {"edges": {}}, "auxiliary_graphs": {}}
 
-    pairs = generate_curie_pairs(answers, {"qset", "qset2"}, local_ids, message)
+    pairs = generate_curie_pairs(answers, {"qset", "qset2"}, local_ids, message, {})
 
     # O1 is bound to both a set and a nonset qnode: no (O1, O1) self-pair.
     assert set(_pairs_by_curie(pairs, curies)) == {
@@ -672,7 +681,7 @@ def test_omnicorp_overlay_with_setnode_curie_missing_from_lmdb(lmdb_envs):
         }
     }
 
-    out = worker.omnicorp_overlay(message, logging.getLogger(__name__))
+    out = _overlay(message, logging.getLogger(__name__))
 
     edges = [
         e
@@ -742,7 +751,7 @@ def test_omnicorp_overlay_output_is_valid_trapi_2(lmdb_envs):
     """The overlaid message validates as TRAPI 2.0: co-occurrence edges carry
     knowledge_level / agent_type as top-level properties (not attributes) and
     auxiliary graphs are ``{"edges": [...]}`` only."""
-    out = worker.omnicorp_overlay(_valid_2_0_message(), logging.getLogger(__name__))
+    out = _overlay(_valid_2_0_message(), logging.getLogger(__name__))
     check_undelivered_response(out)
 
     co_occurrence = [
@@ -766,18 +775,9 @@ def test_omnicorp_overlay_tolerates_result_without_analyses(lmdb_envs):
     """TRAPI 2.0: Result.analyses is optional."""
     msg = _valid_2_0_message()
     del msg["message"]["results"][0]["analyses"]
-    out = worker.omnicorp_overlay(msg, logging.getLogger(__name__))
+    out = _overlay(msg, logging.getLogger(__name__))
     assert "analyses" not in out["message"]["results"][0]
     assert "auxiliary_graphs" not in out["message"]
-
-
-def test_create_log_entry_is_trapi_2_log_entry():
-    from translator_tom import LogEntry
-
-    entry = worker.create_log_entry("hello", "DEBUG")
-    assert "code" not in entry
-    LogEntry.from_dict(entry)
-    assert worker.create_log_entry("x", "ERROR", code="E1")["code"] == "E1"
 
 
 # --- the CSR shared-counts store (shepherd_utils/omnicorp_csr.py)
@@ -954,9 +954,9 @@ def test_omnicorp_overlay_is_the_same_from_csr_and_lmdb(
     logger = logging.getLogger("test")
 
     monkeypatch.setattr(settings, "omnicorp_shared_counts_backend", "lmdb")
-    from_lmdb = worker.omnicorp_overlay(copy.deepcopy(message), logger)
+    from_lmdb = _overlay(copy.deepcopy(message), logger)
     monkeypatch.setattr(settings, "omnicorp_shared_counts_backend", "csr")
-    from_csr = worker.omnicorp_overlay(copy.deepcopy(message), logger)
+    from_csr = _overlay(copy.deepcopy(message), logger)
 
     summary = _overlay_summary(from_csr)
     assert summary == _overlay_summary(from_lmdb)
@@ -968,16 +968,20 @@ def test_omnicorp_overlay_full_path_from_csr(csr_store):
     message = _random_overlay_message(
         np.random.default_rng(0), ["MONDO:0001", "CHEBI:0001", "HP:0001"] * 2, 0
     )
+    message["message"]["knowledge_graph"]["edges"]["kedge"] = {
+        "subject": "MONDO:0001",
+        "object": "CHEBI:0001",
+    }
     message["message"]["results"] = [
         {
             "node_bindings": {
                 "n0": {"ids": ["MONDO:0001"]},
                 "n1": {"ids": ["CHEBI:0001", "HP:0001"]},
             },
-            "analyses": [{"edge_bindings": {}}],
+            "analyses": [{"edge_bindings": {"e0": {"ids": ["kedge"]}}}],
         }
     ]
-    out = worker.omnicorp_overlay(message, logging.getLogger("test"))
+    out = _overlay(message, logging.getLogger("test"))
     _per_analysis, cooccurrence, nodes = _overlay_summary(out)
     assert cooccurrence == [
         ("CHEBI:0001", "HP:0001", 5),
@@ -996,6 +1000,12 @@ def test_warm_shared_counts_reads_the_csr_file(csr_store, monkeypatch, caplog):
         on_done(0, OSError("disk went away"))
 
     monkeypatch.setattr(SharedCountsCSR, "warm_in_background", _warm)
+    curies_warmed = []
+    monkeypatch.setattr(
+        worker,
+        "warm_file_in_background",
+        lambda path, on_done: curies_warmed.append(path),
+    )
     worker.LOGGER.addHandler(caplog.handler)
     try:
         with caplog.at_level(logging.INFO, logger=worker.LOGGER.name):
@@ -1007,13 +1017,17 @@ def test_warm_shared_counts_reads_the_csr_file(csr_store, monkeypatch, caplog):
                 "warming the shared-counts file failed: disk went away" in caplog.text
             )
 
-            # Not when turned off, and never for the LMDB.
+            assert curies_warmed == [settings.omnicorp_curies_lmdb_path]
+
+            # Not when turned off, and never for the shared-counts LMDB.
             monkeypatch.setattr(settings, "omnicorp_shared_counts_warm", False)
             worker.warm_shared_counts()
+            assert len(curies_warmed) == 1
             monkeypatch.setattr(settings, "omnicorp_shared_counts_warm", True)
             monkeypatch.setattr(settings, "omnicorp_shared_counts_backend", "lmdb")
             worker.warm_shared_counts()
             assert warmed == [settings.omnicorp_shared_counts_csr_path]
+            assert len(curies_warmed) == 2
             assert "read from the lmdb store" in caplog.text
     finally:
         worker.LOGGER.removeHandler(caplog.handler)
@@ -1133,7 +1147,9 @@ def test_omnicorp_overlay_in_shadow_mode_matches_lmdb_and_records(shadow, monkey
                 "query_graph": {"nodes": {"n0": {}, "n1": {}}, "edges": {}},
                 "knowledge_graph": {
                     "nodes": {c: {} for c in ("MONDO:0001", "CHEBI:0001", "HP:0001")},
-                    "edges": {},
+                    "edges": {
+                        "kedge": {"subject": "MONDO:0001", "object": "CHEBI:0001"}
+                    },
                 },
                 "results": [
                     {
@@ -1141,16 +1157,16 @@ def test_omnicorp_overlay_in_shadow_mode_matches_lmdb_and_records(shadow, monkey
                             "n0": {"ids": ["MONDO:0001"]},
                             "n1": {"ids": ["CHEBI:0001", "HP:0001"]},
                         },
-                        "analyses": [{"edge_bindings": {}}],
+                        "analyses": [{"edge_bindings": {"e0": {"ids": ["kedge"]}}}],
                     }
                 ],
             }
         }
 
     logger = logging.getLogger("test")
-    shadowed = worker.omnicorp_overlay(message(), logger, "resp-9")
+    shadowed = _overlay(message(), logger, "resp-9")
     monkeypatch.setattr(settings, "omnicorp_shared_counts_backend", "lmdb")
-    plain = worker.omnicorp_overlay(message(), logger)
+    plain = _overlay(message(), logger)
 
     assert _overlay_summary(shadowed) == _overlay_summary(plain)
     assert len(_overlay_summary(shadowed)[1]) == 2
@@ -1184,14 +1200,100 @@ def test_warm_shared_counts_in_shadow_mode_opens_both_stores(
     assert warmed == [settings.omnicorp_shared_counts_csr_path]
 
 
-def test_uuid4_strings_are_distinct_version_4_uuids():
+def test_uuid4_text_is_distinct_version_4_uuids():
     import uuid
 
-    ids = worker.uuid4_strings(2000)
-    assert len(ids) == len(set(ids)) == 2000
+    rows = worker.uuid4_text(2000)
+    assert rows.shape == (2000, 36)
+    ids = [row.tobytes().decode("ascii") for row in rows]
+    assert len(set(ids)) == 2000
     for text in ids:
         parsed = uuid.UUID(text)
         assert str(parsed) == text
         assert parsed.version == 4
         assert parsed.variant == uuid.RFC_4122
-    assert worker.uuid4_strings(0) == []
+
+
+# --- the message stays JSON text where the overlay doesn't touch it
+
+
+def test_existing_edges_are_written_back_byte_for_byte(lmdb_envs):
+    """Members the overlay doesn't know, at every level, survive; so do edge
+    values that don't round-trip through Python floats or need escaping."""
+    edges = (
+        '{"kedge_0":{"subject":"MONDO:0001","object":"CHEBI:0001",'
+        '"attributes":[{"attribute_type_id":"x","value":[1.10,{"a":"\\u00e9}}"}]}],'
+        '"extra":1E400}}'
+    )
+    message = _valid_2_0_message()
+    message["message"]["knowledge_graph"]["edges"] = "EDGES"
+    message["message"]["knowledge_graph"]["kg_extra"] = 1
+    message["message"]["msg_extra"] = {"edges": {}}
+    message["workflow"] = [{"id": "aragorn.omnicorp"}]
+    data = orjson.dumps(message).replace(b'"EDGES"', edges.encode())
+
+    out = worker.omnicorp_overlay(data, logging.getLogger("test"))
+
+    assert edges[:-1].encode() in out
+    decoded = json.loads(out)
+    assert len(decoded["message"]["knowledge_graph"]["edges"]) == 3
+    assert decoded["message"]["knowledge_graph"]["kg_extra"] == 1
+    assert decoded["message"]["msg_extra"] == {"edges": {}}
+    assert decoded["workflow"] == [{"id": "aragorn.omnicorp"}]
+
+
+@pytest.mark.parametrize("kgraph", [{}, {"edges": None}, {"edges": {}}])
+def test_overlay_of_a_message_without_edges(lmdb_envs, kgraph):
+    message = _valid_2_0_message()
+    message["message"]["knowledge_graph"] = {"nodes": {"MONDO:0001": {}}, **kgraph}
+    message["message"]["results"] = []
+
+    out = _overlay(message, logging.getLogger("test"))
+
+    assert out["message"]["knowledge_graph"]["edges"] == {}
+    assert worker._already_overlaid(out["message"]["knowledge_graph"])
+
+
+def test_encode_response_with_and_without_edges():
+    def encode(edges, new):
+        response = {"message": {"knowledge_graph": {"edges": {}, "nodes": {}}}}
+        out = worker.encode_response(response, memoryview(edges), new)
+        return orjson.loads(out)["message"]["knowledge_graph"]
+
+    assert encode(b"{}", b"") == {"nodes": {}, "edges": {}}
+    assert encode(b'{"a":1}', b"") == {"nodes": {}, "edges": {"a": 1}}
+    assert encode(b"{}", b'"b":2') == {"nodes": {}, "edges": {"b": 2}}
+    assert encode(b'{"a":1}', b'"b":2') == {"nodes": {}, "edges": {"a": 1, "b": 2}}
+
+
+def test_curies_are_json_escaped_in_cooccurrence_edges(lmdb_envs):
+    curies = ['ODD:"quoted"\\', "ODD:%s-\u00e9"]
+    _build_curies_lmdb(
+        lmdb_envs["curies_path"],
+        {c: {"pmc": 1, "index": i + 1} for i, c in enumerate(curies)},
+    )
+    message = _valid_2_0_message()
+    message["message"]["knowledge_graph"]["nodes"] = {c: {} for c in curies}
+    message["message"]["results"][0]["node_bindings"] = {"n0": {"ids": curies}}
+
+    out = _overlay(message, logging.getLogger("test"))
+
+    (edge,) = [
+        e
+        for e in out["message"]["knowledge_graph"]["edges"].values()
+        if e["predicate"] == "biolink:occurs_together_in_literature_with"
+    ]
+    assert [edge["subject"], edge["object"]] == sorted(curies)
+
+
+def test_curie_pairs_group_the_same_with_and_without_packing():
+    """Too many nodes to pack a link into one integer: sorted as two keys."""
+    rng = np.random.default_rng(3)
+    codes, refs = rng.integers(0, 90, 500), rng.integers(0, 4, 500)
+    analyses = [(i, 0) for i in range(4)]
+    packed = worker.CuriePairs(codes.copy(), refs.copy(), 10, analyses)
+    # Same codes, but over enough nodes that the packing would overflow.
+    big = 2**31
+    wide = worker.CuriePairs(codes // 10 * big + codes % 10, refs, big, analyses)
+    for name in ("first", "second", "starts", "ends", "refs"):
+        assert getattr(packed, name).tolist() == getattr(wide, name).tolist()

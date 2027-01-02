@@ -5,8 +5,10 @@ import copy
 import logging
 import time
 
+import orjson
 import pytest
 
+from shepherd_utils.db import encode_message
 from workers.aragorn_omnicorp import worker as omnicorp
 from workers.aragorn_score import worker as score
 
@@ -208,20 +210,26 @@ def test_a_binding_to_a_missing_edge_fails_loudly(lmdb):
     (a catch-all swallowed the KeyError); now the overlay raises, so the query
     fails rather than being scored without that evidence."""
     with pytest.raises(ValueError, match="missing-edge"):
-        omnicorp.omnicorp_overlay(_omnicorp_message(dangling=True), logger)
+        omnicorp.omnicorp_overlay(
+            orjson.dumps(_omnicorp_message(dangling=True)), logger
+        )
 
 
-def test_a_failed_overlay_fails_and_leaves_the_message_retryable(lmdb):
+def test_a_failed_overlay_fails_and_saves_nothing(lmdb, monkeypatch):
     """N-2: a bad shared-counts value used to be swallowed -- the query went on
-    as OK without literature support. It now fails, and leaves no node counts
-    behind, since they mark the message overlaid and would block a retry."""
+    as OK without literature support. It now fails, and leaves the stored
+    message as it was, so a retry can still overlay it."""
     lmdb["fail"] = True
-    message = _omnicorp_message()
+    saved = []
+    monkeypatch.setattr(
+        omnicorp, "get_blob_sync", lambda _id: encode_message(_omnicorp_message())
+    )
+    monkeypatch.setattr(omnicorp, "save_blob_sync", lambda *args: saved.append(args))
 
-    with pytest.raises(ValueError):
-        omnicorp.omnicorp_overlay(message, logger)
+    with pytest.raises(ValueError, match="not ASCII decimal"):
+        omnicorp.aragorn_omnicorp("r")
 
-    assert not omnicorp._already_overlaid(message["message"]["knowledge_graph"])
+    assert saved == []
 
 
 # --- the slot is held no longer than the query can use the answer -------------
