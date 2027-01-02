@@ -12,8 +12,10 @@ import logging
 
 import pytest
 
+from shepherd_server.base_routes import check_workflow
 from tests.helpers.generate_messages import creative_query
 from workers.aragorn.worker import aragorn, examine_query
+from workers.aragorn_pathfinder.worker import analyses_wanted
 
 logger = logging.getLogger(__name__)
 
@@ -196,12 +198,15 @@ async def test_aragorn_pathfinder_workflow(redis_mock, mocker):
     workflow = json.loads(task[1]["workflow"])
     assert [op["id"] for op in workflow] == [
         "aragorn.pathfinder",
-        "score_paths",
         "sort_results_score",
         "filter_analyses_top_n",
         "filter_kgraph_orphans",
         "aragorn.pathfinder",
     ]
+    # The one the pathfinder worker scores paths for
+    assert analyses_wanted(task) == 500
+    # a client may send the same workflow itself
+    check_workflow(workflow)
 
 
 @pytest.mark.asyncio

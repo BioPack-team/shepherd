@@ -380,33 +380,6 @@ services:
     volumes:
       - ./logs:/app/logs
       - ./.env:/app/.env
-  score_paths:
-    container_name: score_paths
-    init: true
-    environment:
-      <<: *postgres_budget
-    cpus: 6
-    mem_limit: 22g
-    build:
-      context: .
-      dockerfile: workers/score_paths/Dockerfile
-      additional_contexts:
-        shepherd_base: service:shepherd_base
-    restart: unless-stopped
-    depends_on:
-      shepherd_db:
-        condition: service_healthy
-      shepherd_broker:
-        condition: service_healthy
-    volumes:
-      - ./logs:/app/logs
-      - ./.env:/app/.env
-      # First run? Set PATHFINDER_EMBEDDINGS_URL in your .env to a .tar.gz and
-      # the worker downloads + extracts the embeddings LMDB into this mount on
-      # startup (see README "Worker data (LMDB / sqlite) downloads").
-      - ./pathfinder_embeddings:/app/pathfinder_embeddings
-      - ./workers/score_paths/debug:/app/debug
-
   ######### Example ARA
   example_ara:
     container_name: example_ara
@@ -524,8 +497,8 @@ services:
     init: true
     environment:
       <<: *postgres_budget
-    # With a path graph it scores its paths itself: up to 4 queries at a time,
-    # one on all 4 CPUs while it is alone. Without one, 1 CPU is enough.
+    # It scores its own paths: up to 4 queries at a time, one on all 4 CPUs
+    # while it is alone.
     cpus: 4
     mem_limit: 10g
     build:
@@ -543,14 +516,11 @@ services:
       - ./workers/aragorn_pathfinder/debug:/app/debug
       - ./logs:/app/logs
       - ./.env:/app/.env
-      # First run? Set PATHFINDER_SEARCH_GRAPH_URL in your .env to a .tar.gz and
-      # the worker downloads + extracts the search graph into this mount on
-      # startup (see README "Worker data (LMDB / sqlite) downloads").
-      - ./pathfinder_search_graph:/app/pathfinder_search_graph
-      # Optional, and then all it needs: README "The aragorn pathfinder's path
-      # graph"
+      # First run? Build a path graph here, or set PATHFINDER_PATH_GRAPH_URL in
+      # your .env to a .tar.gz of one and the worker downloads + extracts it into
+      # this mount on startup (see README "The aragorn pathfinder's path graph").
+      # The worker doesn't start without one.
       - ./pathfinder_path_graph:/app/pathfinder_path_graph
-      - ./pathfinder_embeddings:/app/pathfinder_embeddings
   aragorn_omnicorp:
     container_name: aragorn_omnicorp
     init: true

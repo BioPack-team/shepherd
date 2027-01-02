@@ -6,8 +6,10 @@ localhost, with a stand-in Retriever. No Docker, and no other service.
     # postgres, trust auth) with shepherd_db/init_db.sql applied; both are the
     # benchmark's own: it flushes Redis.
     python benchmarks/aragorn_pathfinder/stack.py DATA --route proposed --width 128
-    python benchmarks/aragorn_pathfinder/stack.py DATA --route current --width 256
     ... --users 8 --queries 40     # under load
+
+``--route current`` is the route before the path graph, which needs the
+score_paths worker; it runs from a checkout of 67e7f1c, the last with both.
 
 ``--delay`` is how long Retriever takes over each lookup beyond the time its
 stand-in needs to make the answer.
@@ -177,6 +179,8 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     queries = json.loads((args.data / "queries.json").read_text())
     proposed = args.route == "proposed"
+    if not proposed:
+        ap.error("the current route is gone; run this from a checkout of 67e7f1c")
     workers = dict(WORKERS)
     env = {
         **os.environ,

@@ -375,10 +375,9 @@ class Settings(BaseSettings):
         "additive_search_reranked",
     ] = "reranker"
     pathfinder_survivors: int = 1000
-    # Optional: the search graph with everything the reranker reads beside it,
-    # built by scripts/build_aragorn_path_graph.py. When the directory holds one,
-    # aragorn_pathfinder scores its paths before looking up any edge, and needs
-    # neither the search graph above nor score_paths.
+    # What aragorn_pathfinder answers from, and doesn't start without: the search
+    # graph with everything the reranker reads beside it, built by
+    # scripts/build_aragorn_path_graph.py. It needs neither directory above.
     pathfinder_path_graph_dir: str = "/app/pathfinder_path_graph"
 
     # First-run data downloads for local docker compose development. When set,

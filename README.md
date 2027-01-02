@@ -15,7 +15,7 @@ use, rather than being re-derived here:
 - **Requests** are checked against TOM's TRAPI 2.0 `Query` (its lightweight
   TypedDict validation, so the orjson fast path stays fast) and the OpenAPI
   request/response schemas come from TOM's models. `workflow` is the exception:
-  Shepherd runs its own operations (`aragorn.lookup`, `score_paths`, ...) and
+  Shepherd runs its own operations (`aragorn.lookup`, `aragorn.score`, ...) and
   checks them against its own list.
 - **Internals** stay plain dicts -- responses can hold hundreds of thousands of
   edges and are reloaded by every worker -- typed with TOM's TypedDicts where
@@ -114,31 +114,29 @@ commit to git (they're gitignored and volume-mounted from the host):
 
 - **`aragorn_omnicorp`** → `./omnicorp_lmdb/` (`curies.lmdb`, `shared_counts.lmdb`, and optionally `shared_counts.csr`, see below)
 - **`aragorn_graphenrich`** → `./graphenrich/` (`graphenrich.duckdb`)
-- **`score_paths`** → `./pathfinder_embeddings/` (a directory-style LMDB)
-- **`aragorn_pathfinder`** → `./pathfinder_search_graph/` (`offsets.npy`, `neighbors.npy`, `weights.npy`, `nodes.txt`), or `./pathfinder_path_graph/`, see below
+- **`aragorn_pathfinder`** → `./pathfinder_path_graph/`, see below
 - **`arax_pathfinder`** → `./arax_pathfinder_dbs/` (`curie_ngd_v1.0_<tier-version>.sqlite`, `tier0-info-for-overlay_v1.0_<tier-version>.sqlite`, `general_concepts.json`)
 - **arax** (the in-process ARAX port) → `./arax_dbs/` (`curie_to_pmids_v1.0_<tier-version>.sqlite`, `ExplainableDTD_v1.0-<tier-version>-all_with_paths.db`, `fda_approved_drugs_v1.0.pickle`, `COHDdatabase_v1.0_KG2.8.0.db`), plus the arax_pathfinder sqlite dbs in `./arax_pathfinder_dbs/`. The server's ARAX API fetches `autocomplete_v1.0_<tier-version>.sqlite` into the same `./arax_dbs/` (and keeps its meta-KG backups there). The arax worker also caches the Biolink model and ARAX's Biolink lookup map in `./arax_dbs/biolink/`, built at startup so it survives restarts (`ARAX_BIOLINK_CACHE_DIR` moves it).
 
 So a new developer doesn't have to source these by hand, each worker can fetch its dataset on first
 startup. Two download mechanisms are supported, depending on where the dataset lives:
 
-**LMDB datasets (`aragorn_omnicorp`, `score_paths`)** are fetched as a `.tar.gz` from a plain HTTP(S)
+**Archives (`aragorn_omnicorp`, `aragorn_pathfinder`)** are fetched as a `.tar.gz` from a plain HTTP(S)
 URL and extracted in place. Add the matching variable to your root `.env` file:
 
 ```dotenv
 OMNICORP_LMDB_URL=https://example.org/path/omnicorp_lmdb.tar.gz
-PATHFINDER_EMBEDDINGS_URL=https://example.org/path/pathfinder_embeddings.tar.gz
+PATHFINDER_PATH_GRAPH_URL=https://example.org/path/pathfinder_path_graph.tar.gz
 ```
 
 The archive for each dataset should contain the expected files at its top level: `curies.lmdb` and
-`shared_counts.lmdb` for omnicorp, `data.mdb` (and `lock.mdb`) for the embeddings.
+`shared_counts.lmdb` for omnicorp, and every file the build writes for the path graph.
 
-**The aragorn pathfinder's path graph.** `aragorn_pathfinder` finds its paths in
-`./pathfinder_search_graph/`, looks up the edges of up to 12,000 of them, and `score_paths` scores those.
-With a path graph in `./pathfinder_path_graph/` it answers in one step instead: everything the reranker
-reads about a hop is in the file, so it scores the paths first and looks up edges only for the ones it
-keeps. The search and the scores are meant to be the same; only the order of the work changes. Build it once per graph
-release, from the search graph, the embeddings and the KGX files they were built from:
+**The aragorn pathfinder's path graph.** `aragorn_pathfinder` needs a path graph in
+`./pathfinder_path_graph/` and doesn't start without one. Everything the reranker reads about a hop is in
+it, so the worker finds up to 12,000 paths, scores them, and looks up edges only for the ones it keeps.
+Build it once per graph release, from the search graph and the embeddings that ranking-distillation's
+`generate_pathfinder_resources_from_graph.py` makes, and the KGX files they were built from:
 
 ```sh
 python scripts/build_aragorn_path_graph.py --search-graph pathfinder_search_graph \
@@ -146,12 +144,15 @@ python scripts/build_aragorn_path_graph.py --search-graph pathfinder_search_grap
     --release <graph release> --out pathfinder_path_graph
 ```
 
-Or set `PATHFINDER_PATH_GRAPH_URL` to a `.tar.gz` of one. The worker then needs no search graph. It uses
-the path graph for the default Aragorn pathfinder workflow; with any other workflow it only searches it,
-and the steps run one by one. To go back, empty the directory and unset the URL. The path graph, the
-embeddings and Retriever should be on the same release: a kept path whose hop Retriever no longer has is
-dropped, and the log says how many were. A path graph built before a change to what it holds is refused
-when the worker starts, with a message to build it again. `benchmarks/aragorn_pathfinder/` has the measurements.
+Or set `PATHFINDER_PATH_GRAPH_URL` to a `.tar.gz` of one. The worker itself needs neither the search graph
+nor the embeddings. It should be on the same release as Retriever: a kept path whose hop Retriever no longer
+has is dropped, and the log says how many were. A path graph built before a change to what it holds is
+refused when the worker starts, with a message to build it again. `benchmarks/aragorn_pathfinder/` has the
+measurements.
+
+The worker scores paths for the default Aragorn pathfinder workflow, and for a client's own with the same
+steps. In any other workflow `aragorn.pathfinder` only finds them. There is no separate `score_paths`
+operation any more; its code stays in `workers/score_paths/` because the build reads hops with it.
 
 It should take a second or two a query. If it takes much longer, see where the time goes on that machine:
 
@@ -730,7 +731,7 @@ Scale throughput with replicas / an HPA (on CPU or queue depth) rather than a
 single large pod. On Kubernetes the memory `limit` (OOMKilled + restart) plus
 regular rollouts already recycle pods, so leaked-resource cleanup comes for free
 — add an RSS-based `livenessProbe` only if the monitor shows OOMKills in
-practice. CPU-bound pool workers (`merge_message`, `score_paths`, `arax_rank`,
+practice. CPU-bound pool workers (`merge_message`, `arax_rank`,
 `aragorn_score`, `aragorn_omnicorp`, `aragorn_graphenrich`) size their process pools from the in-code
 default, so raising `TASK_LIMIT` for those only deepens the intake queue rather
 than adding parallelism.

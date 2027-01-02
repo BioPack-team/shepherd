@@ -23,7 +23,6 @@ from shepherd_utils.config import settings
 from shepherd_utils.cpu import available_cpu_count, resolve_pool_workers
 from shepherd_utils.data_download import (
     ensure_pathfinder_path_graph,
-    ensure_pathfinder_search_graph,
 )
 from shepherd_utils.db import (
     get_message,
@@ -75,10 +74,10 @@ ONTOLOGY_PREDICATES = {"biolink:subclass_of", "biolink:superclass_of"}
 # before looking anything up, and looks up only the ones it keeps.
 PATH_GRAPH_DIR = settings.pathfinder_path_graph_dir
 # The workflow the aragorn worker gives a pathfinder query, which the path graph
-# answers in one step. Any other one runs its steps one by one, as without it.
+# answers in one step. Any other one runs its steps one by one, its paths not
+# scored.
 WHOLE_WORKFLOW = [
     "aragorn.pathfinder",
-    "score_paths",
     "sort_results_score",
     "filter_analyses_top_n",
     "filter_kgraph_orphans",
@@ -94,7 +93,7 @@ MAX_SCORE_THREADS = 4
 NODE_CURIES: list[str] = []
 NODE_INDEX: dict[str, int] = {}
 POOL: Optional[ProcessPoolManager] = None
-# Searches and scores on the path graph; None without one.
+# Searches and scores on the path graph.
 SCORE_POOL: Optional[ProcessPoolManager] = None
 # Queries searching and scoring, or waiting to
 _scoring = 0
@@ -512,9 +511,9 @@ def analyses_wanted(task) -> Optional[int]:
     workflow = json.loads(task[1].get("workflow") or "null") or []
     if [operation.get("id") for operation in workflow] != WHOLE_WORKFLOW:
         return None
-    if operation_parameters(workflow[2]).get("ascending_or_descending") == "ascending":
+    if operation_parameters(workflow[1]).get("ascending_or_descending") == "ascending":
         return None
-    return operation_parameters(workflow[3]).get("max_analyses", 500)
+    return operation_parameters(workflow[2]).get("max_analyses", 500)
 
 
 async def fetch_edges(lookups: list[dict], timeout: float) -> list[bytes]:
@@ -850,33 +849,18 @@ def load_nodes_from_path_graph() -> None:
     )
 
 
-def load_nodes_from_search_graph() -> None:
-    """The search graph's nodes, and its arrays read into the page cache."""
-    global NODE_CURIES, NODE_INDEX
-    # In the parent, before any pool child maps the files.
-    ensure_pathfinder_search_graph(LOGGER)
-    NODE_CURIES = (Path(SEARCH_GRAPH_DIR) / "nodes.txt").read_text().splitlines()
-    NODE_INDEX = {curie: index for index, curie in enumerate(NODE_CURIES)}
-    offsets, _, _ = load_search_graph(SEARCH_GRAPH_DIR)
-    if len(offsets) != len(NODE_CURIES) + 1:
-        raise RuntimeError(
-            f"{SEARCH_GRAPH_DIR} holds {len(offsets) - 1} nodes in its CSR but "
-            f"{len(NODE_CURIES)} in nodes.txt"
-        )
-    seconds = read_search_graph(SEARCH_GRAPH_DIR)
-    LOGGER.info(
-        f"{STREAM}: search graph over {len(NODE_CURIES)} nodes, read in "
-        f"{seconds:.1f}s."
-    )
-
-
 async def poll_for_tasks():
     """On initialization, poll indefinitely for available tasks."""
     global POOL
-    if ensure_pathfinder_path_graph(LOGGER):
-        load_nodes_from_path_graph()
-    else:
-        load_nodes_from_search_graph()
+    if not ensure_pathfinder_path_graph(LOGGER):
+        # No other worker scores paths: without one every query would be answered
+        # with paths in no order.
+        raise RuntimeError(
+            f"There is no path graph in {PATH_GRAPH_DIR}. Build one with "
+            "scripts/build_aragorn_path_graph.py or set PATHFINDER_PATH_GRAPH_URL; "
+            'see "The aragorn pathfinder\'s path graph" in the README.'
+        )
+    load_nodes_from_path_graph()
     # The search and the path building are CPU-bound; the waits between them
     # are not, so more tasks run than there are pool workers.
     max_workers = resolve_pool_workers(TASK_LIMIT, LOGGER)

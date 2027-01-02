@@ -434,7 +434,7 @@ class InlinePool:
 
 
 DEFAULT_WORKFLOW = [{"id": step} for step in worker.WHOLE_WORKFLOW]
-DEFAULT_WORKFLOW[3] = {
+DEFAULT_WORKFLOW[2] = {
     "id": "filter_analyses_top_n",
     "parameters": {"max_analyses": 5},
 }
@@ -595,12 +595,12 @@ async def test_a_failed_lookup_fails_the_query(route):
         (None, None),
         (
             [
-                *DEFAULT_WORKFLOW[:2],
+                DEFAULT_WORKFLOW[0],
                 {
                     "id": "sort_results_score",
                     "parameters": {"ascending_or_descending": "ascending"},
                 },
-                *DEFAULT_WORKFLOW[3:],
+                *DEFAULT_WORKFLOW[2:],
             ],
             None,
         ),
@@ -613,13 +613,13 @@ def test_analyses_wanted(workflow, wanted):
 
 
 async def test_another_workflow_runs_step_by_step(route, mocker, release):
-    """It searches the path graph, and leaves scoring to its own steps."""
+    """It searches the path graph, and scores nothing."""
     submit = mocker.patch.object(
         worker, "submit_lookups", new_callable=mocker.AsyncMock
     )
     mocker.patch.object(worker, "wait_for_callbacks", new_callable=mocker.AsyncMock)
     build = mocker.patch.object(worker, "build_paths_task", return_value=[])
-    workflow = [{"id": "aragorn.pathfinder"}, {"id": "score_paths"}]
+    workflow = [{"id": "aragorn.pathfinder"}, {"id": "filter_kgraph_orphans"}]
 
     done = await route.run("X:0", "X:1", workflow=workflow)
 
@@ -656,10 +656,12 @@ def test_merge_answers_joins_a_support_graph_two_lookups_give():
 # --- finding it ----------------------------------------------------------------
 
 
-def test_a_path_graph_is_optional(tmp_path, monkeypatch):
+async def test_the_worker_does_not_start_without_a_path_graph(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "pathfinder_path_graph_dir", str(tmp_path / "none"))
     monkeypatch.setattr(settings, "pathfinder_path_graph_url", "")
     assert data_download.ensure_pathfinder_path_graph(logger) is False
+    with pytest.raises(RuntimeError, match="PATHFINDER_PATH_GRAPH_URL"):
+        await worker.poll_for_tasks()
 
 
 def test_part_of_a_path_graph_is_an_error(tmp_path, monkeypatch, graph):
