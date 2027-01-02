@@ -436,7 +436,7 @@ def validate_query(query: dict[str, Any]) -> None:
         for key in [k for k, v in message.items() if v is None]:
             del message[key]
     # ``workflow`` is left to the caller: Shepherd runs its own operations
-    # (``aragorn.lookup``, ``score_paths``, ...) that the standard workflow
+    # (``aragorn.lookup``, ``aragorn.score``, ...) that the standard workflow
     # schema doesn't know, and checks them against what it supports itself.
     body = {k: v for k, v in query.items() if k != "workflow"}
     try:

@@ -358,6 +358,27 @@ class Settings(BaseSettings):
 
     pathfinder_embeddings_dir: str = "/app/pathfinder_embeddings"
     pathfinder_search_graph_dir: str = "/app/pathfinder_search_graph"
+    # How many paths, cheapest first, aragorn_pathfinder has scored. Scoring time
+    # is close to proportional to it; what fewer cost in answer quality is for a
+    # benchmark on real queries to say.
+    pathfinder_max_paths: int = 12000
+    # Experimental, with a path graph only: what ranks its paths, one of RANKINGS
+    # in shepherd_utils/aragorn_hop_scores.py. All but "reranker" need the
+    # hop_scores directory benchmarks/aragorn_pathfinder/bakeoff.py puts in the
+    # path graph's. ``survivors`` is how many paths hop scores pass on to the
+    # reranker, in the rankings that use both.
+    pathfinder_ranking: Literal[
+        "reranker",
+        "hybrid",
+        "additive",
+        "additive_search",
+        "additive_search_reranked",
+    ] = "reranker"
+    pathfinder_survivors: int = 1000
+    # What aragorn_pathfinder answers from, and doesn't start without: the search
+    # graph with everything the reranker reads beside it, built by
+    # scripts/build_aragorn_path_graph.py. It needs neither directory above.
+    pathfinder_path_graph_dir: str = "/app/pathfinder_path_graph"
 
     # First-run data downloads for local docker compose development. When set,
     # the worker fetches a ``.tar.gz`` from this URL on startup (if the LMDB
@@ -368,6 +389,7 @@ class Settings(BaseSettings):
     omnicorp_lmdb_url: str = ""
     pathfinder_embeddings_url: str = ""
     pathfinder_search_graph_url: str = ""
+    pathfinder_path_graph_url: str = ""
 
     # Socket timeout (seconds) for those startup dataset downloads. This bounds
     # each individual blocking socket operation -- the connect and every

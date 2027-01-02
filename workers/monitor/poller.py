@@ -65,7 +65,6 @@ SEED_STREAMS = [
     "filter_results_top_n",
     "filter_kgraph_orphans",
     "filter_analyses_top_n",
-    "score_paths",
     "finish_query",
 ]
 

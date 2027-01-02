@@ -131,6 +131,7 @@ def intake(monkeypatch):
         "not a list",
         ["not an object"],
         [{"id": "no_such_operation"}],
+        [{"id": "aragorn.pathfinder"}, {"id": "score_paths"}],  # no longer one
         [{"id": "filter_results_top_n", "parameters": {"max_results": -5}}],
         [{"id": "filter_results_top_n", "parameters": {"max_results": "ten"}}],
         [{"id": "filter_results_top_n", "parameters": {"max_results": True}}],

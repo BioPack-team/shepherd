@@ -20,7 +20,7 @@ def trapi_component_schemas() -> dict:
     Every nested definition is hoisted into ``components.schemas`` so the
     ``$ref`` s resolve inside the OpenAPI document. ``workflow`` is loosened
     to a list of operation objects: Shepherd runs its own operations
-    (``aragorn.lookup``, ``score_paths``, ...) alongside the standard ones,
+    (``aragorn.lookup``, ``aragorn.score``, ...) alongside the standard ones,
     and checks them itself.
     """
     schemas: dict = {}

@@ -339,6 +339,26 @@ def ensure_pathfinder_search_graph(logger: Optional[logging.Logger] = None) -> N
     )
 
 
+def ensure_pathfinder_path_graph(logger: Optional[logging.Logger] = None) -> bool:
+    """Whether the aragorn_pathfinder path graph is present, fetching it first
+    if a URL is set. It is optional, so its absence is no more than a False."""
+    from .aragorn_path_graph import FILES
+
+    target_dir = settings.pathfinder_path_graph_dir
+    if settings.pathfinder_path_graph_url:
+        ensure_lmdb_dataset(
+            name="aragorn_pathfinder path graph",
+            target_dir=target_dir,
+            required_files=list(FILES),
+            url=settings.pathfinder_path_graph_url,
+            logger=logger,
+        )
+    missing = _missing_files(target_dir, list(FILES))
+    if missing and len(missing) < len(FILES):
+        raise RuntimeError(f"The path graph in {target_dir} lacks {missing}.")
+    return not missing
+
+
 def ensure_graphenrich_duckdb(logger: Optional[logging.Logger] = None) -> None:
     """Ensure aragorn.graphenrich's DuckDB graph is present, fetching and
     extracting the ``.tar.gz`` at ``graphenrich_duckdb_url`` when missing.

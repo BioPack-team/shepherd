@@ -12,6 +12,8 @@ lmdb
 # an in-process S3 for the cold payload store's bucket backend
 moto[s3]
 networkx
+# aragorn.pathfinder (workers/aragorn_pathfinder/requirements.txt)
+numba
 numpy
 pandas
 pyarrow>=17,<19

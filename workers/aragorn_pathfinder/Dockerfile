@@ -5,8 +5,11 @@ FROM shepherd_base
 
 LABEL org.opencontainers.image.source=https://github.com/BioPack-team/shepherd
 
+# torch's CPU wheels come from PyTorch's own index; they're large, hence the
+# generous timeout and retries
 COPY ./workers/aragorn_pathfinder/requirements.txt .
-RUN pip install -r requirements.txt
+RUN pip install --timeout=300 --retries=5 \
+    --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
 
 # Shepherd's code; its dependencies are in the base already
 COPY ./pyproject.toml .

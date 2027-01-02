@@ -22,6 +22,8 @@ import numpy as np
 import torch
 from bmt import Toolkit
 
+from shepherd_utils.cpu import keep_small_matmuls_off_onednn
+
 NODE, CATEGORY, PHRASE = "node", "category", "phrase"
 NODE_CONTEXT, EDGE_CONTEXT = "node_context", "edge_context"
 DTYPES = {
@@ -118,6 +120,7 @@ def load_reranker(txn):
             "workers/score_paths/requirements.txt), or rebuild the embeddings "
             "with a reranker exported through torch.export"
         )
+    keep_small_matmuls_off_onednn()
     model = torch.jit.load(io.BytesIO(blob), map_location="cpu")
     model.eval()
     config["length_scale"] = {

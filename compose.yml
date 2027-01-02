@@ -33,9 +33,9 @@
 # superuser-reserved) for migrations, psql and slack.
 #
 # FLEET_SHARES is the sum of every DB-connecting process's shares with the
-# `ars` profile on: 25 workers and the monitor at 1, the two lookup workers at
-# 3, and the server's 4 uvicorn processes (WEB_CONCURRENCY) at 1 each -- 36,
-# so 10 connections a share. Without the profile the fleet is 31 shares and
+# `ars` profile on: 24 workers and the monitor at 1, the two lookup workers at
+# 3, and the server's 4 uvicorn processes (WEB_CONCURRENCY) at 1 each -- 35,
+# so 10 connections a share. Without the profile the fleet is 30 shares and
 # the pools are simply sized conservatively. Adding a DB-connecting service or
 # changing a share means changing this total;
 # tests/unit/test_connection_budget.py checks it against this file. In a
@@ -43,7 +43,7 @@
 # shrinks every pool instead of overrunning max_connections.
 x-postgres-budget: &postgres_budget
   POSTGRES_CONNECTION_BUDGET: 360
-  POSTGRES_FLEET_SHARES: 36
+  POSTGRES_FLEET_SHARES: 35
 
 services:
   # The shared base image (shepherd_base/Dockerfile) every Shepherd image is
@@ -53,6 +53,11 @@ services:
   # profile-disabled service before resolving `additional_contexts`, and then
   # every image that builds on it fails with "declares unknown service
   # shepherd_base as additional contexts".)
+  #
+  # No service sets `platform`: everything builds for the host's own
+  # architecture (amd64, or arm64 on an Apple Silicon Mac). Pinning one service
+  # doesn't pin the base it is built on, so an image could mix the two --
+  # aragorn_score's amd64 Rust wheel then failed to install on an arm64 base.
   shepherd_base:
     image: shepherd_base
     build:
@@ -66,7 +71,6 @@ services:
     container_name: shepherd_server
     cpus: 3
     mem_limit: 5g
-    platform: linux/amd64
     environment:
       <<: *postgres_budget
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-supersecretpassw0rd}
@@ -251,7 +255,6 @@ services:
       <<: *postgres_budget
     cpus: 2
     mem_limit: 5g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/merge_message/Dockerfile
@@ -274,7 +277,6 @@ services:
       <<: *postgres_budget
     cpus: 1
     mem_limit: 5g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/sort_results_score/Dockerfile
@@ -296,7 +298,6 @@ services:
       <<: *postgres_budget
     cpus: 1
     mem_limit: 5g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/filter_results_top_n/Dockerfile
@@ -318,7 +319,6 @@ services:
       <<: *postgres_budget
     cpus: 1
     mem_limit: 5g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/filter_kgraph_orphans/Dockerfile
@@ -339,7 +339,6 @@ services:
     init: true
     cpus: 1
     mem_limit: 5g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/finish_query/Dockerfile
@@ -381,40 +380,12 @@ services:
     volumes:
       - ./logs:/app/logs
       - ./.env:/app/.env
-  score_paths:
-    container_name: score_paths
-    init: true
-    environment:
-      <<: *postgres_budget
-    cpus: 6
-    mem_limit: 22g
-    build:
-      context: .
-      dockerfile: workers/score_paths/Dockerfile
-      additional_contexts:
-        shepherd_base: service:shepherd_base
-    restart: unless-stopped
-    depends_on:
-      shepherd_db:
-        condition: service_healthy
-      shepherd_broker:
-        condition: service_healthy
-    volumes:
-      - ./logs:/app/logs
-      - ./.env:/app/.env
-      # First run? Set PATHFINDER_EMBEDDINGS_URL in your .env to a .tar.gz and
-      # the worker downloads + extracts the embeddings LMDB into this mount on
-      # startup (see README "Worker data (LMDB / sqlite) downloads").
-      - ./pathfinder_embeddings:/app/pathfinder_embeddings
-      - ./workers/score_paths/debug:/app/debug
-
   ######### Example ARA
   example_ara:
     container_name: example_ara
     init: true
     environment:
       <<: *postgres_budget
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/example_ara/Dockerfile
@@ -434,7 +405,6 @@ services:
     init: true
     environment:
       <<: *postgres_budget
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/example_lookup/Dockerfile
@@ -454,7 +424,6 @@ services:
     init: true
     environment:
       <<: *postgres_budget
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/example_score/Dockerfile
@@ -479,7 +448,6 @@ services:
       <<: *postgres_budget
     cpus: 1
     mem_limit: 1g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/aragorn/Dockerfile
@@ -499,7 +467,6 @@ services:
     init: true
     cpus: 1
     mem_limit: 1g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/aragorn_lookup/Dockerfile
@@ -530,9 +497,10 @@ services:
     init: true
     environment:
       <<: *postgres_budget
-    cpus: 1
-    mem_limit: 5g
-    platform: linux/amd64
+    # It scores its own paths: up to 4 queries at a time, one on all 4 CPUs
+    # while it is alone.
+    cpus: 4
+    mem_limit: 10g
     build:
       context: .
       dockerfile: workers/aragorn_pathfinder/Dockerfile
@@ -548,11 +516,11 @@ services:
       - ./workers/aragorn_pathfinder/debug:/app/debug
       - ./logs:/app/logs
       - ./.env:/app/.env
-      # First run? Set PATHFINDER_SEARCH_GRAPH_URL in your .env to a .tar.gz and
-      # the worker downloads + extracts the search graph into this mount on
-      # startup (see README "Worker data (LMDB / sqlite) downloads").
-      - ./pathfinder_search_graph:/app/pathfinder_search_graph
-      - ./pathfinder_embeddings:/app/pathfinder_embeddings
+      # First run? Build a path graph here, or set PATHFINDER_PATH_GRAPH_URL in
+      # your .env to a .tar.gz of one and the worker downloads + extracts it into
+      # this mount on startup (see README "The aragorn pathfinder's path graph").
+      # The worker doesn't start without one.
+      - ./pathfinder_path_graph:/app/pathfinder_path_graph
   aragorn_omnicorp:
     container_name: aragorn_omnicorp
     init: true
@@ -579,7 +547,6 @@ services:
       # Broker-wedge self-heal window (default 300s). Lower it, then
       # `docker compose stop shepherd_broker`, to see the worker exit + restart.
       # BROKER_UNHEALTHY_EXIT_SEC: "30"
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/aragorn_omnicorp/Dockerfile
@@ -609,7 +576,6 @@ services:
     # (default 1GB) on top of the query and response it holds; 2 children and
     # the parent fit in 4g.
     mem_limit: 4g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/aragorn_graphenrich/Dockerfile
@@ -643,7 +609,6 @@ services:
       ARAGORN_SHADOW_DUMP_DIR: ${ARAGORN_SHADOW_DUMP_DIR:-}
     cpus: 4
     mem_limit: 10g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/aragorn_score/Dockerfile
@@ -676,7 +641,6 @@ services:
       POOL_TASK_TIMEOUT_SEC: "900"
       # Node Normalizer calls: on / off / compare / query_nodes (DEC-34, docs/ARAX_PARITY_RUN.md)
       ARAX_NODE_NORMALIZATION: "on"
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/arax/Dockerfile
@@ -760,7 +724,6 @@ services:
       <<: *postgres_budget
     cpus: 1
     mem_limit: 1g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/bte/Dockerfile
@@ -781,7 +744,6 @@ services:
     init: true
     cpus: 1
     mem_limit: 1g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/bte_lookup/Dockerfile
@@ -812,7 +774,6 @@ services:
       <<: *postgres_budget
     cpus: 1
     mem_limit: 2g
-    platform: linux/amd64
     build:
       context: .
       dockerfile: workers/sipr/Dockerfile

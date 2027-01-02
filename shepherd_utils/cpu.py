@@ -15,11 +15,16 @@ memory-tight deployment can pin concurrency independent of its CPU allocation.
 import logging
 import math
 import os
+import platform
 from typing import Optional
 
 # Each worker runs as its own Deployment, so a single env var per Deployment
 # unambiguously tunes that worker's pool -- mirrors how TASK_LIMIT is resolved.
 POOL_WORKERS_ENV = "POOL_MAX_WORKERS"
+
+# Matrices with a side this small or smaller skip oneDNN
+MATMUL_MIN_DIM_ENV = "TORCH_MKLDNN_MATMUL_MIN_DIM"
+MATMUL_MIN_DIM = 16
 
 
 def _cgroup_cpu_quota() -> Optional[float]:
@@ -45,6 +50,20 @@ def _cgroup_cpu_quota() -> Optional[float]:
     except (OSError, ValueError):
         pass
     return None
+
+
+def keep_small_matmuls_off_onednn() -> None:
+    """On ARM, have torch multiply small matrices itself. Call before its first
+    multiplication: it reads the setting once.
+
+    The pathfinder reranker's attention is one tiny product per path and head,
+    as many rows as the path has tokens. Without bf16 instructions torch hands
+    each to oneDNN and the Arm Compute Library, where one of 8 rows or more (a
+    path of 3 hops or more) costs about 20 times one of 6. torch skips oneDNN
+    for matrices this small on Neoverse only. A value already set is kept.
+    """
+    if platform.machine() in ("aarch64", "arm64"):
+        os.environ.setdefault(MATMUL_MIN_DIM_ENV, str(MATMUL_MIN_DIM))
 
 
 def available_cpu_count() -> int:

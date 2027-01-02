@@ -343,7 +343,6 @@ SUPPORTED_WORKFLOW_OPERATIONS = frozenset(
         "sort_results_score",
         "filter_results_top_n",
         "filter_kgraph_orphans",
-        "score_paths",
         "filter_analyses_top_n",
     ]
 )
