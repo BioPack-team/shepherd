@@ -490,8 +490,12 @@ fields!(QEdgeFields {
     "object" => object: Opt<'de>,
 });
 
+fields!(QNodeFields {
+    "set_interpretation" => set_interpretation: Opt<'de>,
+});
+
 fields!(QGraphFields {
-    "nodes" => nodes: Maybe<Entries<Key<'de>, IgnoredAny>>,
+    "nodes" => nodes: Maybe<Entries<Key<'de>, Thing<QNodeFields<'de>>>>,
     "edges" => edges: Maybe<Entries<Key<'de>, Thing<QEdgeFields<'de>>>>,
 });
 

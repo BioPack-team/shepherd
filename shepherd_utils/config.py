@@ -337,6 +337,12 @@ class Settings(BaseSettings):
     # worker startup (in the background) so the first queries don't pay for a
     # cold page cache. Turn off where the files are larger than the memory the pod can spare for page cache.
     omnicorp_shared_counts_warm: bool = True
+    # PROTOTYPE. Score first, from the omnicorp counts directly, and have
+    # aragorn.omnicorp add its edges only to the results that are kept (see
+    # shepherd_utils/omnicorp_order.py). Needs ARAGORN_SCORER=rust, and the
+    # curies LMDB and the CSR file mounted in aragorn.score too. Set it on the
+    # aragorn, bte and aragorn.score workers alike.
+    omnicorp_score_first: bool = False
 
     # aragorn.graphenrich (graph enrichment): the read-only DuckDB
     # graph, volume-mounted like the omnicorp LMDBs (build one with

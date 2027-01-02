@@ -20,6 +20,7 @@ use nalgebra::DMatrix;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use serde_json::Value;
 
+use crate::omnicorp::{self, Store};
 use crate::solve::{kirchhoff, SolveStats, Solver};
 use crate::typed_input::{
     name_str, AnalysisFields, AuxFields, EdgeFields, Has, Maybe, NodeFields, Parsed,
@@ -81,6 +82,9 @@ struct AnswerData<'m> {
 struct AnalysisData {
     edges: Vec<EdgeId>,
     aux: Vec<AuxId>,
+    /// Pairs of this analysis's nodes that share publications, and the
+    /// admittance of the co-occurrence edge aragorn.omnicorp would add.
+    literature: Vec<(NodeId, NodeId, f64)>,
 }
 
 struct AnalysisMeta {
@@ -102,6 +106,8 @@ pub struct Model<'m> {
     edge_names: Vec<&'m str>,
     aux: Vec<AuxEntry>,
     answers: Vec<AnswerEntry<'m>>,
+    /// Co-occurrence pairs added from the omnicorp stores.
+    pub literature_pairs: usize,
 }
 
 #[derive(Default)]
@@ -173,14 +179,21 @@ fn find_probes<'m>(qnodes: &[&'m str], qedges: &[(&'m str, &'m str)]) -> R<Vec<(
     Ok(probes)
 }
 
-fn node_pubs(id: &str, node: &Thing<NodeFields>) -> R<f64> {
+/// `omnicorp`: the node's count from the store, which the overlay would have
+/// appended to its attributes (so one already there wins).
+fn node_pubs(id: &str, node: &Thing<NodeFields>, omnicorp: Option<f64>) -> R<f64> {
     let f = match node {
+        Thing::Obj { len: 0, .. } if omnicorp.is_some() => return Ok(omnicorp.unwrap()),
         t if !t.truthy() => return Err(format!("Invalid node ID {id}")),
         Thing::Obj { f, .. } => f,
         other => return Err(format!("'{}' object has no attribute 'get'", other.kind())),
     };
-    let mut count = AV::Int(0);
-    for p in list(&f.attributes, "node attributes")? {
+    let mut count = AV::Float(omnicorp.unwrap_or(0.0));
+    let attributes = match omnicorp {
+        Some(_) => list_or_falsy(&f.attributes), // the overlay replaces a null
+        None => list(&f.attributes, "node attributes")?,
+    };
+    for p in attributes {
         let p = p
             .obj()
             .ok_or_else(|| format!("'{}' object has no attribute 'get'", p.kind()))?;
@@ -271,10 +284,7 @@ fn edge_admittances(f: &EdgeFields, pubs: &dyn Fn(&AV) -> R<f64>) -> R<Rc<[f64]>
             let o = f.object.0.as_ref().ok_or("KeyError: 'object'")?;
             let subject_pubs = pubs(s)?;
             let object_pubs = pubs(o)?;
-            let cov =
-                (num_pubs / TOTAL_PUBS) - (subject_pubs / TOTAL_PUBS) * (object_pubs / TOTAL_PUBS);
-            let cov = if 0.0 > cov { 0.0 } else { cov };
-            literature = Some(cov * TOTAL_PUBS);
+            literature = Some(literature_value(num_pubs, subject_pubs, object_pubs));
         }
 
         if orig == "affinity" {
@@ -302,16 +312,12 @@ fn edge_admittances(f: &EdgeFields, pubs: &dyn Fn(&AV) -> R<f64>) -> R<Rc<[f64]>
     }
     Ok(weights
         .into_iter()
-        .map(|w| {
-            // Capped below 1, not only at it: see MAX_EDGE_WEIGHT in worker.py.
-            let w = if w > MAX_EDGE_WEIGHT { MAX_EDGE_WEIGHT } else { w };
-            -1.0 / w.ln()
-        })
+        .map(admittance)
         .collect())
 }
 
 impl<'m> Model<'m> {
-    pub fn build(p: &'m Parsed<'_>) -> Model<'m> {
+    pub fn build(p: &'m Parsed<'_>, store: Option<&Store>) -> R<Model<'m>> {
         let msg = &p.message;
 
         // Query graph: probes and the q_node pairs joined by a q_edge.
@@ -399,9 +405,22 @@ impl<'m> Model<'m> {
                 }
             }
         }
+        // A message aragorn.omnicorp already went over has its edges.
+        let store = store.filter(|_| !kg_nodes.iter().any(|(_, n)| already_overlaid(n)));
+        let mut omnicorp_index: FxHashMap<&str, u32> = FxHashMap::default();
         let mut pubs: FxHashMap<&str, R<f64>> = FxHashMap::default();
-        for (k, n) in kg_nodes {
-            pubs.insert(k, node_pubs(k, n));
+        if let Some(store) = store {
+            let names: Vec<&str> = kg_nodes.iter().map(|(k, _)| &**k).collect();
+            for ((k, n), found) in kg_nodes.iter().zip(store.curies(&names)?) {
+                if let Some(found) = found {
+                    omnicorp_index.insert(k, found.index);
+                }
+                pubs.insert(k, node_pubs(k, n, Some(found.map_or(0.0, |c| c.pmc))));
+            }
+        } else {
+            for (k, n) in kg_nodes {
+                pubs.insert(k, node_pubs(k, n, None));
+            }
         }
         let pubs_of = |v: &AV| -> R<f64> {
             match v {
@@ -443,7 +462,7 @@ impl<'m> Model<'m> {
         }
 
         // Auxiliary graphs.
-        let aux = aux_src
+        let aux: Vec<AuxEntry> = aux_src
             .iter()
             .map(|a| match a {
                 t if !t.truthy() => AuxEntry::Falsy,
@@ -470,26 +489,189 @@ impl<'m> Model<'m> {
             .collect();
 
         // Answers.
-        let answers = p
+        let mut answers: Vec<AnswerEntry> = p
             .results
             .iter()
             .flatten()
             .map(|r| answer_entry(r, &mut nodes, &edge_ix, &aux_ix))
             .collect();
 
-        Model {
+        let mut literature_pairs = 0;
+        if let Some(store) = store {
+            let set_qnodes: FxHashSet<&str> = match &msg.query_graph.0 {
+                Some(Thing::Obj { f, .. }) => match &f.nodes {
+                    Maybe::Present(e) => e
+                        .0
+                        .iter()
+                        .filter(|(_, q)| {
+                            matches!(q.obj().and_then(|q| q.set_interpretation.0.as_ref()),
+                                Some(AV::Str(s)) if !s.is_empty() && s != "BATCH")
+                        })
+                        .map(|(k, _)| &**k)
+                        .collect(),
+                    _ => FxHashSet::default(),
+                },
+                _ => FxHashSet::default(),
+            };
+            // By interned node id: omnicorp index and publication count.
+            let known: Vec<Option<(u32, f64)>> = nodes
+                .names
+                .iter()
+                .map(|n| {
+                    let index = *omnicorp_index.get(n)?;
+                    Some((index, pubs[n].clone().ok()?))
+                })
+                .collect();
+            for answer in &mut answers {
+                if let Ok(data) = &mut answer.data {
+                    literature_pairs += add_literature(data, &set_qnodes, &known, &edges, &aux, store)?;
+                }
+            }
+        }
+
+        Ok(Model {
             probes,
             qedge_pairs,
             edges,
             edge_names,
             aux,
             answers,
-        }
+            literature_pairs,
+        })
     }
 
     pub fn n_answers(&self) -> usize {
         self.answers.len()
     }
+}
+
+/// `_already_overlaid` in workers/aragorn_omnicorp/worker.py, for one node.
+fn already_overlaid(node: &Thing<NodeFields>) -> bool {
+    node.obj().is_some_and(|f| {
+        list_or_falsy(&f.attributes).iter().any(|a| {
+            a.obj().is_some_and(
+                |a| matches!(&a.orig.0, Some(AV::Str(s)) if s == "omnicorp_article_count"),
+            )
+        })
+    })
+}
+
+/// Find the co-occurrence pairs of each of an answer's analyses: the pairs
+/// `generate_curie_pairs` in workers/aragorn_omnicorp/worker.py looks up, for
+/// one answer. Returns how many share publications.
+fn add_literature(
+    data: &mut AnswerData,
+    set_qnodes: &FxHashSet<&str>,
+    known: &[Option<(u32, f64)>],
+    edges: &[EdgeEntry],
+    aux: &[AuxEntry],
+    store: &Store,
+) -> R<usize> {
+    let mut single: FxHashSet<NodeId> = FxHashSet::default();
+    let mut sets: Vec<(u32, Vec<NodeId>)> = vec![];
+    for &(q, n) in &data.bound {
+        if !set_qnodes.contains(data.qnodes[q as usize]) {
+            single.insert(n);
+        } else if sets.last().is_some_and(|(last, _)| *last == q) {
+            sets.last_mut().unwrap().1.push(n);
+        } else {
+            sets.push((q, vec![n]));
+        }
+    }
+    let mut total = 0;
+    for analysis in &mut data.analyses {
+        let mut members = single.clone();
+        for &e in &analysis.edges {
+            let EdgeEntry::Data(d) = &edges[e as usize] else { continue };
+            for a in d.support.iter().flatten().flatten() {
+                let AuxEntry::Data { edges: support, .. } = &aux[*a as usize] else { continue };
+                for s in support.iter().flatten() {
+                    // The overlay fails a query whose support graph uses an
+                    // edge that isn't there; so does this.
+                    let s = s.ok_or("a support graph uses an edge that is not in the knowledge graph")?;
+                    if let EdgeEntry::Data(d) = &edges[s as usize] {
+                        for end in [&d.subject, &d.object] {
+                            if let Endpoint::Node(n) = end {
+                                members.insert(*n);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let out = &mut analysis.literature;
+        let mut add = |a: NodeId, b: NodeId, count: u32, pubs_a: f64, pubs_b: f64| {
+            if count > 0 {
+                out.push((a, b, literature_admittance(count as f64, pubs_a, pubs_b)?));
+            }
+            Ok::<(), String>(())
+        };
+        // (omnicorp index, node, publications), in index order.
+        let mut members: Vec<(u32, NodeId, f64)> = members
+            .into_iter()
+            .filter_map(|n| known[n as usize].map(|(index, pubs)| (index, n, pubs)))
+            .collect();
+        members.sort_unstable_by_key(|m| (m.0, m.1));
+        for (i, &(low, a, pubs_a)) in members.iter().enumerate() {
+            let mut row = store.row(low);
+            for &(high, b, pubs_b) in &members[i + 1..] {
+                if row.is_empty() {
+                    break;
+                }
+                add(a, b, omnicorp::take_count(&mut row, high), pubs_a, pubs_b)?;
+            }
+        }
+        if !sets.is_empty() {
+            // Set nodes pair with every other node and with each other set's,
+            // but not within their own set. A pair counts once.
+            let mut pairs: FxHashSet<(NodeId, NodeId)> = FxHashSet::default();
+            for (i, (_, set)) in sets.iter().enumerate() {
+                for &s in set {
+                    let others = members.iter().map(|m| m.1);
+                    for o in others.chain(sets[i + 1..].iter().flat_map(|(_, t)| t.iter().copied())) {
+                        if o != s {
+                            pairs.insert((s.min(o), s.max(o)));
+                        }
+                    }
+                }
+            }
+            let inside: FxHashSet<NodeId> = members.iter().map(|m| m.1).collect();
+            for (a, b) in pairs {
+                if inside.contains(&a) && inside.contains(&b) {
+                    continue; // found above
+                }
+                if let (Some((ia, pa)), Some((ib, pb))) = (known[a as usize], known[b as usize]) {
+                    let count = omnicorp::take_count(&mut store.row(ia.min(ib)), ia.max(ib));
+                    add(a, b, count, pa, pb)?;
+                }
+            }
+        }
+        total += analysis.literature.len();
+    }
+    Ok(total)
+}
+
+/// Publications two nodes share beyond what chance predicts.
+fn literature_value(num_pubs: f64, subject_pubs: f64, object_pubs: f64) -> f64 {
+    let cov = (num_pubs / TOTAL_PUBS) - (subject_pubs / TOTAL_PUBS) * (object_pubs / TOTAL_PUBS);
+    let cov = if 0.0 > cov { 0.0 } else { cov };
+    cov * TOTAL_PUBS
+}
+
+/// The admittance of a weight (see MAX_EDGE_WEIGHT in worker.py for the cap).
+fn admittance(w: f64) -> f64 {
+    let w = if w > MAX_EDGE_WEIGHT { MAX_EDGE_WEIGHT } else { w };
+    -1.0 / w.ln()
+}
+
+/// What `edge_admittances` gives for an omnicorp co-occurrence edge, summed.
+fn literature_admittance(num_pubs: f64, subject_pubs: f64, object_pubs: f64) -> R<f64> {
+    const SOURCE: &str = "infores:omnicorp";
+    const PROPERTY: &str = "literature_co-occurrence";
+    let value = literature_value(num_pubs, subject_pubs, object_pubs);
+    let weight = source_sigmoid(value, SOURCE, PROPERTY)? * source_weight(SOURCE, PROPERTY);
+    Ok(admittance(base_weight(SOURCE)) + admittance(weight))
 }
 
 /// `edge_support_graphs`: tolerant of absent / null attributes.
@@ -586,7 +768,7 @@ fn answer_entry<'m>(
                     o => return Err(format!("a support graph id is a {}", o.type_name())),
                 }
             }
-            analyses.push(AnalysisData { edges, aux });
+            analyses.push(AnalysisData { edges, aux, literature: vec![] });
         }
         Ok(AnswerData {
             qnodes,
@@ -621,6 +803,8 @@ struct RGraph<'x> {
     qnodes: &'x [&'x str],
     n_nodes: usize,
     edges: IndexSet<(u32, u32, EdgeId)>,
+    /// (r_node, r_node, admittance) of each co-occurrence pair.
+    literature: Vec<(u32, u32, f64)>,
 }
 
 /// What an analysis ends up with.
@@ -930,10 +1114,19 @@ impl<'x, 'm> Scorer<'x, 'm> {
                     }
                 }
             }
+            let mut literature = Vec::with_capacity(an.literature.len());
+            for &(a, b, admittance) in &an.literature {
+                for &ra in r_ids(&Endpoint::Node(a), "")? {
+                    for &rb in r_ids(&Endpoint::Node(b), "")? {
+                        literature.push((ra, rb, admittance));
+                    }
+                }
+            }
             out.push(RGraph {
                 qnodes: &data.qnodes,
                 n_nodes: n_nodes as usize,
                 edges,
+                literature,
             });
         }
         Ok(out)
@@ -966,6 +1159,12 @@ impl<'x, 'm> Scorer<'x, 'm> {
                         *cell += a;
                     }
                 }
+            }
+        }
+        for &(i, j, admittance) in &r_graph.literature {
+            w[(i as usize, j as usize)] += admittance;
+            if i != j {
+                w[(j as usize, i as usize)] += admittance;
             }
         }
         let mut lap = -w.clone();

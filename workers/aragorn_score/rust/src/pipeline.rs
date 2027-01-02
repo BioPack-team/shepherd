@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
+use crate::omnicorp::Store;
 use crate::solve::{SolveStats, Solver};
 use crate::typed_input::{self, Backend};
 use crate::{typed, value_ranker};
@@ -44,6 +45,8 @@ pub struct Run {
     pub failures: Vec<(usize, String)>,
     pub stats: SolveStats,
     pub note: Option<String>,
+    /// Co-occurrence pairs scored from the omnicorp stores.
+    pub literature_pairs: usize,
 }
 
 pub fn run_value(bytes: &[u8], solver: Solver) -> R<Run> {
@@ -101,17 +104,18 @@ pub fn run_value(bytes: &[u8], solver: Solver) -> R<Run> {
         failures,
         stats,
         note: None,
+        literature_pairs: 0,
     })
 }
 
 /// Err: the typed parse couldn't represent this message.
-pub fn run_typed(bytes: &[u8], solver: Solver, json: Backend) -> R<Run> {
+pub fn run_typed(bytes: &[u8], solver: Solver, json: Backend, store: Option<&Store>) -> R<Run> {
     let t = Instant::now();
     let parsed = typed_input::parse(bytes, json)?;
     let parse_ms = ms(t);
 
     let t = Instant::now();
-    let model = typed::Model::build(&parsed);
+    let model = typed::Model::build(&parsed, store)?;
     let n = model.n_answers();
     let ranked = if parsed.results.is_some() {
         typed::Scorer::new(&model, solver).rank()
@@ -145,15 +149,19 @@ pub fn run_typed(bytes: &[u8], solver: Solver, json: Backend) -> R<Run> {
         failures: ranked.failures,
         stats: ranked.stats,
         note: None,
+        literature_pairs: model.literature_pairs,
     })
 }
 
 
 /// The typed path, falling back to the value path for a message the typed
 /// parse can't represent (`note` says so).
-pub fn run(bytes: &[u8], solver: Solver, json: Backend) -> R<Run> {
-    match run_typed(bytes, solver, json) {
+pub fn run(bytes: &[u8], solver: Solver, json: Backend, store: Option<&Store>) -> R<Run> {
+    match run_typed(bytes, solver, json, store) {
         Ok(r) => Ok(r),
+        // The value path has no omnicorp lookups: scoring without them would
+        // quietly give different scores.
+        Err(e) if store.is_some() => Err(e),
         Err(e) => {
             let mut r = run_value(bytes, solver)?;
             r.note = Some(format!("typed parse failed ({e}); used the value path"));
@@ -174,7 +182,7 @@ pub struct Scored {
 /// Score a stored message blob (zstd-compressed JSON, as Shepherd keeps it in
 /// Redis; plain JSON is accepted too) and return it scored and ranked, in
 /// the same form.
-pub fn score_blob(blob: &[u8], solver: Solver, json: Backend) -> R<Scored> {
+pub fn score_blob(blob: &[u8], solver: Solver, json: Backend, store: Option<&Store>) -> R<Scored> {
     let t = Instant::now();
     let decompressed;
     let bytes: &[u8] = if blob.starts_with(&ZSTD_MAGIC) {
@@ -185,7 +193,7 @@ pub fn score_blob(blob: &[u8], solver: Solver, json: Backend) -> R<Scored> {
     };
     let decompress_ms = ms(t);
 
-    let run = run(bytes, solver, json)?;
+    let run = run(bytes, solver, json, store)?;
 
     let t = Instant::now();
     let blob = zstd::bulk::compress(&run.out_bytes, ZSTD_LEVEL).map_err(|e| format!("zstd compress: {e}"))?;

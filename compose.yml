@@ -641,6 +641,7 @@ services:
       # In shadow mode, where to save the input of each query the two
       # scorers disagree on (empty: don't). /app/logs is ./logs on the host.
       ARAGORN_SHADOW_DUMP_DIR: ${ARAGORN_SHADOW_DUMP_DIR:-}
+      OMNICORP_SCORE_FIRST: ${OMNICORP_SCORE_FIRST:-false}
     cpus: 4
     mem_limit: 10g
     platform: linux/amd64
@@ -657,6 +658,8 @@ services:
         condition: service_healthy
     volumes:
       - ./logs:/app/logs
+      # Read only with OMNICORP_SCORE_FIRST.
+      - ./omnicorp_lmdb:/app/omnicorp_lmdb:ro
       - ./.env:/app/.env
 
 

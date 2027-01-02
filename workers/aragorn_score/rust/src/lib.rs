@@ -17,6 +17,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+pub mod omnicorp;
 pub mod pipeline;
 pub mod solve;
 pub mod typed;

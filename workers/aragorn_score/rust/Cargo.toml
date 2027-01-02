@@ -29,6 +29,9 @@ indexmap = "2"
 nalgebra = "0.33"
 faer = "0.22"
 zstd = "0.13"
+# The omnicorp stores (src/omnicorp.rs).
+heed = { version = "0.22", default-features = false }
+memmap2 = "0.9"
 rustc-hash = "2"
 pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39"], optional = true }
 

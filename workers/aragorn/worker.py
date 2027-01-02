@@ -7,6 +7,7 @@ import uuid
 
 from shepherd_utils.db import get_message
 from shepherd_utils.logger import get_worker_logger
+from shepherd_utils.omnicorp_order import order_workflow
 from shepherd_utils.otel import setup_tracer
 from shepherd_utils.shared import (
     run_poll_loop,
@@ -70,6 +71,7 @@ async def aragorn(task, logger: logging.Logger):
                 {"id": "filter_results_top_n", "parameters": {"max_results": 500}},
                 {"id": "filter_kgraph_orphans"},
             ]
+        workflow = order_workflow(workflow)
 
     task[1]["workflow"] = json.dumps(workflow)
 

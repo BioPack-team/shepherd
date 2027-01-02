@@ -25,6 +25,7 @@ from shepherd_utils.logger import (
     ingest_query_logs,
     pool_task_logger,
 )
+from shepherd_utils.omnicorp_order import scores_before_overlay
 from shepherd_utils.otel import setup_tracer
 from shepherd_utils.process_pool import ProcessPoolManager, prewarm
 from shepherd_utils.shared import run_task_lifecycle, run_poll_loop
@@ -1467,7 +1468,9 @@ def get_edge_support_kg(edge_id, kg, aux_graphs, edge_kg=None):
     return edge_kg
 
 
-def aragorn_score(response_id: str, log_level: int = logging.INFO) -> list[dict]:
+def aragorn_score(
+    response_id: str, log_level: int = logging.INFO, count_literature: bool = False
+) -> list[dict]:
     """Process-pool entrypoint: load, score, and save entirely in the child.
 
     Only the small ``response_id`` string crosses the process-pool boundary; the
@@ -1487,9 +1490,23 @@ def aragorn_score(response_id: str, log_level: int = logging.INFO) -> list[dict]
     Which scorer runs is ``ARAGORN_SCORER`` (see ``scorer_mode``): the Python
     Ranker, the Rust port (falling back to the Ranker for a message it can't
     score), or both, with the Rust one in the shadow of the Python one.
+
+    ``count_literature``: aragorn.omnicorp has not run yet, so read the
+    literature counts here. Only the Rust scorer can.
     """
     with pool_task_logger(STREAM, log_level) as (logger, query_log_handler):
         mode = scorer_mode()
+        if count_literature:
+            # No fallback to the Ranker: it would score without the counts,
+            # and the query's scores would be quietly different.
+            if mode != "rust" or not score_with_rust(
+                response_id, get_blob_sync(response_id), logger, count_literature=True
+            ):
+                raise RuntimeError(
+                    "OMNICORP_SCORE_FIRST needs the Rust scorer and the omnicorp "
+                    "stores, and could not score this response with them."
+                )
+            return query_log_handler.drain()
         if mode == "rust":
             if score_with_rust(response_id, get_blob_sync(response_id), logger):
                 return query_log_handler.drain()
@@ -1573,7 +1590,12 @@ def score_with_python(response_id: str, logger: logging.Logger):
     }
 
 
-def score_with_rust(response_id: str, blob: bytes, logger: logging.Logger) -> bool:
+def score_with_rust(
+    response_id: str,
+    blob: bytes,
+    logger: logging.Logger,
+    count_literature: bool = False,
+) -> bool:
     """Score and save a response with the Rust scorer.
 
     The stored blob goes in and the scored blob comes out: the message is
@@ -1582,11 +1604,25 @@ def score_with_rust(response_id: str, blob: bytes, logger: logging.Logger) -> bo
     Python one.
     """
     try:
-        scored, info = aragorn_score_rs.score_blob(blob, solver=scorer_solver())
+        stores = (
+            {
+                "omnicorp_curies": settings.omnicorp_curies_lmdb_path,
+                "omnicorp_counts": settings.omnicorp_shared_counts_csr_path,
+            }
+            if count_literature
+            else {}
+        )
+        scored, info = aragorn_score_rs.score_blob(
+            blob, solver=scorer_solver(), **stores
+        )
     except Exception as e:
         logger.warning(
-            f"The Rust scorer could not score this response ({e}); scoring it "
-            "with the Python scorer instead."
+            f"The Rust scorer could not score this response ({e})"
+            + (
+                "."
+                if count_literature
+                else "; scoring it with the Python scorer instead."
+            )
         )
         LOGGER.warning(f"Rust scorer failed on {response_id}: {e}")
         return False
@@ -1750,6 +1786,8 @@ async def process_task(task, parent_ctx, logger, limiter, loop, pool):
 
     async def _run(task, logger):
         response_id = task[1]["response_id"]
+        workflow = json.loads(task[1].get("workflow") or "null") or []
+        literature = (True,) if scores_before_overlay(workflow) else ()
         # Held no longer than the query can use the answer (#245).
         entries = await pool.run_within_budget(
             loop,
@@ -1758,6 +1796,7 @@ async def process_task(task, parent_ctx, logger, limiter, loop, pool):
             aragorn_score,
             response_id,
             logger.getEffectiveLevel(),
+            *literature,
         )
         ingest_query_logs(logger, entries)
 

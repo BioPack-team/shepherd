@@ -7,6 +7,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 use serde_json::Value;
 
+use crate::omnicorp;
 use crate::pipeline::{self, Scored};
 use crate::solve::Solver;
 use crate::typed_input::Backend;
@@ -28,15 +29,22 @@ fn py_score<'py>(py: Python<'py>, v: &Value) -> PyResult<PyObject> {
 /// scores, in the input's result order), order (input indices, ranked),
 /// solves, note (set when the fast parser fell back), timings_ms.
 ///
+/// With `omnicorp_curies` (the curies LMDB) and `omnicorp_counts` (the
+/// shared-counts CSR file), the literature co-occurrence of each analysis's
+/// nodes counts towards its score as if aragorn.omnicorp had added its edges,
+/// unless it already has.
+///
 /// The GIL is released while scoring. Raises RuntimeError if the message
 /// can't be scored at all (it isn't JSON, say) or the scorer panics.
 #[pyfunction]
-#[pyo3(signature = (blob, solver = "cholesky", json = "serde_json"))]
+#[pyo3(signature = (blob, solver = "cholesky", json = "serde_json", omnicorp_curies = None, omnicorp_counts = None))]
 fn score_blob<'py>(
     py: Python<'py>,
     blob: &[u8],
     solver: &str,
     json: &str,
+    omnicorp_curies: Option<&str>,
+    omnicorp_counts: Option<&str>,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
     let solver = Solver::parse(solver)
         .ok_or_else(|| PyValueError::new_err(format!("unknown solver {solver:?}")))?;
@@ -44,7 +52,13 @@ fn score_blob<'py>(
         .ok_or_else(|| PyValueError::new_err(format!("unknown json backend {json:?}")))?;
 
     let result = py.allow_threads(|| {
-        catch_unwind(AssertUnwindSafe(|| pipeline::score_blob(blob, solver, json)))
+        catch_unwind(AssertUnwindSafe(|| {
+            let store = match (omnicorp_curies, omnicorp_counts) {
+                (Some(curies), Some(counts)) => Some(omnicorp::open(curies, counts)?),
+                _ => None,
+            };
+            pipeline::score_blob(blob, solver, json, store.as_deref())
+        }))
     });
     let Scored {
         blob: out,
@@ -88,6 +102,7 @@ fn score_blob<'py>(
     solves.set_item("cholesky_fallbacks", run.stats.fallbacks)?;
     info.set_item("solves", solves)?;
     info.set_item("note", run.note.clone())?;
+    info.set_item("literature_pairs", run.literature_pairs)?;
     let timings = PyDict::new(py);
     timings.set_item("decompress", decompress_ms)?;
     timings.set_item("parse", run.parse_ms)?;

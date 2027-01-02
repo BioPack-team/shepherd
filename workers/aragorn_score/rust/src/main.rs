@@ -164,7 +164,7 @@ fn main() {
 
         let run = match args.parse {
             Parse::Value => run_value(&bytes, args.solver),
-            Parse::Typed => run(&bytes, args.solver, args.json),
+            Parse::Typed => run(&bytes, args.solver, args.json, None),
         }
         .expect("scoring failed");
 
