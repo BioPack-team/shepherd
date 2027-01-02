@@ -148,9 +148,9 @@ With the CSR file in place the worker no longer needs `shared_counts.lmdb` (it s
 - `OMNICORP_SHARED_COUNTS_BACKEND`: `auto` (default: the CSR file if it exists, else the LMDB), `csr`,
   `lmdb`, or `shadow` (below). The startup log says which is in use.
 - `OMNICORP_SHARED_COUNTS_CSR_PATH`: default `/app/omnicorp_lmdb/shared_counts.csr`.
-- `OMNICORP_SHARED_COUNTS_WARM`: default `true`. The worker reads the file through once at startup, in
-  the background, so the first queries don't wait on a cold page cache. Set it to `false` if the file is
-  larger than the memory the pod can spare for page cache.
+- `OMNICORP_SHARED_COUNTS_WARM`: default `true`. The worker reads the file, and `curies.lmdb`, through
+  once at startup, in the background, so the first queries don't wait on a cold page cache. Set it to
+  `false` if the files are larger than the memory the pod can spare for page cache.
 
 Both stores give the same co-occurrence edges; only the order they are created in differs. To compare
 their speed, see `benchmarks/aragorn_omnicorp/`.

@@ -27,21 +27,27 @@ import gc
 import json
 import logging
 import os
-import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from itertools import combinations
-from typing import Dict, List, Optional, Sequence, Tuple
+from itertools import chain, combinations
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import lmdb
+import msgspec
 import numpy as np
+import orjson
 
 from shepherd_utils.config import settings
 from shepherd_utils.cpu import resolve_pool_workers
 from shepherd_utils.data_download import ensure_omnicorp_lmdb
-from shepherd_utils.db import get_message_sync, save_response_sync
-from shepherd_utils.omnicorp_csr import SharedCountsCSR
+from shepherd_utils.db import (
+    compress_blob,
+    decompress_frame,
+    get_blob_sync,
+    save_blob_sync,
+)
+from shepherd_utils.omnicorp_csr import SharedCountsCSR, warm_file_in_background
 from shepherd_utils.logger import (
     get_worker_logger,
     ingest_query_logs,
@@ -51,9 +57,10 @@ from shepherd_utils.otel import setup_tracer
 from shepherd_utils.process_pool import ProcessPoolManager, prewarm
 from shepherd_utils.shared import run_task_lifecycle, run_poll_loop
 from shepherd_utils.trapi import (
+    SUPPORT_GRAPHS_ATTRIBUTE,
     binding_ids,
     edge_binding_ids,
-    edge_support_graphs,
+    prepare_stored_response,
 )
 
 # Queue name
@@ -168,7 +175,7 @@ def curie_query(keys: List[str]) -> Dict[str, dict]:
     with _get_curies_env().begin(buffers=False) as txn:
         for key in keys:
             raw = txn.get(key.encode("utf-8"))
-            out[key] = json.loads(raw) if raw is not None else {}
+            out[key] = orjson.loads(raw) if raw is not None else {}
     return out
 
 
@@ -355,17 +362,96 @@ def _append_shadow_record(record: dict, logger: logging.Logger) -> None:
         logger.warning(f"omnicorp shadow: could not write {path}: {error}")
 
 
-def create_log_entry(msg: str, err_level, code=None) -> dict:
-    """Build a TRAPI 2.0 LogEntry (ISO 8601 timestamp; ``code`` omitted, not
-    null, when there is none)."""
-    entry = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "level": err_level,
-        "message": msg,
-    }
-    if code is not None:
-        entry["code"] = code
-    return entry
+class _AttributeView(msgspec.Struct, gc=False):
+    attribute_type_id: Optional[str] = None
+    value: msgspec.Raw = msgspec.Raw(b"null")
+
+
+class EdgeView(msgspec.Struct, gc=False):
+    """The parts of a knowledge-graph edge the overlay reads. The rest of the
+    edge is skipped over when the message is decoded."""
+
+    subject: str
+    object: str
+    attributes: Optional[List[_AttributeView]] = None
+
+    def support_graphs(self) -> List[str]:
+        """``shepherd_utils.trapi.edge_support_graphs``, for a view."""
+        support: List[str] = []
+        for attribute in self.attributes or ():
+            if attribute.attribute_type_id == SUPPORT_GRAPHS_ATTRIBUTE:
+                support.extend(orjson.loads(memoryview(attribute.value)) or [])
+        return support
+
+
+class _KGraphText(msgspec.Struct, gc=False):
+    edges: msgspec.Raw = msgspec.Raw(b"null")
+
+
+class _MessageText(msgspec.Struct, gc=False):
+    knowledge_graph: _KGraphText
+
+
+class _ResponseText(msgspec.Struct, gc=False):
+    """Just enough of a response to find where its edges are."""
+
+    message: _MessageText
+
+
+_find_edges = msgspec.json.Decoder(_ResponseText).decode
+_decode_edge_views = msgspec.json.Decoder(Dict[str, EdgeView]).decode
+
+
+def _address(buffer) -> int:
+    return np.frombuffer(buffer, dtype=np.uint8).ctypes.data
+
+
+def decode_response(data: bytes) -> Tuple[Dict[str, Any], memoryview]:
+    """Decode a stored response, all but its knowledge-graph edges.
+
+    Returns ``(response, edges_json)``. The edges are most of a big message
+    and the overlay changes none of them, so they stay JSON text (a view of
+    ``data``) and are written back as they came; ``response`` has ``{}`` in
+    their place. See ``encode_response``.
+    """
+    edges_json = memoryview(_find_edges(data).message.knowledge_graph.edges)
+    if edges_json == b"null":  # or absent
+        return orjson.loads(data), memoryview(b"{}")
+    # A msgspec.Raw is a view of what it was decoded from.
+    start = _address(edges_json) - _address(data)
+    view = memoryview(data)
+    rest = b"".join((view[:start], b"{}", view[start + len(edges_json) :]))
+    return orjson.loads(rest), edges_json
+
+
+def encode_response(
+    response: Dict[str, Any],
+    edges_json: memoryview,
+    new_edges: Union[bytes, memoryview],
+) -> bytes:
+    """The response as stored: ``decode_response``'s two parts, with the
+    members ``new_edges`` (see ``add_shared_pmid_counts``) added to the edges.
+
+    The edges that were already there are not pruned again: they were read from
+    a stored response, which went through ``prepare_stored_response``.
+    """
+    prepare_stored_response(response)
+    # Written last, the (empty) edges are at a known place in the text, and
+    # the real ones go there with one copy of the whole response.
+    message = response["message"] = response.pop("message")
+    kgraph = message["knowledge_graph"] = message.pop("knowledge_graph")
+    kgraph.pop("edges", None)
+    kgraph["edges"] = {}
+    text = orjson.dumps(response)
+    closing = b"}}}}"  # the edges, knowledge graph, message and response
+    assert text.endswith(b'"edges":{' + closing)
+
+    old_edges = edges_json[1:-1]
+    # Stored JSON has no whitespace, so no edges is exactly "{}".
+    comma = b"," if len(old_edges) and new_edges else b""
+    return b"".join(
+        (memoryview(text)[: -len(closing)], old_edges, comma, new_edges, closing)
+    )
 
 
 def add_node_pmid_counts(kgraph, counts):
@@ -398,15 +484,13 @@ _UUID_DIGIT_COLUMNS = np.array(
 )
 
 
-def uuid4_strings(n: int) -> List[str]:
-    """``n`` random (version 4) UUIDs as text, like ``str(uuid4())`` each.
+def uuid4_text(n: int) -> np.ndarray:
+    """``n`` random (version 4) UUIDs as ASCII text, one ``(n, 36)`` row each.
 
     Formatted all at once with numpy: a big overlay creates hundreds of
     thousands of edges, and ``str(uuid4())`` one at a time was a third of
     the time it took to build them.
     """
-    if n <= 0:
-        return []
     raw = np.frombuffer(os.urandom(16 * n), dtype=np.uint8).reshape(n, 16).copy()
     raw[:, 6] = (raw[:, 6] & 0x0F) | 0x40  # version 4
     raw[:, 8] = (raw[:, 8] & 0x3F) | 0x80  # RFC 4122 variant
@@ -415,33 +499,39 @@ def uuid4_strings(n: int) -> List[str]:
     digits[:, 1::2] = _HEX_DIGITS[raw & 0x0F]
     text = np.full((n, 36), ord("-"), dtype=np.uint8)
     text[:, _UUID_DIGIT_COLUMNS] = digits
-    return text.view("S36").ravel().astype("U36").tolist()
+    return text
 
 
-def _cooccurrence_edge(subject: str, obj: str, publication_count: int) -> dict:
-    return {
-        "predicate": "biolink:occurs_together_in_literature_with",
-        # TRAPI 2.0: required top-level Edge properties, no longer
-        # biolink:knowledge_level / biolink:agent_type attributes.
-        "knowledge_level": "statistical_association",
-        "agent_type": "statistical_association_pipeline",
-        "attributes": [
-            {
-                "original_attribute_name": "num_publications",
-                "attribute_type_id": "biolink:has_count",
-                "value_type_id": "EDAM:data_0006",
-                "value": publication_count,
-            },
-        ],
-        "sources": [
-            {
-                "resource_id": "infores:omnicorp",
-                "resource_role": "primary_knowledge_source",
-            }
-        ],
-        "subject": subject,
-        "object": obj,
-    }
+# A co-occurrence edge as a member of the knowledge graph's edges, in two
+# parts: what differs between edges (uuid, subject, object and publication
+# count, filled in with ``%``), then everything that is the same in all of
+# them, which is most of it.
+_COOCCURRENCE_EDGE_START = b'"%b":{"subject":%b,"object":%b,"attributes":[{"value":%d,'
+_COOCCURRENCE_EDGE_REST = (
+    orjson.dumps(
+        {
+            "original_attribute_name": "num_publications",
+            "attribute_type_id": "biolink:has_count",
+            "value_type_id": "EDAM:data_0006",
+        }
+    )[1:]
+    + b"],"
+    + orjson.dumps(
+        {
+            "predicate": "biolink:occurs_together_in_literature_with",
+            # TRAPI 2.0: required top-level Edge properties, no longer
+            # biolink:knowledge_level / biolink:agent_type attributes.
+            "knowledge_level": "statistical_association",
+            "agent_type": "statistical_association_pipeline",
+            "sources": [
+                {
+                    "resource_id": "infores:omnicorp",
+                    "resource_role": "primary_knowledge_source",
+                }
+            ],
+        }
+    )[1:]
+)
 
 
 def add_shared_pmid_counts(
@@ -450,7 +540,7 @@ def add_shared_pmid_counts(
     pairs: "CuriePairs",
     pair_order: Sequence[int],
     counts: Sequence[Optional[int]],
-) -> None:
+) -> Union[bytes, memoryview]:
     """Create a co-occurrence support edge for each pair of nodes that share
     publications, and attach it to the analyses the pair came from.
 
@@ -460,21 +550,35 @@ def add_shared_pmid_counts(
     OMNICORP support graph (reusing one it already has), which collects every
     co-occurrence edge for it, in edge order.
 
-    The per-edge work is only building the edge itself: which edges go in
-    which support graph is worked out with numpy over all of them at once.
+    Returns the edges as JSON text, ``"<id>":{...},...``, for
+    ``encode_response`` to add to the knowledge graph. They are all alike but
+    for four fields, and a big overlay creates hundreds of thousands: as dicts
+    they took longer to build, encode and free than everything else here.
+    Which edges go in which support graph is worked out with numpy over all of
+    them at once.
     """
     keep = [k for k, count in enumerate(counts) if count]
     if not keep:
-        return
+        return b""
     hit_pairs = np.asarray(pair_order, dtype=np.int64)[keep]
     hit_counts = [counts[k] for k in keep]
-    uids = uuid4_strings(len(hit_pairs))
+    uids = uuid4_text(len(hit_pairs))
 
-    kgraph_edges = message["knowledge_graph"]["edges"]
-    first = pairs.first[hit_pairs].tolist()
-    second = pairs.second[hit_pairs].tolist()
-    for uid, a, b, count in zip(uids, first, second, hit_counts):
-        kgraph_edges[uid] = _cooccurrence_edge(curies[a], curies[b], count)
+    curies_json = [orjson.dumps(curie) for curie in curies]
+    starts_json = map(
+        _COOCCURRENCE_EDGE_START.__mod__,
+        zip(
+            uids.view("S36").ravel().tolist(),
+            map(curies_json.__getitem__, pairs.first[hit_pairs].tolist()),
+            map(curies_json.__getitem__, pairs.second[hit_pairs].tolist()),
+            hit_counts,
+        ),
+    )
+    # Each start is followed by the rest and a comma; the last comma is left
+    # off as a view, because this is the overlay's biggest buffer to copy.
+    edges_json = memoryview(
+        (_COOCCURRENCE_EDGE_REST + b",").join(chain(starts_json, (b"",)))
+    )[:-1]
 
     # Every (edge, analysis) link, in the order edges were created and, within
     # an edge, the order of its pair's analyses.
@@ -528,16 +632,28 @@ def add_shared_pmid_counts(
     # analyses can share a graph, so group by graph rather than analysis).
     link_graph = graph_of_ref[link_ref]
     by_graph = np.argsort(link_graph, kind="stable")
-    linked_uids = np.array(uids, dtype=object)[link_edge[by_graph]]
+    # The ids of the linked edges, as JSON text: ``"<uuid>",`` each.
+    quoted = np.empty((len(hit_pairs), 39), dtype=np.uint8)
+    quoted[:] = np.frombuffer(b'"%36s",' % b"", dtype=np.uint8)
+    quoted[:, 1:37] = uids
+    linked = quoted[link_edge[by_graph]]
     bounds = np.searchsorted(
         link_graph[by_graph], np.arange(len(graph_names) + 1)
     ).tolist()
     for g, name in enumerate(graph_names):
-        if name not in aux_graphs:
-            aux_graphs[name] = {"edges": []}
-        aux_graphs[name]["edges"].extend(
-            linked_uids[bounds[g] : bounds[g + 1]].tolist()
-        )
+        aux_graph = aux_graphs.setdefault(name, {"edges": []})
+        ids = linked[bounds[g] : bounds[g + 1]].tobytes()[:-1]
+        if aux_graph["edges"]:
+            ids = orjson.dumps(aux_graph["edges"])[1:-1] + b"," + ids
+        aux_graph["edges"] = orjson.Fragment(b"[" + ids + b"]")
+    return edges_json
+
+
+def _run_starts(values: np.ndarray) -> np.ndarray:
+    """True where ``values`` differs from the entry before it (and at 0)."""
+    starts = np.ones(len(values), dtype=bool)
+    starts[1:] = values[1:] != values[:-1]
+    return starts
 
 
 class CuriePairs:
@@ -557,14 +673,20 @@ class CuriePairs:
 
     def __init__(self, codes: np.ndarray, refs: np.ndarray, num_nodes: int, analyses):
         # Distinct (pair, analysis) links, grouped by pair.
-        order = np.lexsort((refs, codes))
-        codes, refs = codes[order], refs[order]
-        if len(codes):
-            keep = np.empty(len(codes), dtype=bool)
-            keep[0] = True
-            keep[1:] = (codes[1:] != codes[:-1]) | (refs[1:] != refs[:-1])
+        num_refs = max(len(analyses), 1)
+        if num_nodes**2 * num_refs < 2**63:
+            # Both fit in one integer, which sorts several times faster.
+            links = codes * num_refs + refs
+            links.sort()
+            links = links[_run_starts(links)]
+            codes, refs = np.divmod(links, num_refs)
+        else:
+            order = np.lexsort((refs, codes))
+            codes, refs = codes[order], refs[order]
+            keep = _run_starts(codes) | _run_starts(refs)
             codes, refs = codes[keep], refs[keep]
-        pairs, starts = np.unique(codes, return_index=True)
+        starts = np.flatnonzero(_run_starts(codes))
+        pairs = codes[starts]
         self.first = pairs // max(num_nodes, 1)
         self.second = pairs % max(num_nodes, 1)
         self.starts = starts
@@ -582,7 +704,11 @@ class CuriePairs:
 
 
 def generate_curie_pairs(
-    answers, qgraph_setnodes, node_ids: Dict[str, int], message
+    answers,
+    qgraph_setnodes,
+    node_ids: Dict[str, int],
+    message,
+    kgraph_edges: Dict[str, EdgeView],
 ) -> CuriePairs:
     """Collect every curie pair the overlay looks up, and the analyses each
     pair supports.
@@ -599,11 +725,13 @@ def generate_curie_pairs(
     answers without that evidence would quietly return a different answer.
     """
     num_nodes = len(node_ids)
-    kgraph_edges = message["knowledge_graph"]["edges"]
     aux_graphs = message.get("auxiliary_graphs") or {}
     analyses: List[Tuple[int, int]] = []
     code_chunks = []
     ref_chunks = []
+    # Analyses by how many nodes they have, as (ref, nodes): those of one size
+    # are paired up together.
+    by_size: Dict[int, List[Tuple[int, List[int]]]] = {}
 
     for ans_idx, answer_map in enumerate(answers):
         nonset_nodes = []
@@ -629,26 +757,33 @@ def generate_curie_pairs(
                         f"Result {ans_idx} binds edge {kedge_id}, which is not "
                         "in the knowledge graph"
                     )
-                for auxgraph_id in edge_support_graphs(kedge):
+                for auxgraph_id in kedge.support_graphs():
                     if auxgraph_id not in aux_graphs:
                         raise ValueError(
                             f"Support graph {auxgraph_id} of result {ans_idx} is "
                             "not in the auxiliary graphs"
                         )
-                    for edge_id in aux_graphs[auxgraph_id]["edges"]:
-                        edge = kgraph_edges.get(edge_id)
-                        if edge is None:
-                            raise ValueError(
-                                f"A support graph of result {ans_idx} uses edge "
-                                f"{edge_id}, which is not in the knowledge graph"
+                    try:
+                        support = list(
+                            map(
+                                kgraph_edges.__getitem__,
+                                aux_graphs[auxgraph_id]["edges"],
                             )
-                        analysis_nodes.add(edge["subject"])
-                        analysis_nodes.add(edge["object"])
+                        )
+                    except KeyError as error:
+                        raise ValueError(
+                            f"A support graph of result {ans_idx} uses edge "
+                            f"{error.args[0]}, which is not in the knowledge graph"
+                        ) from None
+                    analysis_nodes.update([edge.subject for edge in support])
+                    analysis_nodes.update([edge.object for edge in support])
 
             lookup = sorted(node_ids[n] for n in analysis_nodes if n in node_ids)
 
             # Pair (a, b), a < b, is encoded as the int a * num_nodes + b.
-            codes = [a * num_nodes + b for a, b in combinations(lookup, 2)]
+            if len(lookup) > 1:
+                by_size.setdefault(len(lookup), []).append((len(analyses), lookup))
+            codes: List[int] = []
             for snodes in setnodes.values():
                 for s in snodes:
                     codes.extend(
@@ -668,6 +803,12 @@ def generate_curie_pairs(
                 code_chunks.append(np.array(codes, dtype=np.int64))
                 ref_chunks.append(np.full(len(codes), len(analyses), dtype=np.int64))
             analyses.append((ans_idx, analysis_idx))
+
+    for size, group in by_size.items():
+        nodes = np.array([lookup for _ref, lookup in group], dtype=np.int64)
+        a, b = np.triu_indices(size, 1)
+        code_chunks.append((nodes[:, a] * num_nodes + nodes[:, b]).ravel())
+        ref_chunks.append(np.repeat([ref for ref, _lookup in group], len(a)))
 
     if code_chunks:
         codes = np.concatenate(code_chunks)
@@ -695,27 +836,24 @@ def _already_overlaid(kgraph: dict) -> bool:
 
 
 def omnicorp_overlay(
-    in_message: dict, logger: logging.Logger, response_id: Optional[str] = None
-) -> dict:
-    """Add literature co-occurrence support to a TRAPI message in-place.
+    data: bytes, logger: logging.Logger, response_id: Optional[str] = None
+) -> bytes:
+    """Add literature co-occurrence support to a stored response.
 
     Mirrors aragorn-ranker's ``omnicorp_overlay.query`` but reads from local
-    LMDBs rather than Redis and operates on a plain dict instead of a
-    pydantic Response.
+    stores rather than Redis, and takes and returns the response as the JSON
+    it is stored as: turning all of a big message into Python objects and
+    back took longer than the overlay itself (see ``decode_response``).
 
-    This is CPU-bound (LMDB reads plus pair-building loops with no real I/O
+    This is CPU-bound (store reads plus pair-building loops with no real I/O
     await points), so it is synchronous and meant to run inside a process
     pool executor rather than directly on the event loop.
     """
     logger.info("Start omnicorp")
 
-    debug = os.environ.get("DEBUG_TIMING", "False")
-
-    # Response.logs has minItems 1 in TRAPI 2.0: never create an empty list.
-    for log in in_message.get("logs") or []:
-        log["timestamp"] = str(log["timestamp"])
-
-    message = in_message["message"]
+    start_decode_time = datetime.now()
+    response, edges_json = decode_response(data)
+    message = response["message"]
     qgraph = message["query_graph"]
     kgraph = message["knowledge_graph"]
     answers = message.setdefault("results", [])
@@ -726,14 +864,15 @@ def omnicorp_overlay(
     # co-occurrence edges.
     if _already_overlaid(kgraph):
         logger.info("Omnicorp overlay already applied; skipping to stay idempotent.")
-        return in_message
+        return data
+
+    kgraph_edges = _decode_edge_views(edges_json)
+    logger.info(f"Decode time: {datetime.now() - start_decode_time}")
 
     # auxiliary_graphs is created lazily by add_shared_pmid_counts: an empty
     # {} is invalid TRAPI 2.0 (minProperties 1).
     if message.get("auxiliary_graphs") is None:
         message.pop("auxiliary_graphs", None)
-
-    dt_start = datetime.now()
 
     # No catch-all here (#220): an overlay that fails -- a malformed message,
     # an unreadable store, a value in the wrong format -- fails the task and
@@ -751,11 +890,6 @@ def omnicorp_overlay(
                 continue
             node_pub_counts[curie] = result["pmc"]
             node_indices[curie] = int(result["index"])
-
-    # Node counts are written last, with the pair counts (C6-10): they are
-    # what marks a message as overlaid (_already_overlaid), so writing
-    # them before a failure part way left a message that no retry would
-    # ever finish.
 
     end_node_time = datetime.now()
     logger.info(f"Node time: {end_node_time - start_node_time}")
@@ -775,7 +909,9 @@ def omnicorp_overlay(
     omnicorp_index = np.array([node_indices[c] for c in curies], dtype=np.int64)
 
     t1 = datetime.now()
-    pairs = generate_curie_pairs(answers, qgraph_setnodes, local_ids, message)
+    pairs = generate_curie_pairs(
+        answers, qgraph_setnodes, local_ids, message, kgraph_edges
+    )
     t2 = datetime.now()
     logger.info(f"generate_curie_pairs time: {t2 - t1}. Number of pairs: {len(pairs)}")
 
@@ -793,51 +929,17 @@ def omnicorp_overlay(
     )
 
     add_node_pmid_counts(kgraph, node_pub_counts)
-    add_shared_pmid_counts(message, curies, pairs, key_order, counts)
+    new_edges = add_shared_pmid_counts(message, curies, pairs, key_order, counts)
 
     end_pair_time = datetime.now()
     logger.info(f"Pair time: {end_pair_time - start_pair_time}")
 
-    message["knowledge_graph"] = kgraph
-    message["results"] = answers
-
-    if debug == "True":
-        diff = datetime.now() - dt_start
-        in_message.setdefault("logs", []).append(
-            create_log_entry(
-                f"End of omnicorp overlay processing. Time elapsed: {diff.seconds} seconds",
-                "DEBUG",
-            )
-        )
+    start_encode_time = datetime.now()
+    encoded = encode_response(response, edges_json, new_edges)
+    logger.info(f"Encode time: {datetime.now() - start_encode_time}")
 
     logger.info("Omnicorp complete. Returning.")
-    return in_message
-
-
-#: The thread freeing the last task's message, if one is (see aragorn_omnicorp).
-_release_thread: Optional[threading.Thread] = None
-
-
-def _release_in_background(held: list) -> None:
-    """Free what ``held`` holds on another thread, once the caller has dropped
-    every other reference to it.
-
-    Freeing a decoded message is millions of deallocations. Done here, a pool
-    child returns its result first and frees while it waits for its next task.
-    """
-    global _release_thread
-    _release_thread = threading.Thread(
-        target=held.clear, name="omnicorp-release", daemon=True
-    )
-    _release_thread.start()
-
-
-def _wait_for_release() -> None:
-    """Block until the last task's message has been freed."""
-    global _release_thread
-    if _release_thread is not None:
-        _release_thread.join()
-        _release_thread = None
+    return encoded
 
 
 def aragorn_omnicorp(response_id: str, log_level: int = logging.INFO) -> list[dict]:
@@ -865,27 +967,9 @@ def aragorn_omnicorp(response_id: str, log_level: int = logging.INFO) -> list[di
         gc_was_enabled = gc.isenabled()
         gc.disable()
         try:
-            # The previous task's message must be gone before this one is
-            # loaded, or the child would hold two at once.
-            _wait_for_release()
-            message = get_message_sync(response_id)
-
-            workflow = None
-            if "workflow" in message:
-                workflow = message["workflow"]
-                del message["workflow"]
-
-            response = omnicorp_overlay(message, logger, response_id)
-
-            if workflow is not None:
-                response["workflow"] = workflow
-
-            save_response_sync(response_id, response)
-            # Freeing a big message takes a good part of a second; the parent
-            # needn't wait for it, so it happens after this returns.
-            held = [response]
-            del message, response
-            _release_in_background(held)
+            data = decompress_frame(get_blob_sync(response_id))
+            overlaid = omnicorp_overlay(data, logger, response_id)
+            save_blob_sync(response_id, compress_blob(overlaid))
         finally:
             if gc_was_enabled:
                 gc.enable()
@@ -927,11 +1011,13 @@ async def process_task(
 
 
 def warm_shared_counts() -> None:
-    """Log which shared-counts store is in use and, for the CSR file, start
-    reading it into the page cache in the background.
+    """Log which shared-counts store is in use, and start reading the curies
+    LMDB, and the CSR file if it is, into the page cache in the background.
 
-    The pool children map the same file, so what this reads is what their
-    lookups find cached; queries are served meanwhile, just colder.
+    The pool children map the same files, so what this reads is what their
+    lookups find cached; queries are served meanwhile, just colder. The curies
+    LMDB matters as much as the counts: read cold, it costs about one page
+    fault, a separate disk read, for every node in the message.
     """
     backend = shared_counts_backend()
     LOGGER.info(f"{STREAM}: shared counts are read from the {backend} store.")
@@ -943,21 +1029,25 @@ def warm_shared_counts() -> None:
             f"CSR file is read alongside and compared "
             f"(records: {settings.omnicorp_shadow_log_path or 'log only'})."
         )
-    if backend == "lmdb" or not settings.omnicorp_shared_counts_warm:
+    if not settings.omnicorp_shared_counts_warm:
         return
-    store = _get_shared_counts_csr()
     started = datetime.now()
 
-    def _done(read: int, error: Optional[Exception]) -> None:
-        if error is not None:
-            LOGGER.warning(f"{STREAM}: warming the shared-counts file failed: {error}")
-        else:
-            LOGGER.info(
-                f"{STREAM}: shared-counts file warmed ({read / 2**30:.1f} GiB) "
-                f"in {datetime.now() - started}."
-            )
+    def _report(name: str):
+        def _done(read: int, error: Optional[Exception]) -> None:
+            if error is not None:
+                LOGGER.warning(f"{STREAM}: warming the {name} file failed: {error}")
+            else:
+                LOGGER.info(
+                    f"{STREAM}: {name} file warmed ({read / 2**30:.1f} GiB) "
+                    f"in {datetime.now() - started}."
+                )
 
-    store.warm_in_background(_done)
+        return _done
+
+    warm_file_in_background(settings.omnicorp_curies_lmdb_path, _report("curies"))
+    if backend != "lmdb":
+        _get_shared_counts_csr().warm_in_background(_report("shared-counts"))
 
 
 async def poll_for_tasks():
